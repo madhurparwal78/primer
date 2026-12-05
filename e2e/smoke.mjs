@@ -28,12 +28,17 @@ try {
   // 2. Research (real worker + LLM). Double press must be blocked.
   await page.getByTestId("research-btn").click();
   ok(await page.getByTestId("research-btn").isDisabled(), "research button disabled while the run is active");
-  // Fail fast if the API refused the run (cooldown / daily cap) instead of waiting for a run that never starts.
-  const outcome = await Promise.race([
-    page.getByTestId("run-status").filter({ hasText: /succeeded|failed/i }).waitFor({ timeout: 600_000 }).then(() => "done"),
-    page.getByTestId("research-msg").waitFor({ timeout: 600_000 }).then(async () => `refused: ${await page.getByTestId("research-msg").textContent()}`),
-  ]);
+  // Poll once a second: record each progress stage, fail fast if the API refused the run (cooldown / daily cap).
+  const stages = [];
+  let outcome = "timeout";
+  for (const deadline = Date.now() + 600_000; Date.now() < deadline; await page.waitForTimeout(1000)) {
+    const stage = await page.getByTestId("research-progress").getAttribute("data-stage", { timeout: 500 }).catch(() => null);
+    if (stage && stages.at(-1) !== stage) stages.push(stage);
+    if (await page.getByTestId("research-msg").isVisible()) { outcome = `refused: ${await page.getByTestId("research-msg").textContent()}`; break; }
+    if (/succeeded|failed/i.test((await page.getByTestId("run-status").textContent().catch(() => "")) ?? "")) { outcome = "done"; break; }
+  }
   ok(outcome === "done", `research accepted (${outcome})`);
+  ok(stages.length >= 2, `progress tracker visible and data-stage changed (${stages.join(" > ")})`);
   const status = await page.getByTestId("run-status").textContent();
   ok(/succeeded/i.test(status ?? ""), `research run succeeded (${status?.trim()})`);
   await page.screenshot({ path: `${SHOTS}/e2e-goal.png`, fullPage: true });
@@ -48,6 +53,27 @@ try {
   await page.getByTestId("open-feed").click();
   await page.getByTestId("feed-card").first().waitFor({ timeout: 30_000 });
   await page.screenshot({ path: `${SHOTS}/e2e-feed.png` });
+  // Lesson: step through key points on the first on-screen card that has them, then press Got it.
+  let lessoned = false;
+  for (let i = 0; i < 8 && !lessoned; i++) {
+    for (const c of await page.getByTestId("feed-card").all()) {
+      if (!(await onScreen(c))) continue;
+      const nexts = c.getByTestId("next-point-btn");
+      if (!(await nexts.count()) && !(await c.getByTestId("got-it-btn").count())) break;
+      const first = await c.getByTestId("key-point").textContent().catch(() => null);
+      let steps = 0;
+      while (await nexts.count()) { await nexts.click(); steps++; }
+      const last = await c.getByTestId("key-point").textContent().catch(() => null);
+      ok(steps === 0 || first !== last, `next-point stepped through ${steps + 1} key point(s)`);
+      await c.getByTestId("got-it-btn").click();
+      await c.getByRole("status").waitFor({ timeout: 5_000 });
+      await page.screenshot({ path: `${SHOTS}/e2e-lesson.png` });
+      lessoned = true;
+      break;
+    }
+    if (!lessoned) { await page.waitForTimeout(2200); await page.keyboard.press("PageDown"); await page.waitForTimeout(400); }
+  }
+  ok(lessoned, "got-it recorded on a lesson card");
   let quizzed = false;
   for (let i = 0; i < 40; i++) {
     if (await onScreen(page.getByTestId("session-end"))) break;

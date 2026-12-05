@@ -4,7 +4,8 @@ import type { ContentType, FeedCandidate, FeedCard } from "@/lib/types";
 
 const cand = (id: string, type: ContentType, relevance: number, extra: Partial<FeedCandidate> = {}): FeedCandidate => ({
   id, type, title: id, summary: "", url: `https://x.test/${id}`, externalId: null, source: "t",
-  topic: null, difficulty: null, quality: 0.5, curated: false, relevance, publishedAt: null, ...extra,
+  topic: null, difficulty: null, quality: 0.5, curated: false, relevance, publishedAt: null,
+  about: null, learn: null, keyPoints: [], ...extra,
 });
 
 function seeded(seed: number) {
@@ -90,6 +91,40 @@ describe("rankAndArrange RAG features", () => {
     const embeddings = new Map([["x1", [1, 0]], ["x2", [1, 0.01]], ["y", [0, 1]]]);
     const out = rankAndArrange(cs, {}, { rng: seeded(1), size: 2, exploreRate: 0, embeddings });
     expect(out.map((c) => c.id).sort()).toEqual(["x1", "y"]);
+  });
+});
+
+describe("bite-size feed rules", () => {
+  it("got_it / not_yet weigh exactly like quiz_correct / quiz_wrong", () => {
+    expect(masteryOf({ views: 20, correct: 0, wrong: 0, gotIt: 8 })).toBe(masteryOf({ views: 20, correct: 8, wrong: 0 }));
+    expect(masteryOf({ views: 20, correct: 0, wrong: 0, notYet: 8 })).toBe(masteryOf({ views: 20, correct: 0, wrong: 8 }));
+    expect(masteryOf({ views: 20, correct: 2, wrong: 1, gotIt: 3, notYet: 1 })).toBe(masteryOf({ views: 20, correct: 5, wrong: 2 }));
+  });
+
+  it("caps curated cards to at most 1 in every 4 and spaces them out", () => {
+    const cs = [
+      ...Array.from({ length: 12 }, (_, i) => cand(`c${i}`, "resource", 0.95, { curated: true, topic: "T" })),
+      ...Array.from({ length: 12 }, (_, i) => cand(`n${i}`, (["paper", "video", "article"] as const)[i % 3], 0.5, { topic: "T" })),
+    ];
+    for (const exploreRate of [0, 0.5]) {
+      const out = rankAndArrange(cs, {}, { rng: seeded(3), size: 12, exploreRate });
+      expect(out).toHaveLength(12);
+      for (let i = 0; i < out.length; i++) {
+        const window = out.slice(Math.max(0, i - 3), i + 1);
+        expect(window.filter((c) => c.curated).length).toBeLessThanOrEqual(1);
+      }
+      expect(out.filter((c) => c.curated)).toHaveLength(3);
+    }
+  });
+
+  it("falls back to curated cards when nothing else is left (never an empty feed)", () => {
+    const out = rankAndArrange([cand("a", "resource", 0.9, { curated: true }), cand("b", "resource", 0.8, { curated: true })], {}, { rng: seeded(1), size: 5 });
+    expect(out).toHaveLength(2);
+  });
+
+  it("items with key points get a small bonus", () => {
+    const out = rankAndArrange([cand("plain", "article", 0.6), cand("kp", "article", 0.6, { keyPoints: ["x"] })], {}, { rng: seeded(1), size: 1, exploreRate: 0 });
+    expect(out[0].id).toBe("kp");
   });
 });
 

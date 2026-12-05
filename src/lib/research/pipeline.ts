@@ -11,10 +11,10 @@ import { fetchHn } from "@/lib/connectors/hn";
 import { fetchYoutube } from "@/lib/connectors/youtube";
 import { fetchSearxng } from "@/lib/connectors/searxng";
 import {
-  REL, terms, topicText, lexicalMatch, isRelevant, normalizeQuality, normalizeLevel, extractiveSummary, groundedQuiz, groundedSummary, fanOut, mmr,
+  REL, terms, topicText, lexicalMatch, isRelevant, normalizeQuality, normalizeLevel, extractiveSummary, groundedQuiz, groundedSummary, groundedPoints, fallbackCard, oneLine, fanOut, mmr,
   type Quiz,
 } from "@/lib/rag";
-import type { ConnectorName, Level, LlmUsage, RawItem, ResearchPlan, ResearchTrace, StoredTopic } from "@/lib/types";
+import type { ConnectorName, Level, LlmUsage, RawItem, ResearchPlan, ResearchProgress, ResearchTrace, StoredTopic } from "@/lib/types";
 
 type Fetcher = (q: string) => Promise<RawItem[]>;
 const CONNECTORS: ConnectorName[] = ["arxiv", "hn", "youtube", "searxng"];
@@ -31,12 +31,19 @@ export const EnrichSchema = z.object({
       topic: z.string().optional(),
       difficulty: z.string().optional(),
       quality: z.number().optional(),
+      about: z.string().optional(),
+      learn: z.string().optional(),
+      keyPoints: z.array(z.string()).optional(),
       quiz: z
         .object({ question: z.string(), choices: z.array(z.string()), answerIndex: z.number(), explanation: z.string().optional() })
         .nullable()
         .optional(),
     }),
   ),
+});
+
+export const CuratedSchema = z.object({
+  items: z.array(z.object({ index: z.number(), about: z.string().optional(), learn: z.string().optional() })),
 });
 
 const SYSTEM =
@@ -46,7 +53,8 @@ const SYSTEM =
   "Be terse: no preamble, no filler words, no restating the input. Short plain sentences. Omit optional fields rather than padding them.";
 
 type Candidate = { url: string; it: RawItem; vec: number[]; topic: string; sim: number };
-type Row = { c: Candidate; summary: string; topic: string; difficulty: Level; quality: number; quiz: Quiz | null };
+type Card = { about: string | null; learn: string | null; keyPoints: string[] };
+type Row = Card & { c: Candidate; summary: string; topic: string; difficulty: Level; quality: number; quiz: Quiz | null };
 
 export function cleanTopics(raw: z.infer<typeof PlanSchema>["topics"]): ResearchPlan["topics"] {
   const seen = new Set<string>();
@@ -64,7 +72,8 @@ export function cleanTopics(raw: z.infer<typeof PlanSchema>["topics"]): Research
 export async function runResearch(runId: string, opts?: { fetchers?: Partial<Record<ConnectorName, Fetcher>> }): Promise<void> {
   const usage: LlmUsage = { calls: 0, inputTokens: 0, outputTokens: 0 };
   const trace: ResearchTrace = {
-    rounds: 0, coverageBefore: {}, coverageAfter: {}, fetched: {}, reflected: [], enriched: 0, fallback: 0, llmCalls: 0, budgetExhausted: false,
+    rounds: 0, coverageBefore: {}, coverageAfter: {}, fetched: {}, reflected: [], enriched: 0, fallback: 0, curatedEnriched: 0, llmCalls: 0,
+    budgetExhausted: false,
   };
   const budgetLeft = () => usage.calls < config.MAX_LLM_CALLS;
   const llm = async <T>(schema: z.ZodType<T>, prompt: string): Promise<T> => {
@@ -82,11 +91,25 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
   );
   if (!run) return;
 
+  // Live progress for the UI: stage changes always write; same-stage updates at most once per second.
+  let progress: ResearchProgress | null = null;
+  let lastWrite = 0;
+  const report = async (stage: ResearchProgress["stage"], message: string, done?: number, total?: number) => {
+    if (stage === progress?.stage && Date.now() - lastWrite < 1000) return;
+    lastWrite = Date.now();
+    progress = {
+      stage, message, done, total, fetched: { ...trace.fetched }, llmCalls: usage.calls, llmBudget: config.MAX_LLM_CALLS,
+      round: trace.rounds, updatedAt: new Date().toISOString(),
+    };
+    await q(`UPDATE research_runs SET progress = $2 WHERE id = $1`, [runId, JSON.stringify(progress)]);
+  };
+
   try {
-    const [goal] = await q<{ id: string; title: string; level: Level; formats: string[]; topics: StoredTopic[] }>(
-      `SELECT id, title, level, formats, topics FROM goals WHERE id = $1`,
+    const [goal] = await q<{ id: string; title: string; level: Level; formats: string[]; topics: StoredTopic[]; context: string | null }>(
+      `SELECT id, title, level, formats, topics, context FROM goals WHERE id = $1`,
       [run.goal_id],
     );
+    await report("planning", "Planning topics");
 
     // PLAN (skipped when the goal already has a plan — re-runs go straight to retrieve/act/reflect).
     let topics = goal.topics;
@@ -99,7 +122,13 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
         PlanSchema,
         `[[PLAN]]\nGoal: ${goal.title}\nLevel: ${goal.level}\nPreferred formats: ${goal.formats.join(", ") || "any"}\n` +
           `Return up to 6 topics in curriculum order (what to learn first → last). For each topic give 1-2 short keyword ` +
-          `search phrases (2-5 words, no quotes or operators) that would find papers, articles and discussions about it.`,
+          `search phrases (2-5 words, no quotes or operators) that would find papers, articles and discussions about it.` +
+          (goal.context
+            ? `\n\nThe learner is preparing for this job. Job description:\n"""\n${goal.context.slice(0, 4000)}\n"""\n` +
+              `Derive the topics from the skills and technologies this job requires, most important first, and add one final ` +
+              `topic named "Interview questions" whose phrases find interview questions for those skills ` +
+              `(e.g. "<skill> interview questions").`
+            : ""),
       );
       const planned = cleanTopics(plan.topics);
       topics = (planned.length ? planned : [{ name: goal.title, phrases: [goal.title] }]).map((t, order) => ({ ...t, order }));
@@ -140,6 +169,7 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
       return isRelevant(sim, lexicalMatch(terms(topicText(best)), text)) ? { topic: best.name, sim } : null;
     };
 
+    await report("library", "Searching the library");
     // RETRIEVE from the library per topic (hybrid: vector sim, or weaker sim + FTS topic-term match).
     const lib = new Map<string, { id: string; topic: string; sim: number }>();
     const client = await pool.connect();
@@ -173,6 +203,7 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
 
     if (hadPlan && topics.every((t) => cov[t.name] >= config.TARGET_PER_TOPIC)) {
       trace.coverageAfter = cov;
+      await report("done", `Linked ${linked} items from the library`);
       await q(
         `UPDATE research_runs SET status = 'succeeded', mode = 'library', items_linked = $2, llm_calls = 0, trace = $3, finished_at = now()
           WHERE id = $1`,
@@ -196,17 +227,21 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
 
     while (active.length) {
       trace.rounds++;
+      const queries = fanOut(active, enabled, REL.FETCH_PER_CONNECTOR);
+      await report("fetching", `Searching ${enabled.join(", ")} for ${active.length} topic(s)`, 0, queries.length);
+      let fetchedQueries = 0;
       // ACT: every phrase of every under-covered topic → every enabled connector; one failure never fails the run.
       const results = await Promise.all(
-        fanOut(active, enabled, REL.FETCH_PER_CONNECTOR).map(async (pq) => {
+        queries.map(async (pq) => {
+          let items: RawItem[] = [];
           try {
-            const items = await cached(pq.source, pq.q, () => fetchers[pq.source]!(pq.q));
+            items = await cached(pq.source, pq.q, () => fetchers[pq.source]!(pq.q));
             trace.fetched[pq.source] = (trace.fetched[pq.source] ?? 0) + items.length;
-            return items;
           } catch (e) {
             console.warn(`[research] ${pq.source} "${pq.q}" failed:`, e);
-            return [];
           }
+          await report("fetching", `Searched "${pq.q}" on ${pq.source}`, ++fetchedQueries, queries.length);
+          return items;
         }),
       );
       const fresh = new Map<string, RawItem>();
@@ -262,6 +297,7 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
         trace.budgetExhausted = true;
         break;
       }
+      await report("reflecting", `Looking for better searches for ${thin.map((t) => t.name).join(", ")}`);
       let reflected: z.infer<typeof PlanSchema>;
       try {
         reflected = await llm(
@@ -292,6 +328,7 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
     // ponytail: capped at 12 pages, 3 at a time — raise if crawl4ai runs on a bigger box.
     const thinText = [...pending.values()].filter((c) => (c.it.type === "article" || c.it.type === "news") && c.it.text.length < 400).slice(0, 12);
     for (let i = 0; i < thinText.length; i += 3) {
+      await report("reading", `Reading full text ${i + 1}/${thinText.length}`, i, thinText.length);
       await Promise.all(thinText.slice(i, i + 3).map(async (c) => {
         const full = await fetchPageText(c.it.url);
         if (full) c.it = { ...c.it, text: full.slice(0, 1500) };
@@ -302,6 +339,7 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
     const batchSize = config.ENRICH_BATCH ?? (config.LLM_PROVIDER === "ollama" ? 8 : 20);
     const todo = [...pending.values()].sort((a, b) => b.sim - a.sim);
     const rows: Row[] = [];
+    await report("summarizing", `Summarizing ${todo.length} items`, 0, todo.length);
     for (let s = 0; s < todo.length; s += batchSize) {
       const batch = todo.slice(s, s + batchSize);
       let enriched: z.infer<typeof EnrichSchema>["items"] = [];
@@ -313,8 +351,9 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
               EnrichSchema,
               `[[ENRICH n=${batch.length}]]\nGoal: ${goal.title} (${goal.level})\nTopics: ${topics.map((t) => t.name).join(", ")}\n` +
                 `For EVERY item give: index, summary (<=60 words, only from its text), topic (one of the topics), difficulty ` +
-                `(beginner|intermediate|advanced), quality 0..1 for this goal, and a multiple-choice quiz (2-5 choices) answerable ` +
-                `from the text, or null.\n\n` +
+                `(beginner|intermediate|advanced), quality 0..1 for this goal, about (one line: what it is about), learn (one ` +
+                `line starting with a verb: what the learner can do/know after it), keyPoints (2-4 short standalone facts or ideas ` +
+                `from its text, each <=160 chars), and a multiple-choice quiz (2-5 choices) answerable from the text, or null.\n\n` +
                 batch.map((c, i) => `#${i} ${c.it.title}\n${c.it.text.replace(/\s+/g, " ")}`).join("\n\n"),
             )
           ).items;
@@ -329,7 +368,7 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
         // Misaligned enrichment (summary about a different item) is discarded wholesale, quiz included.
         if (!e || (e.summary?.trim() && !groundedSummary(e.summary, `${c.it.title} ${c.it.text}`))) {
           trace.fallback++;
-          rows.push({ c, summary: fallbackSummary, topic: c.topic, difficulty: goal.level, quality: c.sim, quiz: null });
+          rows.push({ c, summary: fallbackSummary, topic: c.topic, difficulty: goal.level, quality: c.sim, quiz: null, ...fallbackCard(c.it.text || c.it.title) });
           return;
         }
         const quality = e.quality === undefined ? c.sim : normalizeQuality(e.quality);
@@ -343,19 +382,70 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
           difficulty: normalizeLevel(e.difficulty, goal.level),
           quality,
           quiz: groundedQuiz(e.quiz, `${c.it.title} ${c.it.text} ${summary}`),
+          about: oneLine(e.about),
+          learn: oneLine(e.learn),
+          keyPoints: groundedPoints(e.keyPoints, `${c.it.title} ${c.it.text}`),
         });
       });
+      await report("summarizing", `Summarized ${Math.min(s + batchSize, todo.length)}/${todo.length} items`, Math.min(s + batchSize, todo.length), todo.length);
     }
+
+    // Curated library items are bare titles: with budget left, give up to ENRICH_BATCH per topic an about/learn line.
+    if (budgetLeft()) {
+      const bare = await q<{ id: string; title: string; section: string | null; topic: string }>(
+        `SELECT ci.id, ci.title, ci.topic AS section, gi.topic FROM goal_items gi JOIN content_items ci ON ci.id = gi.item_id
+          WHERE gi.goal_id = $1 AND ci.curated AND ci.learn IS NULL AND gi.topic IS NOT NULL
+          ORDER BY gi.relevance DESC`,
+        [goal.id],
+      );
+      for (const t of topics) {
+        const batch = bare.filter((b) => b.topic === t.name).slice(0, batchSize);
+        if (!batch.length) continue;
+        if (!budgetLeft()) {
+          trace.budgetExhausted = true;
+          break;
+        }
+        await report("summarizing", `Describing ${batch.length} curated resources for ${t.name}`);
+        let out: z.infer<typeof CuratedSchema>["items"] = [];
+        try {
+          out = (
+            await llm(
+              CuratedSchema,
+              `[[CURATED n=${batch.length}]]\nGoal: ${goal.title} (${goal.level})\nThese are curated resources known only by title and ` +
+                `list section. For EVERY item give: index, about (one line: what the resource is), learn (one line starting ` +
+                `with a verb: what the learner gets from it). Use only what the title and section say; omit a field if unsure.\n\n` +
+                batch.map((b, i) => `#${i} ${b.title}\n${b.section ?? ""}`).join("\n\n"),
+            )
+          ).items;
+        } catch (e) {
+          console.warn("[research] curated enrich failed:", e);
+        }
+        const done = out
+          .map((o) => ({ b: batch[o.index], about: oneLine(o.about), learn: oneLine(o.learn) }))
+          .filter((x) => x.b && x.learn);
+        if (!done.length) continue;
+        await q(
+          `UPDATE content_items ci SET about = coalesce(u.about, ci.about), learn = u.learn
+             FROM unnest($1::uuid[], $2::text[], $3::text[]) AS u(id, about, learn) WHERE ci.id = u.id`,
+          [done.map((x) => x.b.id), done.map((x) => x.about), done.map((x) => x.learn)],
+        );
+        trace.curatedEnriched += done.length;
+      }
+    }
+
+    await report("saving", `Saving ${rows.length} items`);
 
     const inserted = rows.length
       ? await q<{ id: string; canonical_url: string }>(
           `INSERT INTO content_items (type, canonical_url, external_id, title, summary, source, topic, difficulty, quality,
-                                      curated, license, attribution, published_at, embedding)
+                                      curated, license, attribution, published_at, embedding, about, learn, key_points)
            SELECT u.type, u.url, u.ext, u.title, u.summary, u.source, u.topic, u.difficulty, u.quality,
-                  u.curated, u.license, u.attribution, u.pub, u.emb::vector
+                  u.curated, u.license, u.attribution, u.pub, u.emb::vector, u.about, u.learn,
+                  ARRAY(SELECT jsonb_array_elements_text(u.kp::jsonb))
              FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::real[],
-                         $10::bool[], $11::text[], $12::text[], $13::timestamptz[], $14::text[])
-                  AS u(type, url, ext, title, summary, source, topic, difficulty, quality, curated, license, attribution, pub, emb)
+                         $10::bool[], $11::text[], $12::text[], $13::timestamptz[], $14::text[], $15::text[], $16::text[], $17::text[])
+                  AS u(type, url, ext, title, summary, source, topic, difficulty, quality, curated, license, attribution, pub, emb,
+                       about, learn, kp)
            ON CONFLICT (canonical_url) DO NOTHING RETURNING id, canonical_url`,
           [
             rows.map((r) => r.c.it.type),
@@ -372,6 +462,9 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
             rows.map((r) => r.c.it.attribution ?? null),
             rows.map((r) => (r.c.it.publishedAt && !Number.isNaN(Date.parse(r.c.it.publishedAt)) ? r.c.it.publishedAt : null)),
             rows.map((r) => toVec(r.c.vec)),
+            rows.map((r) => r.about),
+            rows.map((r) => r.learn),
+            rows.map((r) => JSON.stringify(r.keyPoints)),
           ],
         )
       : [];
@@ -399,6 +492,7 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
     await saveTopics();
     trace.coverageAfter = await coverage();
     trace.llmCalls = usage.calls;
+    await report("done", `Added ${inserted.length} items, linked ${linked}`);
     await q(
       `UPDATE research_runs SET status = 'succeeded', mode = 'full', items_added = $2, items_linked = $3, llm_calls = $4,
               input_tokens = $5, output_tokens = $6, trace = $7, finished_at = now() WHERE id = $1`,
@@ -406,6 +500,7 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
     );
   } catch (e) {
     trace.llmCalls = usage.calls;
+    await report("failed", e instanceof Error ? e.message : String(e)).catch(() => {});
     await q(
       `UPDATE research_runs SET status = 'failed', error = $2, llm_calls = $3, input_tokens = $4, output_tokens = $5, trace = $6,
               finished_at = now() WHERE id = $1`,

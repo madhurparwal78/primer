@@ -49,8 +49,22 @@ export interface ResearchTrace {
   reflected: string[];           // topics a REFLECT call produced new phrases for
   enriched: number;              // items summarized by the LLM
   fallback: number;              // items stored with an extractive summary
+  curatedEnriched: number;       // linked curated items given about/learn by the LLM
   llmCalls: number;
   budgetExhausted: boolean;
+}
+
+/** research_runs.progress — live status for the UI; written at stage changes and at most 1/s in between. */
+export interface ResearchProgress {
+  stage: "queued" | "planning" | "library" | "fetching" | "reading" | "summarizing" | "reflecting" | "saving" | "done" | "failed";
+  message: string;
+  done?: number;
+  total?: number;
+  fetched: Record<string, number>;
+  llmCalls: number;
+  llmBudget: number;
+  round: number;
+  updatedAt: string;             // ISO
 }
 
 /** One item's LLM enrichment (batch call output element). */
@@ -81,6 +95,9 @@ export interface FeedCandidate {
   relevance: number;           // goal_items.relevance (cosine sim 0..1)
   publishedAt: string | null;
   license?: string | null;    // curated items: SPDX id; null = no license (titles/links only)
+  about: string | null;        // one line: what this card is about
+  learn: string | null;        // one line starting with a verb: what you'll be able to do/know after it
+  keyPoints: string[];         // 2-4 short grounded facts/ideas (<= 160 chars each); [] when none
 }
 
 export type FeedCard =

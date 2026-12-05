@@ -60,6 +60,7 @@ describe("feed", () => {
     if (recall.kind === "quiz") expect(items.slice(0, 5).map((c) => c.id)).toContain(recall.itemId);
     expect(cards.at(-1)).toMatchObject({ kind: "session_end", viewed: 20, quizzed: 4 });
     expect(Object.keys(items[0])).not.toContain("emb"); // embeddings never leave the server
+    expect(items.every((c) => Array.isArray(c.keyPoints) && c.keyPoints.length > 0 && c.about && c.learn?.startsWith("Explain"))).toBe(true);
   });
 
   it("after 5 viewed: viewed/skipped/reported items are excluded and a quiz follows the 5th card", async () => {

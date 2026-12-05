@@ -8,8 +8,16 @@ import { PgBoss } from "pg-boss";
 import { q, pool, toVec, LOCAL_USER } from "@/lib/db";
 import { embed } from "@/lib/embed";
 import { runResearch } from "@/lib/research/pipeline";
+import { createGoalFromJob } from "@/lib/goals";
+import { llmObject } from "@/lib/llm";
 import { requestResearch, stopBoss } from "@/lib/research/enqueue";
-import type { ConnectorName, RawItem, ResearchTrace, StoredTopic } from "@/lib/types";
+import type { ConnectorName, RawItem, ResearchProgress, ResearchTrace, StoredTopic } from "@/lib/types";
+
+// Spy on every LLM call (still served by the mock provider) so tests can inspect prompts.
+vi.mock("@/lib/llm", async (importOriginal) => {
+  const m = await importOriginal<typeof import("@/lib/llm")>();
+  return { ...m, llmObject: vi.fn(m.llmObject) };
+});
 
 const TAG = `zq${Date.now().toString(36)}`;
 const PREFIX = `https://example.test/${TAG}/`;
@@ -50,7 +58,10 @@ async function newGoal(title: string, topics: StoredTopic[] = []) {
 async function research(goalId: string, fetchers: Parameters<typeof runResearch>[1]) {
   const [r] = await q<{ id: string }>(`INSERT INTO research_runs (goal_id) VALUES ($1) RETURNING id`, [goalId]);
   await runResearch(r.id, fetchers);
-  type Run = { status: string; mode: string; items_added: number; items_linked: number; llm_calls: number; error: string | null; trace: ResearchTrace };
+  type Run = {
+    status: string; mode: string; items_added: number; items_linked: number; llm_calls: number; error: string | null;
+    trace: ResearchTrace; progress: ResearchProgress;
+  };
   return (await q<Run>(`SELECT * FROM research_runs WHERE id = $1`, [r.id]))[0];
 }
 const countItems = async () =>
@@ -80,11 +91,35 @@ describe("agentic research pipeline", () => {
   it("covers every topic: a thin topic triggers exactly one REFLECT call, recorded in the trace", async () => {
     const seen = { arxiv: [] as string[], hn: [] as string[] };
     firstGoal = await newGoal(`${A} ${B} ${C}`);
-    const run = await research(firstGoal, { fetchers: fixtures(C, seen) });
+    // Snapshot the live progress row from inside a fetch (i.e. mid-run).
+    const mid: ResearchProgress[] = [];
+    const f = fixtures(C, seen);
+    const arxiv = async (query: string) => {
+      const [r] = await q<{ progress: ResearchProgress }>(`SELECT progress FROM research_runs WHERE goal_id = $1`, [firstGoal]);
+      mid.push(r.progress);
+      return f.arxiv(query);
+    };
+    const run = await research(firstGoal, { fetchers: { ...f, arxiv } });
     expect(run.error).toBeNull();
-    // plan + reflect + ceil(30 new items / 20 per batch)
-    expect(run).toMatchObject({ status: "succeeded", mode: "full", items_added: 30, llm_calls: 1 + 1 + 2 });
-    expect(run.trace).toMatchObject({ rounds: 2, reflected: [C], llmCalls: 4, budgetExhausted: false, fallback: 0 });
+    // plan + reflect + ceil(30 new items / 20 per batch) + 1 curated batch (the linked handbook)
+    expect(run).toMatchObject({ status: "succeeded", mode: "full", items_added: 30, llm_calls: 1 + 1 + 2 + 1 });
+    expect(run.trace).toMatchObject({ rounds: 2, reflected: [C], llmCalls: 5, budgetExhausted: false, fallback: 0, curatedEnriched: 1 });
+
+    expect(mid.length).toBeGreaterThan(0);
+    expect(mid.every((p) => p.stage === "fetching" && p.total! > 0 && p.llmBudget === 6)).toBe(true);
+    expect(mid.some((p) => p.round === 2)).toBe(true);
+    expect(run.progress).toMatchObject({ stage: "done", llmCalls: run.llm_calls, llmBudget: 6, round: 2 });
+    expect(run.progress.fetched.arxiv).toBeGreaterThan(0);
+    expect(Date.parse(run.progress.updatedAt)).toBeGreaterThanOrEqual(Date.parse(mid.at(-1)!.updatedAt));
+
+    const [cur] = await q<{ about: string; learn: string; curated: boolean }>(`SELECT about, learn, curated FROM content_items WHERE id = $1`, [curatedId]);
+    expect(cur).toMatchObject({ curated: true, learn: `Use ${A} curated handbook` });
+    const cards = await q<{ about: string; learn: string; key_points: string[]; title: string }>(
+      `SELECT ci.about, ci.learn, ci.key_points, ci.title FROM goal_items gi JOIN content_items ci ON ci.id = gi.item_id
+        WHERE gi.goal_id = $1 AND NOT ci.curated`,
+      [firstGoal],
+    );
+    expect(cards.every((c) => c.about === c.title && c.learn.startsWith("Explain") && c.key_points.length === 2)).toBe(true);
     expect(run.trace.coverageBefore[C]).toBe(0);
     for (const t of [A, B, C]) expect(run.trace.coverageAfter[t]).toBeGreaterThanOrEqual(3);
     expect(run.trace.fetched.arxiv).toBeGreaterThan(0);
@@ -124,6 +159,62 @@ describe("agentic research pipeline", () => {
     } finally {
       delete process.env.MAX_LLM_CALLS;
     }
+  });
+
+  it("curated enrichment never exceeds the budget", async () => {
+    process.env.MAX_LLM_CALLS = "2";
+    try {
+      const [m, n] = [`${TAG}m`, `${TAG}n`];
+      const vecs = await embed([0, 1, 2].map((i) => `${m} ${m} curated guide${i}`));
+      const ids = (
+        await q<{ id: string }>(
+          `INSERT INTO content_items (type, canonical_url, title, summary, source, curated, quality, embedding)
+           SELECT 'resource', u.url, u.title, u.title, 'github:test/list', true, 0.75, u.emb::vector
+             FROM unnest($1::text[], $2::text[], $3::text[]) AS u(url, title, emb) RETURNING id`,
+          [[0, 1, 2].map((i) => `${PREFIX}curated/${m}/${i}`), [0, 1, 2].map((i) => `${m} curated guide${i}`), vecs.map(toVec)],
+        )
+      ).map((r) => r.id);
+      const goalId = await newGoal(`${m} ${n}`);
+      const run = await research(goalId, { fetchers: fixtures(null) });
+      // plan + 1 enrich batch (20 new items) = 2: nothing left for the 3 linked curated items.
+      expect(run).toMatchObject({ status: "succeeded", llm_calls: 2 });
+      expect(run.trace.curatedEnriched).toBe(0);
+      expect(run.progress).toMatchObject({ stage: "done", llmCalls: 2, llmBudget: 2 });
+      const linked = await q<{ learn: string | null }>(
+        `SELECT ci.learn FROM goal_items gi JOIN content_items ci ON ci.id = gi.item_id WHERE gi.goal_id = $1 AND ci.id = ANY($2)`,
+        [goalId, ids],
+      );
+      expect(linked).toHaveLength(3);
+      expect(linked.every((x) => x.learn === null)).toBe(true);
+    } finally {
+      delete process.env.MAX_LLM_CALLS;
+    }
+  });
+
+  it("job goals: createGoalFromJob stores context; the PLAN prompt includes it and asks for an interview topic", async () => {
+    const firstLine = `${TAG}job Senior Backend Engineer, Payments Platform team at ACME Corporation, remote within Europe, full time`;
+    const jobText = `\n   \n  ${firstLine}\nWe need strong Rust and PostgreSQL, Kafka streaming, gRPC services and Kubernetes ops.`;
+    const goalId = await createGoalFromJob({ jobText, level: "advanced" });
+    const [goal] = await q<{ title: string; context: string; level: string; has_emb: boolean }>(
+      `SELECT title, context, level, embedding IS NOT NULL AS has_emb FROM goals WHERE id = $1`,
+      [goalId],
+    );
+    expect(goal).toMatchObject({ title: `Prepare for: ${firstLine.slice(0, 80).trim()}`, context: jobText, level: "advanced", has_emb: true });
+
+    vi.mocked(llmObject).mockClear();
+    process.env.MAX_LLM_CALLS = "1";
+    try {
+      const none = async (): Promise<RawItem[]> => [];
+      const run = await research(goalId, { fetchers: { arxiv: none, hn: none, youtube: none, searxng: none } });
+      expect(run).toMatchObject({ status: "succeeded", llm_calls: 1 });
+    } finally {
+      delete process.env.MAX_LLM_CALLS;
+    }
+    const prompts = vi.mocked(llmObject).mock.calls.map((c) => c[2]);
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toMatch(/^\[\[PLAN\]\]/);
+    expect(prompts[0]).toContain("Kafka streaming, gRPC services");
+    expect(prompts[0]).toContain('"Interview questions"');
   });
 
   it("same corpus for a new goal: library items are linked, nothing duplicated, no fetch needed", async () => {
@@ -179,6 +270,8 @@ describe("requestResearch", () => {
     const goalId = await newGoal(`enqueue ${TAG}`);
     const first = await requestResearch(goalId);
     expect("runId" in first).toBe(true);
+    const [{ progress }] = await q<{ progress: ResearchProgress }>(`SELECT progress FROM research_runs WHERE goal_id = $1`, [goalId]);
+    expect(progress).toMatchObject({ stage: "queued", llmCalls: 0, round: 0, fetched: {} });
     expect(send).toHaveBeenLastCalledWith("research", { runId: "runId" in first ? first.runId : "" }, { retryLimit: 0, expireInSeconds: 3600 });
     expect(await requestResearch(goalId)).toMatchObject({ status: 409 });
     await q(`UPDATE research_runs SET status = 'succeeded', finished_at = now() WHERE goal_id = $1`, [goalId]);

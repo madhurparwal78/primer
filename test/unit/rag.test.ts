@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
-  REL, terms, lexicalMatch, isRelevant, normalizeQuality, normalizeLevel, extractiveSummary, groundedQuiz, fanOut, mmr, publicTopics,
+  REL, clip, groundedPoints, fallbackCard, oneLine, terms, lexicalMatch, isRelevant, normalizeQuality, normalizeLevel, extractiveSummary, groundedQuiz, fanOut, mmr, publicTopics,
 } from "@/lib/rag";
 
 describe("normalizeQuality", () => {
@@ -117,5 +117,37 @@ describe("groundedSummary", () => {
   });
   it("rejects a summary that belongs to another item", () => {
     expect(groundedSummary("DIRE detects diffusion-generated images by measuring reconstruction error with pretrained models, working for unseen generators.", src)).toBe(false);
+  });
+});
+
+describe("bite-size card text", () => {
+  const src = "Vector databases store embeddings. HNSW builds a layered proximity graph for fast search.";
+  it("keeps only key points grounded in the source, one line, <=160 chars, max 4", () => {
+    const pts = groundedPoints(
+      ["HNSW builds a layered graph", "Kubernetes schedules pods", "", `Embeddings ${"stored ".repeat(40)}`, "graph", "store", "search", "proximity"],
+      src,
+    );
+    expect(pts[0]).toBe("HNSW builds a layered graph");
+    expect(pts).not.toContain("Kubernetes schedules pods");
+    expect(pts.every((p) => p.length <= 160 && !p.includes("\n"))).toBe(true);
+    expect(pts).toHaveLength(4);
+    expect(groundedPoints("not an array", src)).toEqual([]);
+  });
+  it("fallback card: about = first sentence (<=140), up to 2 sentence key points, learn null", () => {
+    expect(fallbackCard(`${src} Third sentence here.`)).toEqual({
+      about: "Vector databases store embeddings.",
+      learn: null,
+      keyPoints: ["Vector databases store embeddings.", "HNSW builds a layered proximity graph for fast search."],
+    });
+    const long = fallbackCard("word ".repeat(100));
+    expect(long.about!.length).toBeLessThanOrEqual(140);
+    expect(long.keyPoints).toHaveLength(1);
+    expect(fallbackCard("")).toEqual({ about: null, learn: null, keyPoints: [] });
+  });
+  it("oneLine drops empty values and collapses lines; clip cuts at a word boundary", () => {
+    expect(oneLine("  ")).toBeNull();
+    expect(oneLine(undefined)).toBeNull();
+    expect(oneLine("Build\n a RAG app")).toBe("Build a RAG app");
+    expect(clip("alpha beta gamma", 12)).toBe("alpha beta…");
   });
 });

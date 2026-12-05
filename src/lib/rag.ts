@@ -136,3 +136,32 @@ export function mmr<T>(
 
 /** goals.topics without server-only embeddings — use before returning topics from an API route. */
 export const publicTopics = (topics: StoredTopic[]) => topics.map(({ embedding: _e, ...t }) => t);
+
+/** Cut to ≤ max chars at a word boundary (adds "…" when cut). */
+export function clip(s: string, max: number): string {
+  s = s.replace(/\s+/g, " ").trim();
+  if (s.length <= max) return s;
+  const cut = s.lastIndexOf(" ", max - 1);
+  return `${s.slice(0, cut > max / 2 ? cut : max - 1)}…`;
+}
+
+const sentences = (text: string) => text.replace(/\s+/g, " ").trim().split(/(?<=[.!?])\s+/).filter(Boolean);
+
+/** LLM key points: one line each, ≤160 chars, each must share a non-stopword token with the source; max 4. */
+export function groundedPoints(points: unknown, source: string): string[] {
+  if (!Array.isArray(points)) return [];
+  const src = terms(source);
+  return points
+    .map((p) => clip(String(p), 160))
+    .filter((p) => p && lexicalMatch(src, p))
+    .slice(0, 4);
+}
+
+/** No-LLM card text: about = first sentence (≤140), keyPoints = up to 2 sentences (≤160 each), learn = null. */
+export function fallbackCard(text: string): { about: string | null; learn: null; keyPoints: string[] } {
+  const s = sentences(text);
+  return { about: s[0] ? clip(s[0], 140) : null, learn: null, keyPoints: s.slice(0, 2).map((x) => clip(x, 160)) };
+}
+
+/** Optional one-liner from the LLM: single line, ≤200 chars, null when empty. */
+export const oneLine = (s: unknown) => (typeof s === "string" && s.trim() ? clip(s, 200) : null);

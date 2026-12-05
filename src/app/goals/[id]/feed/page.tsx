@@ -5,10 +5,15 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import type { FeedCandidate, FeedCard } from "@/lib/types";
 
-type Kind = "view" | "like" | "save" | "skip" | "report";
+type Kind = "view" | "like" | "save" | "skip" | "report" | "got_it" | "not_yet";
 type Post = (itemId: string, kind: Kind, dwellMs?: number) => void;
-// The backend may add license/attribution to feed items; read them if present.
-type Item = FeedCandidate & { license?: string | null; attribution?: string | null };
+// Lesson fields (about/learn/keyPoints) and attribution may be missing on older items; read them defensively.
+type Item = FeedCandidate & {
+  license?: string | null; attribution?: string | null;
+  about?: string | null; learn?: string | null; keyPoints?: unknown;
+};
+
+const firstSentence = (s: string) => (s.match(/^.*?[.!?](?=\s|$)/)?.[0] ?? s).trim();
 
 const TYPE_LABEL: Record<FeedCandidate["type"], string> = {
   paper: "Paper", video: "Video", news: "News", article: "Article", resource: "Curated",
@@ -60,6 +65,7 @@ export default function FeedPage() {
   useEffect(() => {
     const root = rootRef.current;
     if (!root || !cards) return;
+    root.focus({ preventScroll: true });
     const seen = new Set<string>();
     const skipped = new Set<string>();
     const enteredAt = new Map<string, number>();
@@ -170,20 +176,33 @@ function ItemCard({ item, idx, post }: { item: Item; idx: number; post: Post }) 
   const summary = rest.length >= 12 ? rest : "";
   const license = item.license?.trim();
   const realLicense = license && !/^links only$/i.test(license) ? license : "";
+  const points = Array.isArray(item.keyPoints)
+    ? item.keyPoints.filter((p): p is string => typeof p === "string" && p.trim() !== "").slice(0, 4)
+    : [];
+  const about = item.about?.trim() || (points.length && summary ? firstSentence(summary) : "");
+  const learn = item.learn?.trim();
+  const isResource = item.type === "resource";
 
   return (
-    <article className="card" data-idx={idx} data-testid="feed-card" data-item-id={item.id} data-type={item.type} aria-labelledby={`t-${item.id}`}>
+    <article className={isResource ? "card card-light" : "card"} data-idx={idx} data-testid="feed-card" data-item-id={item.id} data-type={item.type} aria-labelledby={`t-${item.id}`}>
       <div className="card-meta">
         <span className="tag tag-accent">{badge(item)}</span>
         {item.topic && <span className="tag">{item.topic}</span>}
       </div>
+      {isResource && <p className="quiz-label">To explore later</p>}
       <h2 id={`t-${item.id}`}>{item.title}</h2>
       <p className="cite">
-        {item.type !== "resource" && <span>{sourceLabel(item)}</span>}
+        {!isResource && <span>{sourceLabel(item)}</span>}
         {section && section !== item.topic && <span>{section}</span>}
         {date && <span>{date}</span>}
         {item.difficulty && <span>{item.difficulty}</span>}
       </p>
+      {(about || learn) && (
+        <dl className="lesson-intro">
+          {about && <div><dt>About</dt><dd>{about}</dd></div>}
+          {learn && <div><dt>You&apos;ll learn</dt><dd>{learn}</dd></div>}
+        </dl>
+      )}
       {item.type === "video" && item.externalId && (
         <div className="video-wrap">
           <iframe
@@ -198,29 +217,82 @@ function ItemCard({ item, idx, post }: { item: Item; idx: number; post: Post }) 
           />
         </div>
       )}
-      {summary && <p className="summary">{summary}</p>}
-      {item.type === "paper" && (
-        <p><a href={item.url} target="_blank" rel="noopener noreferrer">Read abstract</a></p>
+      {(points.length > 0 || summary || !isResource) && (
+        <Lesson itemId={item.id} points={points} summary={summary} post={post} canMark={!isResource || points.length > 0} />
       )}
       {realLicense && (
         <p className="rights">
           License: {realLicense}
-          {item.attribution && item.type !== "resource" ? ` · ${item.attribution}` : ""}
+          {item.attribution && !isResource ? ` · ${item.attribution}` : ""}
         </p>
       )}
       <div className="card-actions">
-        <button data-testid="like-btn" aria-pressed={!!done.like} onClick={() => act("like")}>{done.like ? "Liked" : "Like"}</button>
-        <button data-testid="save-btn" aria-pressed={!!done.save} onClick={() => act("save")}>{done.save ? "Saved" : "Save"}</button>
         {/* ↗ marks the one control that leaves the app for another site. */}
-        <a className="btn" data-testid="source-btn" href={item.url} target="_blank" rel="noopener noreferrer"
-          aria-label={`Source: open ${sourceLabel(item)} in a new tab`}>
-          Source <span aria-hidden="true">↗</span>
+        <a className="btn deeper" data-testid="source-btn" href={item.url} target="_blank" rel="noopener noreferrer"
+          aria-label={`Go deeper: open ${sourceLabel(item)} in a new tab`}>
+          Go deeper <span aria-hidden="true">↗</span>
         </a>
-        <button data-testid="report-btn" disabled={!!done.report} onClick={() => act("report")}>
+        <button className="quiet" data-testid="save-btn" aria-pressed={!!done.save} onClick={() => act("save")}>{done.save ? "Saved" : "Save"}</button>
+        <button className="quiet" data-testid="like-btn" aria-pressed={!!done.like} onClick={() => act("like")}>{done.like ? "Liked" : "Like"}</button>
+        <button className="quiet" data-testid="report-btn" disabled={!!done.report} onClick={() => act("report")}>
           {done.report ? "Reported" : "Report"}
         </button>
       </div>
     </article>
+  );
+}
+
+function Lesson({ itemId, points, summary, post, canMark }: {
+  itemId: string; points: string[]; summary: string; post: Post; canMark: boolean;
+}) {
+  const [step, setStep] = useState(0);
+  const [verdict, setVerdict] = useState<"got_it" | "not_yet" | null>(null);
+  const gotItRef = useRef<HTMLButtonElement>(null);
+  const atEnd = points.length === 0 || step === points.length - 1;
+
+  const next = () => setStep((s) => Math.min(s + 1, points.length - 1));
+  // The Next button disappears on the last point; hand focus to Got it instead of losing it.
+  useEffect(() => { if (step > 0 && step === points.length - 1) gotItRef.current?.focus(); }, [step, points.length]);
+  const mark = (v: "got_it" | "not_yet") => {
+    if (verdict) return;
+    setVerdict(v);
+    post(itemId, v);
+  };
+
+  return (
+    <div className="lesson">
+      {points.length > 0 ? (
+        <>
+          <div className="lesson-head">
+            <span className="quiz-label">Key point</span>
+            <span className="folio">{step + 1} of {points.length}</span>
+          </div>
+          <p className="key-point" data-testid="key-point" aria-live="polite">{points[step]}</p>
+          <ol className="dots" aria-hidden="true">
+            {points.map((_, i) => <li key={i} className={i <= step ? "on" : undefined} />)}
+          </ol>
+        </>
+      ) : (
+        summary && <p className="summary">{summary}</p>
+      )}
+      {!atEnd && (
+        <button className="primary" data-testid="next-point-btn" onClick={next}>
+          Next point
+        </button>
+      )}
+      {atEnd && canMark && (
+        verdict ? (
+          <p className="lesson-done" role="status">
+            {verdict === "got_it" ? "Noted: got it." : "Noted: not yet."}
+          </p>
+        ) : (
+          <div className="verdict-row" role="group" aria-label="Did this make sense?">
+            <button ref={gotItRef} className="primary" data-testid="got-it-btn" onClick={() => mark("got_it")}>Got it</button>
+            <button data-testid="not-yet-btn" onClick={() => mark("not_yet")}>Not yet</button>
+          </div>
+        )
+      )}
+    </div>
   );
 }
 

@@ -9,6 +9,97 @@ interface Run {
   id: string; status: string; mode: string | null; items_added: number; items_linked: number;
   llm_calls: number; input_tokens: number; output_tokens: number; error: string | null;
   trace?: unknown;
+  progress?: Progress | null;
+  created_at?: string; started_at?: string | null; finished_at?: string | null;
+}
+interface Progress {
+  stage: string; message?: string; done?: number; total?: number;
+  fetched?: Record<string, number>; llmCalls?: number; llmBudget?: number; round?: number; updatedAt?: string;
+}
+
+const STAGES: [string, string][] = [
+  ["planning", "Planning"], ["library", "Checking library"], ["fetching", "Searching sources"],
+  ["reading", "Reading pages"], ["summarizing", "Summarizing"], ["reflecting", "Reflecting"],
+  ["saving", "Saving"], ["done", "Done"],
+];
+const SOURCE_LABEL: Record<string, string> = { arxiv: "arXiv", hn: "HN", searxng: "SearXNG", youtube: "YouTube", curated: "Curated" };
+const clock = (ms: number) => {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+};
+
+function ResearchProgress({ run }: { run: Run }) {
+  const p = run.progress;
+  const busy = active(run.status);
+  const stage = p?.stage ?? (run.status === "queued" ? "queued" : run.status === "failed" ? "failed" : busy ? "planning" : "done");
+  const [now, setNow] = useState(() => Date.now());
+  const [seen, setSeen] = useState<Set<string>>(() => new Set());
+  useEffect(() => {
+    if (!busy) return;
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [busy]);
+  useEffect(() => { setSeen((s) => (s.has(stage) ? s : new Set(s).add(stage))); }, [stage]);
+
+  const showReflect = (p?.round ?? 1) > 1 || seen.has("reflecting");
+  const steps = STAGES.filter(([k]) => k !== "reflecting" || showReflect);
+  const cur = steps.findIndex(([k]) => k === stage);
+  const failedAt = stage === "failed" ? Math.max(0, ...[...seen].map((k) => steps.findIndex(([s]) => s === k))) : -1;
+  const libraryOnly = run.mode === "library" && stage === "done";
+  const start = Date.parse(run.started_at ?? run.created_at ?? "");
+  const end = run.finished_at ? Date.parse(run.finished_at) : busy ? now : NaN;
+  const elapsed = Number.isFinite(start) && Number.isFinite(end) ? clock(end - start) : null;
+  const determinate = typeof p?.done === "number" && typeof p?.total === "number" && p.total > 0;
+  const pct = determinate ? Math.min(100, Math.round(((p!.done as number) / (p!.total as number)) * 100)) : 0;
+  const fetched = Object.entries(p?.fetched ?? {}).filter(([, n]) => typeof n === "number");
+  const label = stage === "queued" ? "Queued" : stage === "failed" ? "Failed" : STAGES.find(([k]) => k === stage)?.[1] ?? stage;
+
+  return (
+    <div className="progress" data-testid="research-progress" data-stage={stage}>
+      <p className="sr-only" aria-live="polite">Research stage: {label}</p>
+      <div className="progress-top">
+        <span className="progress-stage">{label}</span>
+        {elapsed && <span className="folio" aria-label={`Elapsed ${elapsed}`}>{elapsed}</span>}
+      </div>
+      {busy && (
+        <div className={determinate ? "bar-track" : "bar-track indeterminate"} role="progressbar" aria-label="Research progress"
+          aria-valuemin={0} aria-valuemax={100} aria-valuenow={determinate ? pct : undefined}
+          aria-valuetext={determinate ? `${p!.done} of ${p!.total}` : "Working"}>
+          <i style={determinate ? { width: `${pct}%` } : undefined} />
+        </div>
+      )}
+      {(p?.message || stage === "queued") && (
+        <p className="progress-msg">
+          {p?.message || "Waiting for the worker to pick this up."}
+          {determinate && <span className="folio"> ({p!.done} / {p!.total})</span>}
+        </p>
+      )}
+      <ol className="stepper">
+        {steps.map(([k, name], i) => {
+          const state = stage === "failed"
+            ? (i < failedAt ? "complete" : i === failedAt ? "failed" : "pending")
+            : libraryOnly && i > 1 && i < steps.length - 1 ? "skipped"
+            : i < cur || (stage === "done" && i === cur) ? "complete"
+            : i === cur ? "current" : "pending";
+          return (
+            <li key={k} data-state={state} aria-current={state === "current" ? "step" : undefined}>
+              <span className="step-mark" aria-hidden="true">{state === "complete" ? "✓" : state === "failed" ? "✗" : state === "skipped" ? "–" : ""}</span>
+              <span>{name}</span>
+              <span className="sr-only">{state === "current" ? " (in progress)" : state === "complete" ? " (complete)" : state === "skipped" ? " (skipped)" : state === "failed" ? " (failed)" : ""}</span>
+            </li>
+          );
+        })}
+      </ol>
+      {(fetched.length > 0 || typeof p?.llmCalls === "number") && (
+        <p className="cite progress-counts">
+          {fetched.map(([k, n]) => <span key={k}>{SOURCE_LABEL[k] ?? k} {n}</span>)}
+          {typeof p?.llmCalls === "number" && (
+            <span>AI calls used {p.llmCalls}{typeof p.llmBudget === "number" ? ` / ${p.llmBudget}` : ""}</span>
+          )}
+        </p>
+      )}
+    </div>
+  );
 }
 interface GoalData {
   goal: { id: string; title: string; level: string; minutesPerDay: number; formats: string[]; topics: { name: string; order: number }[] };
@@ -175,7 +266,7 @@ export default function GoalPage() {
       </p>
       {msg && <p className="error" role="alert" data-testid="research-msg" style={{ marginTop: "0.75rem" }}>{msg}</p>}
 
-      <section className="section panel" aria-labelledby="run-h" aria-live="polite">
+      <section className="section panel" aria-labelledby="run-h">
         <div className="section-head">
           <h2 id="run-h">Last research run</h2>
           {run && <span className="run-status" data-state={run.status} data-testid="run-status">{run.status}</span>}
@@ -184,7 +275,7 @@ export default function GoalPage() {
           <p className="muted">Not researched yet. Run research to build this goal&apos;s library.</p>
         ) : (
           <>
-            {busy && <p>{run.status === "queued" ? "Waiting for the worker to pick this up." : "Fetching sources and summarizing. This page updates every 2 seconds."}</p>}
+            {(busy || run.progress) && <ResearchProgress run={run} />}
             {run.error && <p className="error">{run.error}</p>}
             <dl className="readout">
               <dt>mode</dt><dd>{run.mode ?? "pending"}</dd>

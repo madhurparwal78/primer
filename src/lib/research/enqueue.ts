@@ -1,6 +1,7 @@
 import { PgBoss } from "pg-boss";
 import { config } from "@/lib/config";
 import { q, pool, LOCAL_USER } from "@/lib/db";
+import type { ResearchProgress } from "@/lib/types";
 
 const g = globalThis as typeof globalThis & { __primerBoss?: Promise<PgBoss> };
 
@@ -57,7 +58,13 @@ export async function requestResearch(goalId: string): Promise<{ runId: string }
       await client.query("ROLLBACK");
       return refused;
     }
-    runId = (await client.query<{ id: string }>(`INSERT INTO research_runs (goal_id) VALUES ($1) RETURNING id`, [goalId])).rows[0].id;
+    const progress: ResearchProgress = {
+      stage: "queued", message: "Waiting for the research worker", fetched: {}, llmCalls: 0, llmBudget: config.MAX_LLM_CALLS, round: 0,
+      updatedAt: new Date().toISOString(),
+    };
+    runId = (await client.query<{ id: string }>(
+      `INSERT INTO research_runs (goal_id, progress) VALUES ($1, $2) RETURNING id`, [goalId, JSON.stringify(progress)],
+    )).rows[0].id;
     await client.query("COMMIT");
   } catch (e) {
     await client.query("ROLLBACK");

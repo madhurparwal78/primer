@@ -7,7 +7,7 @@ export const dynamic = "force-dynamic";
 const Body = z.object({
   goalId: z.guid(),
   itemId: z.guid(),
-  kind: z.enum(["view", "like", "save", "skip", "complete", "report"]),
+  kind: z.enum(["view", "like", "save", "skip", "complete", "report", "got_it", "not_yet"]),
   dwellMs: z.number().int().min(0).max(86_400_000).optional(),
 });
 

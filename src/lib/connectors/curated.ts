@@ -16,6 +16,7 @@ export const CURATED_SOURCES = [
   { repo: "ripienaar/free-for-dev", path: "README.md", license: "", branch: "master" },
   { repo: "papers-we-love/papers-we-love", path: "README.md", license: "", branch: "main" },
   { repo: "mtdvio/every-programmer-should-know", path: "README.md", license: "CC-BY-4.0", branch: "master" },
+  { repo: "DopplerHQ/awesome-interview-questions", path: "README.md", license: "", branch: "master" },
 ];
 
 const TOC = /contents|index|table of contents/i; // checked on the deepest heading only (free-for-dev puts "# Table of Contents" as an h1)

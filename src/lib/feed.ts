@@ -15,16 +15,23 @@ export function score(c: FeedCandidate, affinity: Record<string, number>, now = 
     : 0.3;
   const weakTopic = mastery && c.topic ? 1 - clamp01(mastery[c.topic] ?? 0) : 0;
   return 0.45 * c.relevance + 0.15 * fresh + 0.15 * c.quality + 0.15 * clamp01(affinity[c.type] ?? 0.5) + 0.1 * (c.curated ? 1 : 0) +
-    0.1 * weakTopic;
+    0.1 * weakTopic + (c.keyPoints?.length ? 0.05 : 0);
 }
 
-/** Exposure × Laplace-smoothed quiz accuracy, 0..1. Unseen topic = 0. */
-export const masteryOf = (s: { views: number; correct: number; wrong: number }) =>
-  Math.min(1, s.views / 10) * ((s.correct + 1) / (s.correct + s.wrong + 2));
+/** Exposure × Laplace-smoothed recall accuracy, 0..1. Unseen topic = 0. Reveal-card got_it/not_yet weigh like quiz right/wrong. */
+export const masteryOf = (s: { views: number; correct: number; wrong: number; gotIt?: number; notYet?: number }) => {
+  const right = s.correct + (s.gotIt ?? 0);
+  const wrong = s.wrong + (s.notYet ?? 0);
+  return Math.min(1, s.views / 10) * ((right + 1) / (right + wrong + 2));
+};
+
+/** At most 1 curated card in every 4 (prefix-wise): adding one more curated to `sel` must keep the ratio. */
+const curatedRoom = (sel: FeedCandidate[]) => sel.filter((c) => c.curated).length < Math.ceil((sel.length + 1) / 4);
 
 /**
- * Pure session builder: score → MMR pick (topic quota keeps topics balanced) → ~exploreRate random picks
- * from the rest → round-robin topics in curriculum order → no 3 consecutive cards of one type when avoidable.
+ * Pure session builder: score → MMR pick (topic quota keeps topics balanced, curated ≤ 1 in 4) → ~exploreRate random
+ * picks from the rest → round-robin topics in curriculum order → no 3 consecutive cards of one type and no two curated
+ * cards within 4 positions, when avoidable.
  */
 export function rankAndArrange(
   cands: FeedCandidate[],
@@ -48,10 +55,16 @@ export function rankAndArrange(
     score: (x) => x.s,
     vec: (x) => opts.embeddings?.get(x.c.id),
     lambda: REL.MMR_FEED,
-    allow: (x, sel) => sel.filter((p) => p.c.topic === x.c.topic).length < quota,
+    allow: (x, sel) =>
+      sel.filter((p) => p.c.topic === x.c.topic).length < quota && (!x.c.curated || curatedRoom(sel.map((p) => p.c))),
   }).map((x) => x.c);
   const rest = scored.filter((x) => !picked.includes(x.c)).map((x) => x.c);
-  for (let i = 0; i < k; i++) picked.push(rest.splice(Math.floor(opts.rng() * rest.length), 1)[0]);
+  for (let i = 0; i < k; i++) {
+    const ok = rest.filter((c) => !c.curated || curatedRoom(picked));
+    const from = ok.length ? ok : rest;
+    const pick = from[Math.floor(opts.rng() * from.length)];
+    picked.push(rest.splice(rest.indexOf(pick), 1)[0]);
+  }
 
   const rank = (t: string | null) => {
     const i = t === null ? -1 : (opts.topicOrder ?? []).indexOf(t);
@@ -72,8 +85,10 @@ export function rankAndArrange(
   while (balanced.length) {
     const n = out.length;
     const blocked = n >= 2 && out[n - 1].type === out[n - 2].type ? out[n - 1].type : null;
-    const i = balanced.findIndex((c) => c.type !== blocked);
-    out.push(balanced.splice(i === -1 ? 0 : i, 1)[0]);
+    const spaced = (c: FeedCandidate) => !c.curated || !out.slice(-3).some((o) => o.curated);
+    const prefs = [(c: FeedCandidate) => c.type !== blocked && spaced(c), spaced, (c: FeedCandidate) => c.type !== blocked];
+    const i = prefs.map((f) => balanced.findIndex(f)).find((x) => x >= 0) ?? 0;
+    out.push(balanced.splice(i, 1)[0]);
   }
   return out;
 }
@@ -106,7 +121,7 @@ export function interleave(items: ItemCard[], quizzes: QuizCard[], every = 5, se
 
 /** FeedCandidate columns except `topic` and `relevance` (callers choose those). */
 export const ITEM_COLS = `ci.id, ci.type, ci.title, ci.summary, ci.canonical_url AS url, ci.external_id AS "externalId",
-  ci.source, ci.difficulty, ci.quality, ci.curated, ci.license,
+  ci.source, ci.difficulty, ci.quality, ci.curated, ci.license, ci.about, ci.learn, ci.key_points AS "keyPoints",
   to_char(ci.published_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "publishedAt"`;
 
 export async function getFeed(goalId: string, rng = Math.random): Promise<FeedCard[]> {
@@ -133,11 +148,13 @@ export async function getFeed(goalId: string, rng = Math.random): Promise<FeedCa
   );
   const affinity = Object.fromEntries(aff.map((a) => [a.type, 0.5 + 0.5 * Math.tanh(a.s / 5)]));
 
-  const stats = await q<{ topic: string; views: number; correct: number; wrong: number }>(
+  const stats = await q<{ topic: string; views: number; correct: number; wrong: number; gotIt: number; notYet: number }>(
     `SELECT gi.topic,
             count(*) FILTER (WHERE i.kind = 'view')::int AS views,
             count(*) FILTER (WHERE i.kind = 'quiz_correct')::int AS correct,
-            count(*) FILTER (WHERE i.kind = 'quiz_wrong')::int AS wrong
+            count(*) FILTER (WHERE i.kind = 'quiz_wrong')::int AS wrong,
+            count(*) FILTER (WHERE i.kind = 'got_it')::int AS "gotIt",
+            count(*) FILTER (WHERE i.kind = 'not_yet')::int AS "notYet"
        FROM interactions i
        LEFT JOIN quiz_questions qq ON qq.id = i.quiz_id
        JOIN goal_items gi ON gi.goal_id = i.goal_id AND gi.item_id = coalesce(i.item_id, qq.item_id)

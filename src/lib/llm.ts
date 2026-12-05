@@ -9,6 +9,16 @@ import { config } from "./config";
 import type { LlmUsage } from "./types";
 
 function mockJson(prompt: string): unknown {
+  // [[CURATED n=k]]: blocks "#i title\nsection" → about/learn echoing the title (grounded).
+  const curated = prompt.match(/\[\[CURATED n=(\d+)\]\]/);
+  if (curated) {
+    return {
+      items: Array.from({ length: Number(curated[1]) }, (_, i) => {
+        const block = prompt.match(new RegExp(`^#${i} (.*)\\n(.*)$`, "m"));
+        return { index: i, about: `${block?.[1] ?? "Item"} (${block?.[2] || "curated"})`, learn: `Use ${block?.[1] ?? "it"}` };
+      }),
+    };
+  }
   const enrich = prompt.match(/\[\[ENRICH n=(\d+)\]\]/);
   if (enrich) {
     return {
@@ -22,6 +32,9 @@ function mockJson(prompt: string): unknown {
           topic: "Basics",
           difficulty: "beginner",
           quality: 0.8,
+          about: block ? block[1] : `Item ${i}`,
+          learn: block ? `Explain ${block[1]}` : `Explain item ${i}`,
+          keyPoints: block ? [block[2].slice(0, 150), block[1]] : [],
           quiz: { question: `What is item ${i} about?`, choices: [answer, "Option B", "Option C", "Option D"], answerIndex: 0, explanation: `${answer} is correct.` },
         };
       }),

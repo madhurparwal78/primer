@@ -25,6 +25,47 @@ export default function Home() {
   const [formats, setFormats] = useState<ContentType[]>(FORMATS.map((f) => f.value));
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [mode, setMode] = useState<"topic" | "job">("topic");
+  const [jobText, setJobText] = useState("");
+
+  async function createFromJob(e: React.FormEvent) {
+    e.preventDefault();
+    const text = jobText.trim();
+    if (text.length < 50) { setError("Paste at least 50 characters of the job description."); return; }
+    setBusy(true);
+    setError("");
+    try {
+      const r = await fetch("/api/goals/from-job", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ jobText: text, level, minutesPerDay: minutes }),
+      });
+      const d = (await r.json().catch(() => ({}))) as { id?: string; error?: string };
+      if (r.ok && d.id) { router.push(`/goals/${d.id}`); return; }
+      setError(r.status === 404 ? "This server does not support job goals yet." : d.error ?? "Could not create a goal from this job description.");
+    } catch {
+      setError("Could not reach the server. Is it running?");
+    }
+    setBusy(false);
+  }
+
+  const shared = (
+    <div className="grid-2">
+      <label className="field">
+        <span>Your level</span>
+        <select data-testid="goal-level" value={level} onChange={(e) => setLevel(e.target.value as Level)}>
+          <option value="beginner">Beginner</option>
+          <option value="intermediate">Intermediate</option>
+          <option value="advanced">Advanced</option>
+        </select>
+      </label>
+      <label className="field">
+        <span>Minutes per day</span>
+        <input data-testid="goal-minutes" type="number" inputMode="numeric" min={5} max={240} value={minutes}
+          onChange={(e) => setMinutes(Number(e.target.value))} required />
+      </label>
+    </div>
+  );
 
   const load = useCallback(() => {
     setLoadError(false);
@@ -66,27 +107,39 @@ export default function Home() {
         Reading the feed afterwards uses no model calls, and each session stops after a set number of cards.
       </p>
 
+      <div className="seg" role="group" aria-label="How to start">
+        <button type="button" aria-pressed={mode === "topic"} data-testid="mode-topic" onClick={() => { setMode("topic"); setError(""); }}>Name a topic</button>
+        <button type="button" aria-pressed={mode === "job"} data-testid="mode-job" onClick={() => { setMode("job"); setError(""); }}>Learn for a job</button>
+      </div>
+
+      {mode === "job" ? (
+        <form className="composer" onSubmit={createFromJob} aria-label="New goal from a job description">
+          <label className="field">
+            <span>Job description</span>
+            <textarea data-testid="job-text-input" value={jobText} onChange={(e) => setJobText(e.target.value)}
+              required minLength={50} maxLength={20000} rows={9}
+              placeholder="Paste the full posting: responsibilities, required skills, nice-to-haves." />
+          </label>
+          <p className="hint">
+            Research turns the job&apos;s required skills into topics, plus interview questions to practice.
+            <span className="folio"> {jobText.trim().length.toLocaleString("en-US")} / 20,000</span>
+          </p>
+          {shared}
+          {error && <p className="error" role="alert">{error}</p>}
+          <div>
+            <button className="primary" type="submit" data-testid="create-job-goal" disabled={busy}>
+              {busy ? "Reading the job…" : "Build goal from job"}
+            </button>
+          </div>
+        </form>
+      ) : (
       <form className="composer" onSubmit={create} aria-label="New goal">
         <label className="field">
           <span>Goal</span>
           <input className="title-input" data-testid="goal-title-input" value={title} onChange={(e) => setTitle(e.target.value)}
             required minLength={3} maxLength={200} placeholder="Retrieval-augmented generation for LLM apps" />
         </label>
-        <div className="grid-2">
-          <label className="field">
-            <span>Your level</span>
-            <select data-testid="goal-level" value={level} onChange={(e) => setLevel(e.target.value as Level)}>
-              <option value="beginner">Beginner</option>
-              <option value="intermediate">Intermediate</option>
-              <option value="advanced">Advanced</option>
-            </select>
-          </label>
-          <label className="field">
-            <span>Minutes per day</span>
-            <input data-testid="goal-minutes" type="number" inputMode="numeric" min={5} max={240} value={minutes}
-              onChange={(e) => setMinutes(Number(e.target.value))} required />
-          </label>
-        </div>
+        {shared}
         <fieldset className="formats">
           <legend>Formats to include</legend>
           <div className="options">
@@ -105,6 +158,7 @@ export default function Home() {
           </button>
         </div>
       </form>
+      )}
 
       <section className="section" aria-labelledby="shelf-h">
         <div className="section-head">
