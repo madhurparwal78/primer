@@ -1,0 +1,7 @@
+# Minimal SearXNG config for Primer: default engines + JSON output (Primer calls /search?format=json).
+use_default_settings: true
+server:
+  secret_key: "overridden-by-SEARXNG_SECRET-env"
+  limiter: false
+search:
+  formats: [html, json]

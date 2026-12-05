@@ -1,0 +1,11 @@
+node_modules
+.next
+.env
+.cache
+*.tsbuildinfo
+next-env.d.ts
+
+# internal build notes (not published)
+SPEC.md
+AGENTS.md
+.playwright-mcp

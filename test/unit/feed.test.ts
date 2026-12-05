@@ -1,0 +1,110 @@
+import { describe, it, expect } from "vitest";
+import { rankAndArrange, interleave, masteryOf } from "@/lib/feed";
+import type { ContentType, FeedCandidate, FeedCard } from "@/lib/types";
+
+const cand = (id: string, type: ContentType, relevance: number, extra: Partial<FeedCandidate> = {}): FeedCandidate => ({
+  id, type, title: id, summary: "", url: `https://x.test/${id}`, externalId: null, source: "t",
+  topic: null, difficulty: null, quality: 0.5, curated: false, relevance, publishedAt: null, ...extra,
+});
+
+function seeded(seed: number) {
+  return () => ((seed = (seed * 1664525 + 1013904223) % 2 ** 32) / 2 ** 32);
+}
+
+type ItemCard = Extract<FeedCard, { kind: "item" }>;
+type QuizCard = Extract<FeedCard, { kind: "quiz" }>;
+const items = (n: number): ItemCard[] => Array.from({ length: n }, (_, i) => ({ kind: "item", item: cand(`i${i}`, "article", 0.5), score: 0 }));
+const quizzes = (n: number): QuizCard[] =>
+  Array.from({ length: n }, (_, i) => ({ kind: "quiz", quizId: `q${i}`, itemId: `i${i}`, question: "?", choices: ["a", "b"] }));
+
+describe("rankAndArrange", () => {
+  const pool = Array.from({ length: 30 }, (_, i) => cand(`c${i}`, (["paper", "video", "news"] as const)[i % 3], 1 - i / 30));
+
+  it("is deterministic for the same rng seed", () => {
+    const a = rankAndArrange(pool, {}, { rng: seeded(42), size: 10 }).map((c) => c.id);
+    const b = rankAndArrange(pool, {}, { rng: seeded(42), size: 10 }).map((c) => c.id);
+    expect(a).toEqual(b);
+    expect(a).toHaveLength(10);
+  });
+
+  it("fills round(size*exploreRate) slots from outside the top ranks", () => {
+    const same = Array.from({ length: 30 }, (_, i) => cand(`s${i}`, "article", 1 - i / 30));
+    const top8 = new Set(same.slice(0, 8).map((c) => c.id));
+    const out = rankAndArrange(same, {}, { rng: seeded(1), size: 10, exploreRate: 0.2 });
+    expect(out.filter((c) => !top8.has(c.id))).toHaveLength(2);
+    const noExplore = rankAndArrange(same, {}, { rng: seeded(1), size: 10, exploreRate: 0 });
+    expect(noExplore.map((c) => c.id)).toEqual(same.slice(0, 10).map((c) => c.id));
+  });
+
+  it("never puts 3 of the same type in a row when avoidable", () => {
+    const skewed = [
+      ...Array.from({ length: 6 }, (_, i) => cand(`p${i}`, "paper", 0.9)),
+      ...Array.from({ length: 3 }, (_, i) => cand(`v${i}`, "video", 0.1)),
+    ];
+    const out = rankAndArrange(skewed, {}, { rng: seeded(7), size: 9, exploreRate: 0 });
+    for (let i = 2; i < out.length; i++) {
+      expect(out[i].type === out[i - 1].type && out[i].type === out[i - 2].type).toBe(false);
+    }
+  });
+
+  it("allows runs only when unavoidable", () => {
+    const out = rankAndArrange([cand("a", "paper", 1), cand("b", "paper", 1), cand("c", "paper", 1)], {}, { rng: seeded(1), size: 3 });
+    expect(out).toHaveLength(3);
+  });
+
+  it("boosts curated items above otherwise-equal ones", () => {
+    const out = rankAndArrange([cand("plain", "resource", 0.6), cand("cur", "resource", 0.6, { curated: true })], {}, { rng: seeded(1), size: 2 });
+    expect(out[0].id).toBe("cur");
+  });
+
+  it("uses type affinity", () => {
+    const out = rankAndArrange([cand("a", "article", 0.6), cand("v", "video", 0.6)], { video: 1, article: 0 }, { rng: seeded(1), size: 2 });
+    expect(out[0].id).toBe("v");
+  });
+});
+
+describe("rankAndArrange RAG features", () => {
+  it("boosts weak topics via mastery", () => {
+    const cs = [cand("strong", "article", 0.6, { topic: "A" }), cand("weak", "article", 0.6, { topic: "B" })];
+    const out = rankAndArrange(cs, {}, { rng: seeded(1), size: 1, exploreRate: 0, mastery: { A: 1, B: 0 } });
+    expect(out.map((c) => c.id)).toEqual(["weak"]);
+  });
+
+  it("masteryOf combines exposure and smoothed quiz accuracy", () => {
+    expect(masteryOf({ views: 0, correct: 0, wrong: 0 })).toBe(0);
+    expect(masteryOf({ views: 20, correct: 8, wrong: 0 })).toBeCloseTo(0.9);
+    expect(masteryOf({ views: 20, correct: 0, wrong: 8 })).toBeCloseTo(0.1);
+  });
+
+  it("balances topics round-robin in curriculum order", () => {
+    const cs = [
+      ...Array.from({ length: 6 }, (_, i) => cand(`b${i}`, "article", 0.9, { topic: "B" })),
+      ...Array.from({ length: 6 }, (_, i) => cand(`a${i}`, "video", 0.5, { topic: "A" })),
+    ];
+    const out = rankAndArrange(cs, {}, { rng: seeded(1), size: 6, exploreRate: 0, topicOrder: ["A", "B"] });
+    expect(out.map((c) => c.topic)).toEqual(["A", "B", "A", "B", "A", "B"]);
+  });
+
+  it("MMR over embeddings avoids near-duplicate cards", () => {
+    const cs = [cand("x1", "article", 0.9), cand("x2", "article", 0.89), cand("y", "article", 0.6)];
+    const embeddings = new Map([["x1", [1, 0]], ["x2", [1, 0.01]], ["y", [0, 1]]]);
+    const out = rankAndArrange(cs, {}, { rng: seeded(1), size: 2, exploreRate: 0, embeddings });
+    expect(out.map((c) => c.id).sort()).toEqual(["x1", "y"]);
+  });
+});
+
+describe("interleave", () => {
+  it("inserts a quiz after every 5 items and ends the session after size", () => {
+    const out = interleave(items(30), quizzes(10), 5, 20);
+    expect(out.filter((c) => c.kind === "item")).toHaveLength(20);
+    expect(out.map((c) => c.kind).slice(0, 7)).toEqual(["item", "item", "item", "item", "item", "quiz", "item"]);
+    expect(out.filter((c) => c.kind === "quiz")).toHaveLength(4);
+    expect(out.at(-1)).toEqual({ kind: "session_end", viewed: 20, quizzed: 4 });
+  });
+
+  it("emits no quiz cards when there are no quizzes", () => {
+    const out = interleave(items(12), [], 5, 20);
+    expect(out.some((c) => c.kind === "quiz")).toBe(false);
+    expect(out.at(-1)).toEqual({ kind: "session_end", viewed: 12, quizzed: 0 });
+  });
+});

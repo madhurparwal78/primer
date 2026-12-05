@@ -1,0 +1,415 @@
+import { z } from "zod";
+import { config } from "@/lib/config";
+import { fetchPageText } from "@/lib/connectors/crawl";
+import { q, pool, toVec } from "@/lib/db";
+import { embed, cosine } from "@/lib/embed";
+import { llmObject } from "@/lib/llm";
+import { canonicalUrl } from "@/lib/url";
+import { cached } from "@/lib/cache";
+import { fetchArxiv } from "@/lib/connectors/arxiv";
+import { fetchHn } from "@/lib/connectors/hn";
+import { fetchYoutube } from "@/lib/connectors/youtube";
+import { fetchSearxng } from "@/lib/connectors/searxng";
+import {
+  REL, terms, topicText, lexicalMatch, isRelevant, normalizeQuality, normalizeLevel, extractiveSummary, groundedQuiz, groundedSummary, fanOut, mmr,
+  type Quiz,
+} from "@/lib/rag";
+import type { ConnectorName, Level, LlmUsage, RawItem, ResearchPlan, ResearchTrace, StoredTopic } from "@/lib/types";
+
+type Fetcher = (q: string) => Promise<RawItem[]>;
+const CONNECTORS: ConnectorName[] = ["arxiv", "hn", "youtube", "searxng"];
+
+// Lenient on purpose: small local models drift from the schema; code normalizes instead of failing the run.
+export const PlanSchema = z.object({
+  topics: z.array(z.object({ name: z.string(), phrases: z.array(z.string()).optional() })),
+});
+export const EnrichSchema = z.object({
+  items: z.array(
+    z.object({
+      index: z.number(),
+      summary: z.string().optional(),
+      topic: z.string().optional(),
+      difficulty: z.string().optional(),
+      quality: z.number().optional(),
+      quiz: z
+        .object({ question: z.string(), choices: z.array(z.string()), answerIndex: z.number(), explanation: z.string().optional() })
+        .nullable()
+        .optional(),
+    }),
+  ),
+});
+
+const SYSTEM =
+  "You are a research assistant building a learning feed. Respond only with JSON matching the schema. " +
+  "Summaries and quiz questions must be grounded ONLY in the provided text; never invent facts. " +
+  // ponytail: terse-output rule (idea from JuliusBrussee/caveman) — output tokens are the expensive ones.
+  "Be terse: no preamble, no filler words, no restating the input. Short plain sentences. Omit optional fields rather than padding them.";
+
+type Candidate = { url: string; it: RawItem; vec: number[]; topic: string; sim: number };
+type Row = { c: Candidate; summary: string; topic: string; difficulty: Level; quality: number; quiz: Quiz | null };
+
+export function cleanTopics(raw: z.infer<typeof PlanSchema>["topics"]): ResearchPlan["topics"] {
+  const seen = new Set<string>();
+  const out: ResearchPlan["topics"] = [];
+  for (const t of raw) {
+    const name = t.name.trim();
+    if (!name || seen.has(name.toLowerCase())) continue;
+    seen.add(name.toLowerCase());
+    const phrases = [...new Set((t.phrases ?? []).map((p) => p.trim()).filter(Boolean))].slice(0, 2);
+    out.push({ name, phrases: phrases.length ? phrases : [name] });
+  }
+  return out.slice(0, 6);
+}
+
+export async function runResearch(runId: string, opts?: { fetchers?: Partial<Record<ConnectorName, Fetcher>> }): Promise<void> {
+  const usage: LlmUsage = { calls: 0, inputTokens: 0, outputTokens: 0 };
+  const trace: ResearchTrace = {
+    rounds: 0, coverageBefore: {}, coverageAfter: {}, fetched: {}, reflected: [], enriched: 0, fallback: 0, llmCalls: 0, budgetExhausted: false,
+  };
+  const budgetLeft = () => usage.calls < config.MAX_LLM_CALLS;
+  const llm = async <T>(schema: z.ZodType<T>, prompt: string): Promise<T> => {
+    usage.calls++; // a failed call still spends budget
+    const r = await llmObject(schema, SYSTEM, prompt);
+    usage.inputTokens += r.usage.inputTokens;
+    usage.outputTokens += r.usage.outputTokens;
+    return r.output;
+  };
+
+  // Atomic claim: a duplicate delivery (or a run already reaped/finished) is a no-op, so the budget is never spent twice.
+  const [run] = await q<{ goal_id: string }>(
+    `UPDATE research_runs SET status = 'running', started_at = now() WHERE id = $1 AND status = 'queued' RETURNING goal_id`,
+    [runId],
+  );
+  if (!run) return;
+
+  try {
+    const [goal] = await q<{ id: string; title: string; level: Level; formats: string[]; topics: StoredTopic[] }>(
+      `SELECT id, title, level, formats, topics FROM goals WHERE id = $1`,
+      [run.goal_id],
+    );
+
+    // PLAN (skipped when the goal already has a plan — re-runs go straight to retrieve/act/reflect).
+    let topics = goal.topics;
+    const hadPlan = topics.length > 0 && topics.every((t) => t.phrases?.length);
+    if (!hadPlan && !budgetLeft()) {
+      trace.budgetExhausted = true;
+      topics = [{ name: goal.title, order: 0, phrases: [goal.title] }];
+    } else if (!hadPlan) {
+      const plan = await llm(
+        PlanSchema,
+        `[[PLAN]]\nGoal: ${goal.title}\nLevel: ${goal.level}\nPreferred formats: ${goal.formats.join(", ") || "any"}\n` +
+          `Return up to 6 topics in curriculum order (what to learn first → last). For each topic give 1-2 short keyword ` +
+          `search phrases (2-5 words, no quotes or operators) that would find papers, articles and discussions about it.`,
+      );
+      const planned = cleanTopics(plan.topics);
+      topics = (planned.length ? planned : [{ name: goal.title, phrases: [goal.title] }]).map((t, order) => ({ ...t, order }));
+    }
+    const unembedded = topics.filter((t) => !t.embedding);
+    if (unembedded.length) {
+      const vecs = await embed(unembedded.map((t) => `${t.name}: ${goal.title}`));
+      unembedded.forEach((t, i) => (t.embedding = vecs[i]));
+    }
+    const saveTopics = () => q(`UPDATE goals SET topics = $2::jsonb WHERE id = $1`, [goal.id, JSON.stringify(topics)]);
+    await saveTopics();
+
+    const link = async (rows: { id: string; topic: string; sim: number }[]): Promise<number> => {
+      if (!rows.length) return 0;
+      const r = await q<{ inserted: boolean }>(
+        `INSERT INTO goal_items (goal_id, item_id, topic, relevance, run_id)
+         SELECT $1, u.id, u.topic, u.rel, $5 FROM unnest($2::uuid[], $3::text[], $4::real[]) AS u(id, topic, rel)
+         ON CONFLICT (goal_id, item_id) DO UPDATE SET topic = EXCLUDED.topic, relevance = EXCLUDED.relevance
+         RETURNING (xmax = 0) AS inserted`,
+        [goal.id, rows.map((x) => x.id), rows.map((x) => x.topic), rows.map((x) => x.sim), runId],
+      );
+      return r.filter((x) => x.inserted).length;
+    };
+    const coverage = async (): Promise<Record<string, number>> => {
+      const rows = await q<{ topic: string; n: number }>(
+        `SELECT topic, count(*)::int AS n FROM goal_items WHERE goal_id = $1 AND topic IS NOT NULL GROUP BY topic`,
+        [goal.id],
+      );
+      return Object.fromEntries(topics.map((t) => [t.name, rows.find((r) => r.topic === t.name)?.n ?? 0]));
+    };
+    const bestTopic = (vec: number[], text: string) => {
+      let best = topics[0];
+      let sim = -Infinity;
+      for (const t of topics) {
+        const s = cosine(vec, t.embedding!);
+        if (s > sim) [best, sim] = [t, s];
+      }
+      return isRelevant(sim, lexicalMatch(terms(topicText(best)), text)) ? { topic: best.name, sim } : null;
+    };
+
+    // RETRIEVE from the library per topic (hybrid: vector sim, or weaker sim + FTS topic-term match).
+    const lib = new Map<string, { id: string; topic: string; sim: number }>();
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      // HNSW's default ef_search (40) returns < LIBRARY_K rows and misses out-of-distribution vectors.
+      // ponytail: exact KNN scan (deterministic recall); fine to ~100k rows, then switch to SET LOCAL hnsw.ef_search/iterative_scan.
+      await client.query("SET LOCAL enable_indexscan = off");
+      for (const t of topics) {
+        const { rows } = await client.query<{ id: string; sim: number; lex: boolean }>(
+          `SELECT id, 1 - (embedding <=> $1::vector) AS sim,
+                  search_tsv @@ replace(plainto_tsquery('english', $2)::text, '&', '|')::tsquery AS lex
+             FROM content_items WHERE embedding IS NOT NULL
+            ORDER BY embedding <=> $1::vector LIMIT $3`,
+          [toVec(t.embedding!), topicText(t), REL.LIBRARY_K],
+        );
+        for (const r of rows) {
+          if (isRelevant(r.sim, r.lex) && r.sim > (lib.get(r.id)?.sim ?? -1)) lib.set(r.id, { id: r.id, topic: t.name, sim: r.sim });
+        }
+      }
+      await client.query("COMMIT");
+    } catch (e) {
+      await client.query("ROLLBACK");
+      throw e;
+    } finally {
+      client.release();
+    }
+    let linked = await link([...lib.values()]);
+    let cov = await coverage();
+    trace.coverageBefore = { ...cov };
+
+    if (hadPlan && topics.every((t) => cov[t.name] >= config.TARGET_PER_TOPIC)) {
+      trace.coverageAfter = cov;
+      await q(
+        `UPDATE research_runs SET status = 'succeeded', mode = 'library', items_linked = $2, llm_calls = 0, trace = $3, finished_at = now()
+          WHERE id = $1`,
+        [runId, linked, JSON.stringify(trace)],
+      );
+      return;
+    }
+
+    const fetchers: Partial<Record<ConnectorName, Fetcher>> = {
+      arxiv: fetchArxiv,
+      hn: fetchHn,
+      ...(config.YOUTUBE_API_KEY ? { youtube: fetchYoutube } : {}),
+      ...(config.SEARXNG_URL ? { searxng: fetchSearxng } : {}),
+      ...opts?.fetchers,
+    };
+    const enabled = CONNECTORS.filter((c) => fetchers[c]);
+    const tried = new Map(topics.map((t) => [t.name, new Set(t.phrases.map((p) => p.toLowerCase()))]));
+    const pending = new Map<string, Candidate>();
+    const seen = new Set<string>();
+    let active: ResearchPlan["topics"] = topics.filter((t) => cov[t.name] < config.TARGET_PER_TOPIC);
+
+    while (active.length) {
+      trace.rounds++;
+      // ACT: every phrase of every under-covered topic → every enabled connector; one failure never fails the run.
+      const results = await Promise.all(
+        fanOut(active, enabled, REL.FETCH_PER_CONNECTOR).map(async (pq) => {
+          try {
+            const items = await cached(pq.source, pq.q, () => fetchers[pq.source]!(pq.q));
+            trace.fetched[pq.source] = (trace.fetched[pq.source] ?? 0) + items.length;
+            return items;
+          } catch (e) {
+            console.warn(`[research] ${pq.source} "${pq.q}" failed:`, e);
+            return [];
+          }
+        }),
+      );
+      const fresh = new Map<string, RawItem>();
+      for (const it of results.flat()) {
+        let url: string;
+        try {
+          url = canonicalUrl(it.url);
+        } catch {
+          continue;
+        }
+        if (!seen.has(url)) fresh.set(url, it);
+        seen.add(url);
+      }
+
+      // Already in the corpus ⇒ link if relevant (no LLM).
+      const existing = await q<{ id: string; canonical_url: string; emb: string | null }>(
+        `SELECT id, canonical_url, embedding::text AS emb FROM content_items WHERE canonical_url = ANY($1)`,
+        [[...fresh.keys()]],
+      );
+      const existingLinks: { id: string; topic: string; sim: number }[] = [];
+      for (const r of existing) {
+        const it = fresh.get(r.canonical_url)!;
+        fresh.delete(r.canonical_url);
+        const best = r.emb ? bestTopic(JSON.parse(r.emb), `${it.title} ${it.text}`) : null;
+        if (best) existingLinks.push({ id: r.id, ...best });
+      }
+      linked += await link(existingLinks);
+
+      // New ⇒ embed, assign best topic, keep relevant, per-topic cap + MMR to drop near-duplicates.
+      const news = [...fresh.entries()];
+      const vecs = news.length ? await embed(news.map(([, it]) => `${it.title} ${it.text}`)) : [];
+      const byTopic = new Map<string, Candidate[]>();
+      news.forEach(([url, it], i) => {
+        const best = bestTopic(vecs[i], `${it.title} ${it.text}`);
+        if (best) byTopic.set(best.topic, [...(byTopic.get(best.topic) ?? []), { url, it, vec: vecs[i], ...best }]);
+      });
+      for (const [topic, cands] of byTopic) {
+        // ponytail: MMR only within this round's candidates; cross-round near-dups are rare (round 2 = thin topics only).
+        const room = REL.PER_TOPIC_CAP - [...pending.values()].filter((p) => p.topic === topic).length;
+        const kept = mmr(cands.sort((a, b) => b.sim - a.sim), room, {
+          score: (c) => c.sim, vec: (c) => c.vec, lambda: REL.MMR_RESEARCH, dup: REL.DUP,
+        });
+        for (const c of kept) pending.set(c.url, c);
+      }
+
+      cov = await coverage();
+      for (const p of pending.values()) cov[p.topic]++;
+
+      // REFLECT: thin topics get one LLM call for alternative phrases, then another ACT round.
+      const thin = topics.filter((t) => cov[t.name] < config.MIN_PER_TOPIC);
+      if (!thin.length || trace.rounds >= config.MAX_ROUNDS) break;
+      if (!budgetLeft()) {
+        trace.budgetExhausted = true;
+        break;
+      }
+      let reflected: z.infer<typeof PlanSchema>;
+      try {
+        reflected = await llm(
+          PlanSchema,
+          `[[REFLECT]]\nGoal: ${goal.title} (${goal.level})\nThese topics found too few relevant sources. For EACH topic give 2 NEW short ` +
+            `keyword search phrases (2-5 words): broader terms, synonyms or the standard name of the concept, different from the ` +
+            `failed ones. Keep the topic names exactly.\n` +
+            thin.map((t) => `Topic: ${t.name} | failed: ${[...tried.get(t.name)!].join("; ")}`).join("\n"),
+        );
+      } catch (e) {
+        console.warn("[research] reflect failed:", e);
+        break;
+      }
+      active = [];
+      thin.forEach((t, i) => {
+        const out = reflected.topics.find((x) => x.name.trim().toLowerCase() === t.name.toLowerCase()) ?? reflected.topics[i];
+        const done = tried.get(t.name)!;
+        const phrases = [...new Set((out?.phrases ?? []).map((p) => p.trim()).filter((p) => p && !done.has(p.toLowerCase())))].slice(0, 2);
+        if (!phrases.length) return;
+        phrases.forEach((p) => done.add(p.toLowerCase()));
+        t.phrases = [...t.phrases, ...phrases].slice(0, 4);
+        trace.reflected.push(t.name);
+        active.push({ name: t.name, phrases });
+      });
+    }
+
+    // FULL TEXT (optional crawl4ai): web items arrive with ~1-line snippets; give the LLM the page's real text.
+    // ponytail: capped at 12 pages, 3 at a time — raise if crawl4ai runs on a bigger box.
+    const thinText = [...pending.values()].filter((c) => (c.it.type === "article" || c.it.type === "news") && c.it.text.length < 400).slice(0, 12);
+    for (let i = 0; i < thinText.length; i += 3) {
+      await Promise.all(thinText.slice(i, i + 3).map(async (c) => {
+        const full = await fetchPageText(c.it.url);
+        if (full) c.it = { ...c.it, text: full.slice(0, 1500) };
+      }));
+    }
+
+    // ENRICH within budget; items the LLM skips (or that budget can't cover) keep an extractive summary.
+    const batchSize = config.ENRICH_BATCH ?? (config.LLM_PROVIDER === "ollama" ? 8 : 20);
+    const todo = [...pending.values()].sort((a, b) => b.sim - a.sim);
+    const rows: Row[] = [];
+    for (let s = 0; s < todo.length; s += batchSize) {
+      const batch = todo.slice(s, s + batchSize);
+      let enriched: z.infer<typeof EnrichSchema>["items"] = [];
+      if (!budgetLeft()) trace.budgetExhausted = true;
+      else {
+        try {
+          enriched = (
+            await llm(
+              EnrichSchema,
+              `[[ENRICH n=${batch.length}]]\nGoal: ${goal.title} (${goal.level})\nTopics: ${topics.map((t) => t.name).join(", ")}\n` +
+                `For EVERY item give: index, summary (<=60 words, only from its text), topic (one of the topics), difficulty ` +
+                `(beginner|intermediate|advanced), quality 0..1 for this goal, and a multiple-choice quiz (2-5 choices) answerable ` +
+                `from the text, or null.\n\n` +
+                batch.map((c, i) => `#${i} ${c.it.title}\n${c.it.text.replace(/\s+/g, " ")}`).join("\n\n"),
+            )
+          ).items;
+        } catch (e) {
+          console.warn("[research] enrich batch failed, using extractive fallback:", e);
+        }
+      }
+      const byIndex = new Map(enriched.map((e) => [e.index, e]));
+      batch.forEach((c, i) => {
+        const e = byIndex.get(i);
+        const fallbackSummary = extractiveSummary(c.it.text || c.it.title);
+        // Misaligned enrichment (summary about a different item) is discarded wholesale, quiz included.
+        if (!e || (e.summary?.trim() && !groundedSummary(e.summary, `${c.it.title} ${c.it.text}`))) {
+          trace.fallback++;
+          rows.push({ c, summary: fallbackSummary, topic: c.topic, difficulty: goal.level, quality: c.sim, quiz: null });
+          return;
+        }
+        const quality = e.quality === undefined ? c.sim : normalizeQuality(e.quality);
+        if (quality < 0.5) return; // the LLM judged it off-goal
+        trace.enriched++;
+        const summary = e.summary?.trim() || fallbackSummary;
+        rows.push({
+          c,
+          summary,
+          topic: topics.find((t) => t.name.toLowerCase() === e.topic?.trim().toLowerCase())?.name ?? c.topic,
+          difficulty: normalizeLevel(e.difficulty, goal.level),
+          quality,
+          quiz: groundedQuiz(e.quiz, `${c.it.title} ${c.it.text} ${summary}`),
+        });
+      });
+    }
+
+    const inserted = rows.length
+      ? await q<{ id: string; canonical_url: string }>(
+          `INSERT INTO content_items (type, canonical_url, external_id, title, summary, source, topic, difficulty, quality,
+                                      curated, license, attribution, published_at, embedding)
+           SELECT u.type, u.url, u.ext, u.title, u.summary, u.source, u.topic, u.difficulty, u.quality,
+                  u.curated, u.license, u.attribution, u.pub, u.emb::vector
+             FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::real[],
+                         $10::bool[], $11::text[], $12::text[], $13::timestamptz[], $14::text[])
+                  AS u(type, url, ext, title, summary, source, topic, difficulty, quality, curated, license, attribution, pub, emb)
+           ON CONFLICT (canonical_url) DO NOTHING RETURNING id, canonical_url`,
+          [
+            rows.map((r) => r.c.it.type),
+            rows.map((r) => r.c.url),
+            rows.map((r) => r.c.it.externalId ?? null),
+            rows.map((r) => r.c.it.title),
+            rows.map((r) => r.summary),
+            rows.map((r) => r.c.it.source),
+            rows.map((r) => r.topic),
+            rows.map((r) => r.difficulty),
+            rows.map((r) => r.quality),
+            rows.map((r) => r.c.it.curated ?? false),
+            rows.map((r) => r.c.it.license ?? null),
+            rows.map((r) => r.c.it.attribution ?? null),
+            rows.map((r) => (r.c.it.publishedAt && !Number.isNaN(Date.parse(r.c.it.publishedAt)) ? r.c.it.publishedAt : null)),
+            rows.map((r) => toVec(r.c.vec)),
+          ],
+        )
+      : [];
+    const rowByUrl = new Map(rows.map((r) => [r.c.url, r]));
+    await link(inserted.map((x) => ({ id: x.id, topic: rowByUrl.get(x.canonical_url)!.c.topic, sim: rowByUrl.get(x.canonical_url)!.c.sim })));
+    const quizzes = inserted.flatMap((x) => {
+      const quiz = rowByUrl.get(x.canonical_url)!.quiz;
+      return quiz ? [{ id: x.id, ...quiz }] : [];
+    });
+    if (quizzes.length) {
+      await q(
+        `INSERT INTO quiz_questions (item_id, question, choices, answer_index, explanation)
+         SELECT u.id, u.question, ARRAY(SELECT jsonb_array_elements_text(u.choices::jsonb)), u.ai, u.expl
+           FROM unnest($1::uuid[], $2::text[], $3::text[], $4::int[], $5::text[]) AS u(id, question, choices, ai, expl)`,
+        [
+          quizzes.map((x) => x.id),
+          quizzes.map((x) => x.question),
+          quizzes.map((x) => JSON.stringify(x.choices)),
+          quizzes.map((x) => x.answerIndex),
+          quizzes.map((x) => x.explanation ?? ""),
+        ],
+      );
+    }
+
+    await saveTopics();
+    trace.coverageAfter = await coverage();
+    trace.llmCalls = usage.calls;
+    await q(
+      `UPDATE research_runs SET status = 'succeeded', mode = 'full', items_added = $2, items_linked = $3, llm_calls = $4,
+              input_tokens = $5, output_tokens = $6, trace = $7, finished_at = now() WHERE id = $1`,
+      [runId, inserted.length, linked, usage.calls, usage.inputTokens, usage.outputTokens, JSON.stringify(trace)],
+    );
+  } catch (e) {
+    trace.llmCalls = usage.calls;
+    await q(
+      `UPDATE research_runs SET status = 'failed', error = $2, llm_calls = $3, input_tokens = $4, output_tokens = $5, trace = $6,
+              finished_at = now() WHERE id = $1`,
+      [runId, e instanceof Error ? e.message : String(e), usage.calls, usage.inputTokens, usage.outputTokens, JSON.stringify(trace)],
+    );
+  }
+}

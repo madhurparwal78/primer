@@ -1,0 +1,36 @@
+import { z } from "zod";
+
+// ponytail: tsx scripts/worker don't get Next's .env loading; Node's built-in loader never overrides set vars.
+try { process.loadEnvFile(".env"); } catch {}
+
+const opt = z.string().optional().transform((v) => v?.trim() || undefined);
+const Env = z.object({
+  DATABASE_URL: z.string().default("postgres://primer:primer@localhost:5433/primer"),
+  LLM_PROVIDER: z.enum(["ollama", "anthropic", "google", "openai-compatible", "mock"]).default("ollama"),
+  LLM_MODEL: z.string().default("qwen3:4b"),
+  OLLAMA_BASE_URL: z.string().default("http://localhost:11434/api"),
+  ANTHROPIC_API_KEY: opt,
+  GOOGLE_GENERATIVE_AI_API_KEY: opt,
+  OPENAI_COMPATIBLE_BASE_URL: opt,
+  OPENAI_COMPATIBLE_API_KEY: opt,
+  EMBED_MODE: z.enum(["local", "fake"]).default("local"),
+  YOUTUBE_API_KEY: opt,
+  SEARXNG_URL: opt,
+  CRAWL4AI_URL: opt,
+  CRAWL4AI_API_TOKEN: opt,
+  GITHUB_TOKEN: opt,
+  CONTACT_EMAIL: opt,
+  RESEARCH_DAILY_CAP: z.coerce.number().default(3),
+  RESEARCH_COOLDOWN_MIN: z.coerce.number().default(30),
+  MAX_LLM_CALLS: z.coerce.number().int().default(6),
+  MAX_ROUNDS: z.coerce.number().int().default(2),
+  TARGET_PER_TOPIC: z.coerce.number().int().default(6),
+  MIN_PER_TOPIC: z.coerce.number().int().default(3),
+  ENRICH_BATCH: opt.pipe(z.coerce.number<string | undefined>().int().positive().optional()), // default: 8 for ollama, else 20
+});
+export type Config = z.infer<typeof Env>;
+
+// Lazy: each property read re-parses process.env, so tests can change env at any time.
+export const config = new Proxy({} as Config, {
+  get: (_, key) => Env.parse(process.env)[key as keyof Config],
+});

@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/" xmlns:arxiv="http://arxiv.org/schemas/atom">
+  <id>https://arxiv.org/api/abc123</id>
+  <title>arXiv Query: search_query=all:retrieval augmented generation&amp;id_list=&amp;start=0&amp;max_results=2</title>
+  <updated>2024-05-01T00:00:00Z</updated>
+  <opensearch:totalResults>12345</opensearch:totalResults>
+  <opensearch:startIndex>0</opensearch:startIndex>
+  <opensearch:itemsPerPage>2</opensearch:itemsPerPage>
+  <entry>
+    <id>http://arxiv.org/abs/2401.01234v2</id>
+    <updated>2024-02-10T12:00:00Z</updated>
+    <published>2024-01-03T18:30:00Z</published>
+    <title>Retrieval-Augmented Generation
+      for Large Language Models: A Survey</title>
+    <summary>  Large language models show impressive capabilities but
+      hallucinate. Retrieval-Augmented Generation (RAG) incorporates
+      knowledge from external databases.
+    </summary>
+    <author><name>Yunfan Gao</name></author>
+    <author><name>Yun Xiong</name></author>
+    <author><name>Xinyu Gao</name></author>
+    <author><name>Kangxiang Jia</name></author>
+    <author><name>Haofen Wang</name></author>
+    <arxiv:comment>Ongoing work</arxiv:comment>
+    <link href="http://arxiv.org/abs/2401.01234v2" rel="alternate" type="text/html"/>
+    <link title="pdf" href="http://arxiv.org/pdf/2401.01234v2" rel="related" type="application/pdf"/>
+    <arxiv:primary_category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.CL" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.AI" scheme="http://arxiv.org/schemas/atom"/>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2312.10997v1</id>
+    <updated>2023-12-18T09:00:00Z</updated>
+    <published>2023-12-18T09:00:00Z</published>
+    <title>Dense Passage Retrieval Revisited</title>
+    <summary>We revisit dense passage retrieval for open-domain QA.</summary>
+    <author><name>Ada Lovelace</name></author>
+    <link href="http://arxiv.org/abs/2312.10997v1" rel="alternate" type="text/html"/>
+    <arxiv:primary_category term="cs.IR" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.IR" scheme="http://arxiv.org/schemas/atom"/>
+  </entry>
+</feed>

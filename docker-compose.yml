@@ -1,0 +1,76 @@
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: primer
+      POSTGRES_PASSWORD: primer
+      POSTGRES_DB: primer
+    ports: ["127.0.0.1:5433:5432"]
+    volumes: [dbdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U primer"]
+      interval: 3s
+      retries: 20
+
+  searxng:
+    image: searxng/searxng:latest
+    profiles: ["search"]
+    ports: ["127.0.0.1:8888:8080"]
+    volumes: ["./searxng:/etc/searxng"]
+    environment:
+      SEARXNG_SECRET: ${SEARXNG_SECRET:-primer-local-only}
+
+  crawl4ai:
+    image: unclecode/crawl4ai:latest
+    profiles: ["search"]
+    ports: ["127.0.0.1:11235:11235"]
+    shm_size: 1g
+    environment:
+      CRAWL4AI_API_TOKEN: ${CRAWL4AI_API_TOKEN:-}   # required by crawl4ai to listen beyond its own loopback; set it in .env
+      CRAWL4AI_NO_CLOUD_NOTICE: "1"
+
+  app:
+    build: .
+    profiles: ["app"]
+    command: sh -c "npm run migrate && npm run start"
+    restart: unless-stopped
+    volumes: [hfcache:/app/.cache]
+    env_file: .env
+    environment:
+      DATABASE_URL: postgres://primer:primer@db:5432/primer
+      OLLAMA_BASE_URL: http://host.docker.internal:11434/api
+      SEARXNG_URL: ${SEARXNG_URL_DOCKER:-}
+      CRAWL4AI_URL: ${CRAWL4AI_URL_DOCKER:-}
+    extra_hosts: ["host.docker.internal:host-gateway"]   # Linux: reach Ollama on the host
+    ports: ["127.0.0.1:3000:3000"]   # no auth yet: keep it on this machine
+    depends_on: { db: { condition: service_healthy } }
+
+  worker:
+    build: .
+    profiles: ["app"]
+    command: sh -c "npm run migrate && npm run worker"
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgres://primer:primer@db:5432/primer
+      OLLAMA_BASE_URL: http://host.docker.internal:11434/api
+      SEARXNG_URL: ${SEARXNG_URL_DOCKER:-}
+      CRAWL4AI_URL: ${CRAWL4AI_URL_DOCKER:-}
+    extra_hosts: ["host.docker.internal:host-gateway"]   # Linux: reach Ollama on the host
+    volumes: [hfcache:/app/.cache]
+    depends_on: { db: { condition: service_healthy } }
+
+  test:
+    build: { context: ., target: deps }
+    profiles: ["test"]
+    command: sh -c "npm run migrate && npm test"
+    environment:
+      DATABASE_URL: postgres://primer:primer@db:5432/primer
+      LLM_PROVIDER: mock
+      EMBED_MODE: fake
+    volumes: ["./src:/app/src", "./test:/app/test", "./scripts:/app/scripts", "./db:/app/db"]
+    depends_on: { db: { condition: service_healthy } }
+
+volumes:
+  dbdata:
+  hfcache:
