@@ -5,24 +5,34 @@ import { execSync } from "node:child_process";
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { q, pool, LOCAL_USER } from "@/lib/db";
 import { runResearch } from "@/lib/research/pipeline";
-import { getFeed } from "@/lib/feed";
+import { getFeed, topicStats } from "@/lib/feed";
 import { hybridSearch } from "@/lib/search";
 import type { ContentType, FeedCard, RawItem } from "@/lib/types";
 
-const TAG = `zf${Date.now().toString(36)}`;
+const TAG = "zftest"; // constant: fresh primer_test DB per run; hash embeddings see the same tokens every run
 const TOPICS = [`${TAG}p`, `${TAG}q`, `${TAG}r`];
 const TYPES: ContentType[] = ["paper", "video", "article", "news", "resource"];
-// Mock plan topics = goal-title words; phrases start with the topic name ⇒ 10 items per topic.
+// Mock plan topics = goal-title words; phrases start with the topic name ⇒ 8 old items + 2 fresh = 10 per topic (= cap).
 const fetchArxiv = async (query: string): Promise<RawItem[]> => {
   const topic = query.split(" ")[0];
-  return Array.from({ length: 10 }, (_, i) => ({
+  return Array.from({ length: 8 }, (_, i) => ({
     type: TYPES[i % TYPES.length],
     url: `https://example.test/${TAG}/${topic}/${i}`,
     title: `${topic} item${i}${topic === TOPICS[0] && i === 7 ? ` kw${TAG}` : ""}`,
     text: `${topic} ${topic} lesson about u${i}x u${i}y`,
     source: "fixture",
-    publishedAt: new Date().toISOString(),
+    publishedAt: "2020-01-01T00:00:00Z",
   }));
+};
+// "New this month": only the fresh HN search returns (recent) items — 2 per topic.
+const fetchHn = async (query: string, opts?: { fresh?: boolean }): Promise<RawItem[]> => {
+  const topic = query.split(" ")[0];
+  return opts?.fresh
+    ? [0, 1].map((i) => ({
+        type: "news" as const, url: `https://example.test/${TAG}/${topic}/fresh${i}`, title: `${topic} news${i}`,
+        text: `${topic} ${topic} lesson about fresh${i}x`, source: "hn", publishedAt: new Date(Date.now() - i * 86_400_000).toISOString(),
+      }))
+    : [];
 };
 const none = async (): Promise<RawItem[]> => [];
 let goalId = "";
@@ -38,9 +48,10 @@ beforeAll(async () => {
     [LOCAL_USER, TOPICS.join(" ")],
   );
   const [run] = await q<{ id: string }>(`INSERT INTO research_runs (goal_id) VALUES ($1) RETURNING id`, [goalId]);
-  await runResearch(run.id, { fetchers: { arxiv: fetchArxiv, hn: none, youtube: none, searxng: none } });
+  await runResearch(run.id, { fetchers: { arxiv: fetchArxiv, hn: fetchHn, youtube: none, searxng: none, wikipedia: none } });
   const [{ status, items_added }] = await q<{ status: string; items_added: number }>(`SELECT * FROM research_runs WHERE id = $1`, [run.id]);
-  expect({ status, items_added }).toEqual({ status: "succeeded", items_added: 30 });
+  expect(status).toBe("succeeded");
+  expect(items_added).toBe(30); // 8 + 2 fresh per topic
 });
 
 afterAll(async () => {
@@ -50,6 +61,20 @@ afterAll(async () => {
 });
 
 describe("feed", () => {
+  it("fresh=1 returns only items published in the last 30 days", async () => {
+    const items = itemCards(await getFeed(goalId, Math.random, { fresh: true }));
+    expect(items.map((c) => c.title).sort()).toEqual(TOPICS.flatMap((t) => [`${t} news0`, `${t} news1`]).sort());
+  });
+
+  it("topic=<name> returns only that topic; an unknown topic yields just session_end", async () => {
+    const cards = await getFeed(goalId, Math.random, { topic: TOPICS[1] });
+    const items = itemCards(cards);
+    expect(items.length).toBeGreaterThan(5);
+    expect(items.every((c) => c.topic === TOPICS[1])).toBe(true);
+    expect(items.every((c) => c.flow?.length === 3)).toBe(true); // mock enrich returns a grounded 3-step flow
+    expect(await getFeed(goalId, Math.random, { topic: "nope" })).toEqual([{ kind: "session_end", viewed: 0, quizzed: 0 }]);
+  });
+
   it("returns a topic-balanced session; a first session already quizzes on cards just seen", async () => {
     const cards = await getFeed(goalId);
     const items = itemCards(cards);
@@ -84,5 +109,19 @@ describe("feed", () => {
     expect((await hybridSearch(goalId, `kw${TAG}`))[0].title).toContain(`kw${TAG}`);
     expect((await hybridSearch(null, `kw${TAG}`))[0].title).toContain(`kw${TAG}`);
     expect(await hybridSearch(goalId, `nomatch${TAG}`)).toEqual([]);
+  });
+
+  it("topicStats: curriculum order, item counts, distinct viewed, mastery rises with got_it", async () => {
+    const [{ topics }] = await q<{ topics: { name: string; order: number }[] }>(`SELECT topics FROM goals WHERE id = $1`, [goalId]);
+    const before = await topicStats(goalId, topics);
+    expect(before.map((t) => t.name)).toEqual(TOPICS);
+    expect(before.every((t) => t.items === 10 && t.order === TOPICS.indexOf(t.name))).toBe(true);
+    expect(before.reduce((n, t) => n + t.viewed, 0)).toBe(5); // the 5 views from the test above
+    const [seen] = before.filter((t) => t.viewed > 0);
+    const [item] = await q<{ item_id: string }>(`SELECT item_id FROM goal_items WHERE goal_id = $1 AND topic = $2 LIMIT 1`, [goalId, seen.name]);
+    for (let i = 0; i < 3; i++) await interact(item.item_id, "got_it");
+    const after = (await topicStats(goalId, topics)).find((t) => t.name === seen.name)!;
+    expect(after.mastery).toBeGreaterThan(seen.mastery);
+    expect(Object.keys(after).sort()).toEqual(["items", "mastery", "name", "order", "viewed"]);
   });
 });

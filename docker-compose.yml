@@ -65,7 +65,8 @@ services:
     profiles: ["test"]
     command: sh -c "npm run migrate && npm test"
     environment:
-      DATABASE_URL: postgres://primer:primer@db:5432/primer
+      DATABASE_URL: postgres://primer:primer@db:5432/primer_test
+      TEST_DATABASE_URL: postgres://primer:primer@db:5432/primer_test
       LLM_PROVIDER: mock
       EMBED_MODE: fake
     volumes: ["./src:/app/src", "./test:/app/test", "./scripts:/app/scripts", "./db:/app/db"]

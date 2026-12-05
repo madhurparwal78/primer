@@ -94,6 +94,33 @@ try {
   ok(quizzed, "a recall quiz appeared in the feed and was answered");
   await page.screenshot({ path: `${SHOTS}/e2e-end.png` });
 
+  // 5. Theme: pick Sepia from the header menu; it must survive a reload (applied before paint).
+  await page.goto(BASE);
+  await page.getByTestId("theme-switcher").click();
+  await page.getByTestId("theme-option-sepia").check();
+  await page.keyboard.press("Escape");
+  await page.reload();
+  ok((await page.evaluate(() => document.documentElement.dataset.theme)) === "sepia", "theme choice persists after reload");
+  await page.getByTestId("theme-switcher").click();
+  await page.getByTestId("theme-option-system").check();
+  await page.keyboard.press("Escape");
+
+  // 6. Resume: edit, autosave, preview, persisted on the server.
+  await page.goto(`${BASE}/resume`);
+  const who = `Smoke Tester ${Date.now() % 10000}`;
+  await page.getByTestId("resume-name").fill(who);
+  if (!(await page.getByTestId("resume-exp-title").count())) await page.getByTestId("resume-add-experience").click();
+  await page.getByTestId("resume-exp-title").first().fill("Line cook");
+  await page.getByTestId("resume-exp-company").first().fill("Corner Bistro");
+  await page.getByTestId("resume-save-status").filter({ hasText: /^Saved/ }).waitFor({ timeout: 15_000 });
+  ok((await page.getByTestId("resume-preview").textContent())?.includes(who), "resume autosaved and preview updated");
+  await page.reload();
+  ok((await page.getByTestId("resume-name").inputValue()) === who, "resume persisted on the server");
+  await page.getByTestId("resume-match-btn").click();
+  await page.getByTestId("resume-match-score").waitFor({ timeout: 30_000 });
+  ok(true, `resume match score rendered (${(await page.getByTestId("resume-match-score").textContent())?.trim()})`);
+  await page.screenshot({ path: `${SHOTS}/e2e-resume.png`, fullPage: true });
+
   ok(errors.length === 0, `no console/page errors${errors.length ? `: ${errors.join(" | ")}` : ""}`);
 } finally {
   await browser.close();

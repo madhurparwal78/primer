@@ -8,20 +8,27 @@ import { canonicalUrl } from "@/lib/url";
 import { cached } from "@/lib/cache";
 import { fetchArxiv } from "@/lib/connectors/arxiv";
 import { fetchHn } from "@/lib/connectors/hn";
-import { fetchYoutube } from "@/lib/connectors/youtube";
+import { fetchYoutube, fetchYoutubeExplainers } from "@/lib/connectors/youtube";
 import { fetchSearxng } from "@/lib/connectors/searxng";
+import { fetchWikipedia } from "@/lib/connectors/wikipedia";
 import {
-  REL, terms, topicText, lexicalMatch, isRelevant, normalizeQuality, normalizeLevel, extractiveSummary, groundedQuiz, groundedSummary, groundedPoints, fallbackCard, oneLine, fanOut, mmr,
+  REL, terms, topicText, lexicalMatch, isRelevant, normalizeQuality, normalizeLevel, extractiveSummary, groundedQuiz, groundedSummary, groundedPoints, groundedFlow, fallbackCard, oneLine, fanOut, mmr, cleanTopicName,
   type Quiz,
 } from "@/lib/rag";
 import type { ConnectorName, Level, LlmUsage, RawItem, ResearchPlan, ResearchProgress, ResearchTrace, StoredTopic } from "@/lib/types";
 
-type Fetcher = (q: string) => Promise<RawItem[]>;
-const CONNECTORS: ConnectorName[] = ["arxiv", "hn", "youtube", "searxng"];
+/** `fresh`: only recent results ("new this month"); connectors without a notion of recency ignore it. */
+type Fetcher = (q: string, opts?: { fresh?: boolean }) => Promise<RawItem[]>;
+const CONNECTORS: ConnectorName[] = ["wikipedia", "arxiv", "hn", "youtube", "searxng"];
+const FRESH_DAYS = 30;
+const isRecent = (c: Candidate) => !!c.it.publishedAt && Date.now() - Date.parse(c.it.publishedAt) < FRESH_DAYS * 86_400_000;
+// Deterministic order everywhere: equal similarities fall back to the URL.
+const bySim = (a: Candidate, b: Candidate) => b.sim - a.sim || a.url.localeCompare(b.url);
 
 // Lenient on purpose: small local models drift from the schema; code normalizes instead of failing the run.
 export const PlanSchema = z.object({
   topics: z.array(z.object({ name: z.string(), phrases: z.array(z.string()).optional() })),
+  academic: z.boolean().optional(),
 });
 export const EnrichSchema = z.object({
   items: z.array(
@@ -34,6 +41,7 @@ export const EnrichSchema = z.object({
       about: z.string().optional(),
       learn: z.string().optional(),
       keyPoints: z.array(z.string()).optional(),
+      flow: z.array(z.string()).nullable().optional(),
       quiz: z
         .object({ question: z.string(), choices: z.array(z.string()), answerIndex: z.number(), explanation: z.string().optional() })
         .nullable()
@@ -53,14 +61,14 @@ const SYSTEM =
   "Be terse: no preamble, no filler words, no restating the input. Short plain sentences. Omit optional fields rather than padding them.";
 
 type Candidate = { url: string; it: RawItem; vec: number[]; topic: string; sim: number };
-type Card = { about: string | null; learn: string | null; keyPoints: string[] };
+type Card = { about: string | null; learn: string | null; keyPoints: string[]; flow: string[] | null };
 type Row = Card & { c: Candidate; summary: string; topic: string; difficulty: Level; quality: number; quiz: Quiz | null };
 
 export function cleanTopics(raw: z.infer<typeof PlanSchema>["topics"]): ResearchPlan["topics"] {
   const seen = new Set<string>();
   const out: ResearchPlan["topics"] = [];
   for (const t of raw) {
-    const name = t.name.trim();
+    const name = cleanTopicName(t.name);
     if (!name || seen.has(name.toLowerCase())) continue;
     seen.add(name.toLowerCase());
     const phrases = [...new Set((t.phrases ?? []).map((p) => p.trim()).filter(Boolean))].slice(0, 2);
@@ -72,8 +80,8 @@ export function cleanTopics(raw: z.infer<typeof PlanSchema>["topics"]): Research
 export async function runResearch(runId: string, opts?: { fetchers?: Partial<Record<ConnectorName, Fetcher>> }): Promise<void> {
   const usage: LlmUsage = { calls: 0, inputTokens: 0, outputTokens: 0 };
   const trace: ResearchTrace = {
-    rounds: 0, coverageBefore: {}, coverageAfter: {}, fetched: {}, reflected: [], enriched: 0, fallback: 0, curatedEnriched: 0, llmCalls: 0,
-    budgetExhausted: false,
+    rounds: 0, coverageBefore: {}, coverageAfter: {}, fetched: {}, academic: true, skipped: [], reflected: [], enriched: 0, fallback: 0,
+    curatedEnriched: 0, llmCalls: 0, budgetExhausted: false,
   };
   const budgetLeft = () => usage.calls < config.MAX_LLM_CALLS;
   const llm = async <T>(schema: z.ZodType<T>, prompt: string): Promise<T> => {
@@ -105,14 +113,17 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
   };
 
   try {
-    const [goal] = await q<{ id: string; title: string; level: Level; formats: string[]; topics: StoredTopic[]; context: string | null }>(
-      `SELECT id, title, level, formats, topics, context FROM goals WHERE id = $1`,
+    const [goal] = await q<{
+      id: string; title: string; level: Level; formats: string[]; topics: StoredTopic[]; context: string | null; academic: boolean | null;
+    }>(
+      `SELECT id, title, level, formats, topics, context, academic FROM goals WHERE id = $1`,
       [run.goal_id],
     );
     await report("planning", "Planning topics");
 
     // PLAN (skipped when the goal already has a plan — re-runs go straight to retrieve/act/reflect).
     let topics = goal.topics;
+    let academic = goal.academic ?? true;
     const hadPlan = topics.length > 0 && topics.every((t) => t.phrases?.length);
     if (!hadPlan && !budgetLeft()) {
       trace.budgetExhausted = true;
@@ -121,8 +132,10 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
       const plan = await llm(
         PlanSchema,
         `[[PLAN]]\nGoal: ${goal.title}\nLevel: ${goal.level}\nPreferred formats: ${goal.formats.join(", ") || "any"}\n` +
-          `Return up to 6 topics in curriculum order (what to learn first → last). For each topic give 1-2 short keyword ` +
-          `search phrases (2-5 words, no quotes or operators) that would find papers, articles and discussions about it.` +
+          `The goal can be any subject (a craft, sport, language, hobby, history, science, a job skill…). Return up to 6 topics ` +
+          `in curriculum order (what to learn first → last). For each topic give 1-2 short keyword search phrases (2-5 words, ` +
+          `no quotes or operators) that would find good explanations, guides, articles or videos about it. Set academic to ` +
+          `true only if research papers would genuinely help this learner (e.g. machine learning, physics), else false.` +
           (goal.context
             ? `\n\nThe learner is preparing for this job. Job description:\n"""\n${goal.context.slice(0, 4000)}\n"""\n` +
               `Derive the topics from the skills and technologies this job requires, most important first, and add one final ` +
@@ -131,6 +144,8 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
             : ""),
       );
       const planned = cleanTopics(plan.topics);
+      academic = plan.academic ?? true;
+      await q(`UPDATE goals SET academic = $2 WHERE id = $1`, [goal.id, academic]);
       topics = (planned.length ? planned : [{ name: goal.title, phrases: [goal.title] }]).map((t, order) => ({ ...t, order }));
     }
     const unembedded = topics.filter((t) => !t.embedding);
@@ -183,7 +198,7 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
           `SELECT id, 1 - (embedding <=> $1::vector) AS sim,
                   search_tsv @@ replace(plainto_tsquery('english', $2)::text, '&', '|')::tsquery AS lex
              FROM content_items WHERE embedding IS NOT NULL
-            ORDER BY embedding <=> $1::vector LIMIT $3`,
+            ORDER BY embedding <=> $1::vector, canonical_url LIMIT $3`,
           [toVec(t.embedding!), topicText(t), REL.LIBRARY_K],
         );
         for (const r of rows) {
@@ -213,13 +228,16 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
     }
 
     const fetchers: Partial<Record<ConnectorName, Fetcher>> = {
-      arxiv: fetchArxiv,
-      hn: fetchHn,
-      ...(config.YOUTUBE_API_KEY ? { youtube: fetchYoutube } : {}),
-      ...(config.SEARXNG_URL ? { searxng: fetchSearxng } : {}),
+      wikipedia: (q) => fetchWikipedia(q),
+      arxiv: (q, o) => fetchArxiv(q, 10, o),
+      hn: (q, o) => fetchHn(q, 10, o),
+      ...(config.YOUTUBE_API_KEY ? { youtube: (q: string) => fetchYoutube(q) } : {}),
+      ...(config.SEARXNG_URL ? { searxng: (q: string) => fetchSearxng(q) } : {}),
       ...opts?.fetchers,
     };
-    const enabled = CONNECTORS.filter((c) => fetchers[c]);
+    trace.academic = academic;
+    if (!academic) trace.skipped.push("arxiv");
+    const enabled = CONNECTORS.filter((c) => fetchers[c] && (academic || c !== "arxiv"));
     const tried = new Map(topics.map((t) => [t.name, new Set(t.phrases.map((p) => p.toLowerCase()))]));
     const pending = new Map<string, Candidate>();
     const seen = new Set<string>();
@@ -227,20 +245,38 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
 
     while (active.length) {
       trace.rounds++;
-      const queries = fanOut(active, enabled, REL.FETCH_PER_CONNECTOR);
-      await report("fetching", `Searching ${enabled.join(", ")} for ${active.length} topic(s)`, 0, queries.length);
-      let fetchedQueries = 0;
       // ACT: every phrase of every under-covered topic → every enabled connector; one failure never fails the run.
+      const tasks: { label: string; q: string; ttlDays: number; run: () => Promise<RawItem[]> }[] = fanOut(
+        active, enabled, REL.FETCH_PER_CONNECTOR,
+      ).map((pq) => ({ label: pq.source, q: pq.q, ttlDays: 7, run: () => fetchers[pq.source]!(pq.q) }));
+      // Round 1 extras per topic: "new this month" (HN; arXiv by date when academic) and trusted explainer videos.
+      if (trace.rounds === 1) {
+        for (const t of active) {
+          const q0 = t.phrases[0];
+          if (fetchers.hn) tasks.push({ label: "hn:fresh", q: q0, ttlDays: 1, run: () => fetchers.hn!(q0, { fresh: true }) });
+          if (academic && fetchers.arxiv) tasks.push({ label: "arxiv:fresh", q: q0, ttlDays: 1, run: () => fetchers.arxiv!(q0, { fresh: true }) });
+          if (config.YOUTUBE_API_KEY) {
+            const topicTerms = terms(topicText(t));
+            tasks.push({
+              label: "youtube:explainer", q: q0, ttlDays: 7,
+              run: () => fetchYoutubeExplainers(q0, (it) => lexicalMatch(topicTerms, `${it.title} ${it.text}`)),
+            });
+          }
+        }
+      }
+      await report("fetching", `Searching ${enabled.join(", ")} for ${active.length} topic(s)`, 0, tasks.length);
+      let fetchedQueries = 0;
+      // Promise.all keeps task order, so results (and first-seen URL wins below) never depend on completion order.
       const results = await Promise.all(
-        queries.map(async (pq) => {
+        tasks.map(async (t) => {
           let items: RawItem[] = [];
           try {
-            items = await cached(pq.source, pq.q, () => fetchers[pq.source]!(pq.q));
-            trace.fetched[pq.source] = (trace.fetched[pq.source] ?? 0) + items.length;
+            items = await cached(t.label, t.q, t.run, t.ttlDays);
+            trace.fetched[t.label] = (trace.fetched[t.label] ?? 0) + items.length;
           } catch (e) {
-            console.warn(`[research] ${pq.source} "${pq.q}" failed:`, e);
+            console.warn(`[research] ${t.label} "${t.q}" failed:`, e);
           }
-          await report("fetching", `Searched "${pq.q}" on ${pq.source}`, ++fetchedQueries, queries.length);
+          await report("fetching", `Searched "${t.q}" on ${t.label}`, ++fetchedQueries, tasks.length);
           return items;
         }),
       );
@@ -278,13 +314,16 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
         const best = bestTopic(vecs[i], `${it.title} ${it.text}`);
         if (best) byTopic.set(best.topic, [...(byTopic.get(best.topic) ?? []), { url, it, vec: vecs[i], ...best }]);
       });
+      const mmrOpts = { score: (c: Candidate) => c.sim, vec: (c: Candidate) => c.vec, lambda: REL.MMR_RESEARCH, dup: REL.DUP };
       for (const [topic, cands] of byTopic) {
         // ponytail: MMR only within this round's candidates; cross-round near-dups are rare (round 2 = thin topics only).
-        const room = REL.PER_TOPIC_CAP - [...pending.values()].filter((p) => p.topic === topic).length;
-        const kept = mmr(cands.sort((a, b) => b.sim - a.sim), room, {
-          score: (c) => c.sim, vec: (c) => c.vec, lambda: REL.MMR_RESEARCH, dup: REL.DUP,
-        });
-        for (const c of kept) pending.set(c.url, c);
+        const already = [...pending.values()].filter((p) => p.topic === topic);
+        const sorted = cands.sort(bySim);
+        const kept = mmr(sorted, REL.PER_TOPIC_CAP - already.length, mmrOpts);
+        // Reserve: up to FRESH_PER_TOPIC recent items beyond the cap, so "new this month" feeds have content.
+        const recentKept = [...already, ...kept].filter(isRecent).length;
+        const fresh = mmr(sorted.filter((c) => isRecent(c) && !kept.includes(c)), REL.FRESH_PER_TOPIC - recentKept, mmrOpts);
+        for (const c of [...kept, ...fresh]) pending.set(c.url, c);
       }
 
       cov = await coverage();
@@ -337,7 +376,7 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
 
     // ENRICH within budget; items the LLM skips (or that budget can't cover) keep an extractive summary.
     const batchSize = config.ENRICH_BATCH ?? (config.LLM_PROVIDER === "ollama" ? 8 : 20);
-    const todo = [...pending.values()].sort((a, b) => b.sim - a.sim);
+    const todo = [...pending.values()].sort(bySim);
     const rows: Row[] = [];
     await report("summarizing", `Summarizing ${todo.length} items`, 0, todo.length);
     for (let s = 0; s < todo.length; s += batchSize) {
@@ -353,7 +392,9 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
                 `For EVERY item give: index, summary (<=60 words, only from its text), topic (one of the topics), difficulty ` +
                 `(beginner|intermediate|advanced), quality 0..1 for this goal, about (one line: what it is about), learn (one ` +
                 `line starting with a verb: what the learner can do/know after it), keyPoints (2-4 short standalone facts or ideas ` +
-                `from its text, each <=160 chars), and a multiple-choice quiz (2-5 choices) answerable from the text, or null.\n\n` +
+                `from its text, each <=160 chars), flow (ONLY if the item explains a process, how-to or mechanism: 3-6 ordered ` +
+                `short steps from its text, each <=90 chars; otherwise null), and a multiple-choice quiz (2-5 choices) answerable ` +
+                `from the text, or null.\n\n` +
                 batch.map((c, i) => `#${i} ${c.it.title}\n${c.it.text.replace(/\s+/g, " ")}`).join("\n\n"),
             )
           ).items;
@@ -368,7 +409,10 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
         // Misaligned enrichment (summary about a different item) is discarded wholesale, quiz included.
         if (!e || (e.summary?.trim() && !groundedSummary(e.summary, `${c.it.title} ${c.it.text}`))) {
           trace.fallback++;
-          rows.push({ c, summary: fallbackSummary, topic: c.topic, difficulty: goal.level, quality: c.sim, quiz: null, ...fallbackCard(c.it.text || c.it.title) });
+          rows.push({
+            c, summary: fallbackSummary, topic: c.topic, difficulty: goal.level, quality: c.sim, quiz: null, flow: null,
+            ...fallbackCard(c.it.text || c.it.title),
+          });
           return;
         }
         const quality = e.quality === undefined ? c.sim : normalizeQuality(e.quality);
@@ -385,6 +429,7 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
           about: oneLine(e.about),
           learn: oneLine(e.learn),
           keyPoints: groundedPoints(e.keyPoints, `${c.it.title} ${c.it.text}`),
+          flow: groundedFlow(e.flow, `${c.it.title} ${c.it.text}`),
         });
       });
       await report("summarizing", `Summarized ${Math.min(s + batchSize, todo.length)}/${todo.length} items`, Math.min(s + batchSize, todo.length), todo.length);
@@ -395,7 +440,7 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
       const bare = await q<{ id: string; title: string; section: string | null; topic: string }>(
         `SELECT ci.id, ci.title, ci.topic AS section, gi.topic FROM goal_items gi JOIN content_items ci ON ci.id = gi.item_id
           WHERE gi.goal_id = $1 AND ci.curated AND ci.learn IS NULL AND gi.topic IS NOT NULL
-          ORDER BY gi.relevance DESC`,
+          ORDER BY gi.relevance DESC, ci.canonical_url`,
         [goal.id],
       );
       for (const t of topics) {
@@ -438,14 +483,16 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
     const inserted = rows.length
       ? await q<{ id: string; canonical_url: string }>(
           `INSERT INTO content_items (type, canonical_url, external_id, title, summary, source, topic, difficulty, quality,
-                                      curated, license, attribution, published_at, embedding, about, learn, key_points)
+                                      curated, license, attribution, published_at, embedding, about, learn, key_points, flow)
            SELECT u.type, u.url, u.ext, u.title, u.summary, u.source, u.topic, u.difficulty, u.quality,
                   u.curated, u.license, u.attribution, u.pub, u.emb::vector, u.about, u.learn,
-                  ARRAY(SELECT jsonb_array_elements_text(u.kp::jsonb))
+                  ARRAY(SELECT jsonb_array_elements_text(u.kp::jsonb)),
+                  CASE WHEN u.fl IS NULL THEN NULL ELSE ARRAY(SELECT jsonb_array_elements_text(u.fl::jsonb)) END
              FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::real[],
-                         $10::bool[], $11::text[], $12::text[], $13::timestamptz[], $14::text[], $15::text[], $16::text[], $17::text[])
+                         $10::bool[], $11::text[], $12::text[], $13::timestamptz[], $14::text[], $15::text[], $16::text[], $17::text[],
+                         $18::text[])
                   AS u(type, url, ext, title, summary, source, topic, difficulty, quality, curated, license, attribution, pub, emb,
-                       about, learn, kp)
+                       about, learn, kp, fl)
            ON CONFLICT (canonical_url) DO NOTHING RETURNING id, canonical_url`,
           [
             rows.map((r) => r.c.it.type),
@@ -465,6 +512,7 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
             rows.map((r) => r.about),
             rows.map((r) => r.learn),
             rows.map((r) => JSON.stringify(r.keyPoints)),
+            rows.map((r) => (r.flow ? JSON.stringify(r.flow) : null)),
           ],
         )
       : [];

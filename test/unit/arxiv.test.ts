@@ -38,11 +38,19 @@ describe("arxiv", () => {
     __setArxivGapMs(50);
     const starts: number[] = [];
     vi.stubGlobal("fetch", async () => { starts.push(Date.now()); return new Response("<feed></feed>"); });
-    await new Promise((r) => setTimeout(r, 60)); // clear any previous lastStart
-    const t0 = Date.now();
-    await Promise.all([fetchArxiv("a"), fetchArxiv("b"), fetchArxiv("c")]);
+    // Fake clock: real Date.now() can tick between the limiter's timestamp and fetch(), making a 50ms gap read as 49.
+    vi.useFakeTimers();
+    try {
+      vi.advanceTimersByTime(60); // clear any previous lastStart
+      const t0 = Date.now();
+      const all = Promise.all([fetchArxiv("a"), fetchArxiv("b"), fetchArxiv("c")]);
+      await vi.runAllTimersAsync();
+      await all;
+      expect(starts[2] - t0).toBeGreaterThanOrEqual(100);
+    } finally {
+      vi.useRealTimers();
+    }
     expect(starts).toHaveLength(3);
-    expect(starts[2] - t0).toBeGreaterThanOrEqual(100);
     expect(starts[1] - starts[0]).toBeGreaterThanOrEqual(50);
     expect(starts[2] - starts[1]).toBeGreaterThanOrEqual(50);
   });

@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
-  REL, clip, groundedPoints, fallbackCard, oneLine, terms, lexicalMatch, isRelevant, normalizeQuality, normalizeLevel, extractiveSummary, groundedQuiz, fanOut, mmr, publicTopics,
+  REL, clip, groundedPoints, groundedFlow, cleanTopicName, fallbackCard, oneLine, terms, lexicalMatch, isRelevant, normalizeQuality, normalizeLevel, extractiveSummary, groundedQuiz, fanOut, mmr, publicTopics,
 } from "@/lib/rag";
 
 describe("normalizeQuality", () => {
@@ -149,5 +149,23 @@ describe("bite-size card text", () => {
     expect(oneLine(undefined)).toBeNull();
     expect(oneLine("Build\n a RAG app")).toBe("Build a RAG app");
     expect(clip("alpha beta gamma", 12)).toBe("alpha beta…");
+  });
+});
+
+describe("flow + topic names", () => {
+  const src = "Feed the starter flour and water. Wait until it doubles. Mix it into the dough and bake.";
+  it("keeps 3-6 grounded steps (<=90 chars), else null", () => {
+    expect(groundedFlow(["Feed the starter", "Wait until it doubles", "Fly to Mars", "Mix into the dough", "Bake"], src))
+      .toEqual(["Feed the starter", "Wait until it doubles", "Mix into the dough", "Bake"]);
+    expect(groundedFlow(["Feed the starter", "Fly to Mars", "Call a friend"], src)).toBeNull();
+    expect(groundedFlow(null, src)).toBeNull();
+    expect(groundedFlow(Array(8).fill(`starter ${"x".repeat(120)}`), src)!.every((s) => s.length <= 90)).toBe(true);
+    expect(groundedFlow(Array(8).fill("starter"), src)).toHaveLength(6);
+  });
+  it("cleans small-model topic names", () => {
+    expect(cleanTopicName(" K:ubernetes  basics. ")).toBe("Kubernetes basics");
+    expect(cleanTopicName("- C++ ")).toBe("C++");
+    expect(cleanTopicName("Interview questions:")).toBe("Interview questions");
+    expect(cleanTopicName("History: Rome")).toBe("History: Rome");
   });
 });

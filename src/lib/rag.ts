@@ -11,11 +11,12 @@ export const REL = {
   MMR_RESEARCH: 0.7,
   MMR_FEED: 0.75,
   PER_TOPIC_CAP: 10,      // new items kept per topic per run
+  FRESH_PER_TOPIC: 6,     // extra recent (≤30 days) items kept per topic beyond the cap
   FETCH_PER_CONNECTOR: 12,
   LIBRARY_K: 50,          // library candidates examined per topic
 } as const;
 
-const STOP = new Set(
+export const STOP = new Set(
   ("about above after again also among another because been before being below between both could does doing down during each " +
    "either every from further have having here into itself just like more most much must only other over same should some such " +
    "than that their them then there these they this those through under until upon very want were what when where which while " +
@@ -165,3 +166,15 @@ export function fallbackCard(text: string): { about: string | null; learn: null;
 
 /** Optional one-liner from the LLM: single line, ≤200 chars, null when empty. */
 export const oneLine = (s: unknown) => (typeof s === "string" && s.trim() ? clip(s, 200) : null);
+
+/** How-to steps: one line each, ≤90 chars, grounded like key points; null unless ≥3 survive (max 6). */
+export function groundedFlow(steps: unknown, source: string): string[] | null {
+  if (!Array.isArray(steps)) return null;
+  const src = terms(source);
+  const kept = steps.map((p) => clip(String(p), 90)).filter((p) => p && lexicalMatch(src, p)).slice(0, 6);
+  return kept.length >= 3 ? kept : null;
+}
+
+/** Small models emit "K:ubernetes", stray spaces and punctuation: fix before using a topic name. */
+export const cleanTopicName = (s: string) =>
+  s.replace(/(\p{L}):(\p{L})/gu, "$1$2").replace(/\s+/g, " ").replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}+#)]+$/gu, "").trim();

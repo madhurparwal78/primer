@@ -34,3 +34,14 @@ describe("unlicensed lists", () => {
     expect(it).toMatchObject({ title: "fish", topicHint: "List > Tools", text: "List > Tools: fish", license: undefined });
   });
 });
+
+describe("numbered table rows", () => {
+  it("reads a link in the cell after a day/lesson number (30-Days-Of-Python, ai-engineering-from-scratch)", () => {
+    const md = "## Days\n| # | Topic |\n|---|---|\n| 02  |  [Variables](./02_Day/02.md)|\n| 03 | [Operators](./03_Day/03.md) |\n";
+    const items = parseMarkdownLinks(md, "github:o/r", "", "https://github.com/o/r/blob/master/");
+    expect(items.map((i) => [i.title, i.url])).toEqual([
+      ["Variables", "https://github.com/o/r/blob/master/02_Day/02.md"],
+      ["Operators", "https://github.com/o/r/blob/master/03_Day/03.md"],
+    ]);
+  });
+});

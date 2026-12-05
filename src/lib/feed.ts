@@ -15,7 +15,7 @@ export function score(c: FeedCandidate, affinity: Record<string, number>, now = 
     : 0.3;
   const weakTopic = mastery && c.topic ? 1 - clamp01(mastery[c.topic] ?? 0) : 0;
   return 0.45 * c.relevance + 0.15 * fresh + 0.15 * c.quality + 0.15 * clamp01(affinity[c.type] ?? 0.5) + 0.1 * (c.curated ? 1 : 0) +
-    0.1 * weakTopic + (c.keyPoints?.length ? 0.05 : 0);
+    0.1 * weakTopic + (c.keyPoints?.length ? 0.05 : 0) + (c.source === "youtube:explainer" ? 0.05 : 0);
 }
 
 /** Exposure × Laplace-smoothed recall accuracy, 0..1. Unseen topic = 0. Reveal-card got_it/not_yet weigh like quiz right/wrong. */
@@ -121,18 +121,55 @@ export function interleave(items: ItemCard[], quizzes: QuizCard[], every = 5, se
 
 /** FeedCandidate columns except `topic` and `relevance` (callers choose those). */
 export const ITEM_COLS = `ci.id, ci.type, ci.title, ci.summary, ci.canonical_url AS url, ci.external_id AS "externalId",
-  ci.source, ci.difficulty, ci.quality, ci.curated, ci.license, ci.about, ci.learn, ci.key_points AS "keyPoints",
+  ci.source, ci.difficulty, ci.quality, ci.curated, ci.license, ci.about, ci.learn, ci.key_points AS "keyPoints", ci.flow,
   to_char(ci.published_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "publishedAt"`;
 
-export async function getFeed(goalId: string, rng = Math.random): Promise<FeedCard[]> {
+/** Per goal topic: interaction counts behind masteryOf (+ distinct items viewed). */
+async function topicActivity(goalId: string) {
+  return q<{ topic: string; views: number; viewed: number; correct: number; wrong: number; gotIt: number; notYet: number }>(
+    `SELECT gi.topic,
+            count(*) FILTER (WHERE i.kind = 'view')::int AS views,
+            count(DISTINCT gi.item_id) FILTER (WHERE i.kind = 'view')::int AS viewed,
+            count(*) FILTER (WHERE i.kind = 'quiz_correct')::int AS correct,
+            count(*) FILTER (WHERE i.kind = 'quiz_wrong')::int AS wrong,
+            count(*) FILTER (WHERE i.kind = 'got_it')::int AS "gotIt",
+            count(*) FILTER (WHERE i.kind = 'not_yet')::int AS "notYet"
+       FROM interactions i
+       LEFT JOIN quiz_questions qq ON qq.id = i.quiz_id
+       JOIN goal_items gi ON gi.goal_id = i.goal_id AND gi.item_id = coalesce(i.item_id, qq.item_id)
+      WHERE i.user_id = $1 AND i.goal_id = $2 AND gi.topic IS NOT NULL
+      GROUP BY gi.topic`,
+    [LOCAL_USER, goalId],
+  );
+}
+
+/** GET /api/goals/[id] topicStats, in curriculum order (no embeddings). */
+export async function topicStats(goalId: string, topics: Pick<StoredTopic, "name" | "order">[]) {
+  const activity = await topicActivity(goalId);
+  const counts = await q<{ topic: string; n: number }>(
+    `SELECT topic, count(*)::int AS n FROM goal_items WHERE goal_id = $1 AND topic IS NOT NULL GROUP BY topic`,
+    [goalId],
+  );
+  return [...topics].sort((a, b) => a.order - b.order).map((t) => {
+    const a = activity.find((x) => x.topic === t.name);
+    return {
+      name: t.name, order: t.order, items: counts.find((x) => x.topic === t.name)?.n ?? 0, viewed: a?.viewed ?? 0,
+      mastery: a ? masteryOf(a) : 0,
+    };
+  });
+}
+
+export async function getFeed(goalId: string, rng = Math.random, filter: { topic?: string; fresh?: boolean } = {}): Promise<FeedCard[]> {
   const rows = await q<FeedCandidate & { emb: string | null }>(
     `SELECT ${ITEM_COLS}, coalesce(gi.topic, ci.topic) AS topic, gi.relevance, ci.embedding::text AS emb
        FROM goal_items gi JOIN content_items ci ON ci.id = gi.item_id
       WHERE gi.goal_id = $1
         AND NOT EXISTS (SELECT 1 FROM interactions i WHERE i.user_id = $2 AND i.goal_id = $1
                           AND i.item_id = ci.id AND i.kind IN ('view', 'skip', 'report'))
-      ORDER BY gi.relevance DESC LIMIT 300`,
-    [goalId, LOCAL_USER],
+        AND ($3::text IS NULL OR coalesce(gi.topic, ci.topic) = $3)
+        AND (NOT $4 OR ci.published_at > now() - interval '30 days')
+      ORDER BY gi.relevance DESC, ci.canonical_url LIMIT 300`,
+    [goalId, LOCAL_USER, filter.topic ?? null, filter.fresh ?? false],
   );
   const embeddings = new Map<string, number[]>();
   const cands = rows.map(({ emb, ...c }) => {
@@ -148,20 +185,7 @@ export async function getFeed(goalId: string, rng = Math.random): Promise<FeedCa
   );
   const affinity = Object.fromEntries(aff.map((a) => [a.type, 0.5 + 0.5 * Math.tanh(a.s / 5)]));
 
-  const stats = await q<{ topic: string; views: number; correct: number; wrong: number; gotIt: number; notYet: number }>(
-    `SELECT gi.topic,
-            count(*) FILTER (WHERE i.kind = 'view')::int AS views,
-            count(*) FILTER (WHERE i.kind = 'quiz_correct')::int AS correct,
-            count(*) FILTER (WHERE i.kind = 'quiz_wrong')::int AS wrong,
-            count(*) FILTER (WHERE i.kind = 'got_it')::int AS "gotIt",
-            count(*) FILTER (WHERE i.kind = 'not_yet')::int AS "notYet"
-       FROM interactions i
-       LEFT JOIN quiz_questions qq ON qq.id = i.quiz_id
-       JOIN goal_items gi ON gi.goal_id = i.goal_id AND gi.item_id = coalesce(i.item_id, qq.item_id)
-      WHERE i.user_id = $1 AND i.goal_id = $2 AND gi.topic IS NOT NULL
-      GROUP BY gi.topic`,
-    [LOCAL_USER, goalId],
-  );
+  const stats = await topicActivity(goalId);
   const mastery = Object.fromEntries(stats.map((s) => [s.topic, masteryOf(s)]));
   const [goal] = await q<{ topics: StoredTopic[] }>(`SELECT topics FROM goals WHERE id = $1`, [goalId]);
   const topicOrder = [...(goal?.topics ?? [])].sort((a, b) => a.order - b.order).map((t) => t.name);

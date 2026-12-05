@@ -19,7 +19,8 @@ vi.mock("@/lib/llm", async (importOriginal) => {
   return { ...m, llmObject: vi.fn(m.llmObject) };
 });
 
-const TAG = `zq${Date.now().toString(36)}`;
+// Constant: every run gets a fresh primer_test DB, and fake (hash) embeddings must see identical tokens each run.
+const TAG = "zqtest";
 const PREFIX = `https://example.test/${TAG}/`;
 const [A, B, C] = [`${TAG}a`, `${TAG}b`, `${TAG}c`];
 
@@ -46,6 +47,7 @@ const fixtures = (ignore: string | null, seen: Record<string, string[]> = { arxi
   hn: fixture("hn", "news", ignore, seen.hn),
   youtube: async (): Promise<RawItem[]> => [],
   searxng: async (): Promise<RawItem[]> => { throw new Error("searxng down"); },
+  wikipedia: async (): Promise<RawItem[]> => [],
 });
 
 async function newGoal(title: string, topics: StoredTopic[] = []) {
@@ -114,12 +116,12 @@ describe("agentic research pipeline", () => {
 
     const [cur] = await q<{ about: string; learn: string; curated: boolean }>(`SELECT about, learn, curated FROM content_items WHERE id = $1`, [curatedId]);
     expect(cur).toMatchObject({ curated: true, learn: `Use ${A} curated handbook` });
-    const cards = await q<{ about: string; learn: string; key_points: string[]; title: string }>(
-      `SELECT ci.about, ci.learn, ci.key_points, ci.title FROM goal_items gi JOIN content_items ci ON ci.id = gi.item_id
+    const cards = await q<{ about: string; learn: string; key_points: string[]; title: string; flow: string[] | null }>(
+      `SELECT ci.about, ci.learn, ci.key_points, ci.title, ci.flow FROM goal_items gi JOIN content_items ci ON ci.id = gi.item_id
         WHERE gi.goal_id = $1 AND NOT ci.curated`,
       [firstGoal],
     );
-    expect(cards.every((c) => c.about === c.title && c.learn.startsWith("Explain") && c.key_points.length === 2)).toBe(true);
+    expect(cards.every((c) => c.about === c.title && c.learn.startsWith("Explain") && c.key_points.length === 2 && c.flow?.length === 3)).toBe(true);
     expect(run.trace.coverageBefore[C]).toBe(0);
     for (const t of [A, B, C]) expect(run.trace.coverageAfter[t]).toBeGreaterThanOrEqual(3);
     expect(run.trace.fetched.arxiv).toBeGreaterThan(0);
@@ -205,7 +207,7 @@ describe("agentic research pipeline", () => {
     process.env.MAX_LLM_CALLS = "1";
     try {
       const none = async (): Promise<RawItem[]> => [];
-      const run = await research(goalId, { fetchers: { arxiv: none, hn: none, youtube: none, searxng: none } });
+      const run = await research(goalId, { fetchers: { arxiv: none, hn: none, youtube: none, searxng: none, wikipedia: none } });
       expect(run).toMatchObject({ status: "succeeded", llm_calls: 1 });
     } finally {
       delete process.env.MAX_LLM_CALLS;
@@ -217,11 +219,25 @@ describe("agentic research pipeline", () => {
     expect(prompts[0]).toContain('"Interview questions"');
   });
 
+  it("non-academic goal (PLAN academic=false): arXiv is never queried, recorded in trace and on the goal", async () => {
+    const seen = { arxiv: [] as string[], hn: [] as string[] };
+    const goalId = await newGoal(`${TAG}s hobby ${TAG}t`);
+    const run = await research(goalId, { fetchers: fixtures(null, seen) });
+    expect(run).toMatchObject({ status: "succeeded", mode: "full" });
+    expect(run.trace).toMatchObject({ academic: false, skipped: ["arxiv"] });
+    expect(seen.arxiv).toEqual([]);
+    expect(seen.hn.length).toBeGreaterThan(0);
+    expect(run.trace.fetched["arxiv:fresh"]).toBeUndefined();
+    expect(run.trace.fetched["hn:fresh"]).toBeGreaterThan(0); // fresh HN search still runs per topic
+    const [g] = await q<{ academic: boolean }>(`SELECT academic FROM goals WHERE id = $1`, [goalId]);
+    expect(g.academic).toBe(false);
+  });
+
   it("same corpus for a new goal: library items are linked, nothing duplicated, no fetch needed", async () => {
     const before = await countItems();
     const goalId = await newGoal(`${A} ${B} ${C}`);
     const boom = async (): Promise<RawItem[]> => { throw new Error("must not fetch"); };
-    const run = await research(goalId, { fetchers: { arxiv: boom, hn: boom, youtube: boom, searxng: boom } });
+    const run = await research(goalId, { fetchers: { arxiv: boom, hn: boom, youtube: boom, searxng: boom, wikipedia: boom } });
     expect(run).toMatchObject({ status: "succeeded", mode: "full", items_added: 0, llm_calls: 1 });
     expect(run.items_linked).toBeGreaterThanOrEqual(30);
     expect(run.trace.rounds).toBe(0);
@@ -232,7 +248,7 @@ describe("agentic research pipeline", () => {
     const [{ topics }] = await q<{ topics: StoredTopic[] }>(`SELECT topics FROM goals WHERE id = $1`, [firstGoal]);
     const goalId = await newGoal(`${A} library ${TAG}`, topics);
     const boom = async (): Promise<RawItem[]> => { throw new Error("must not fetch"); };
-    const run = await research(goalId, { fetchers: { arxiv: boom, hn: boom, youtube: boom, searxng: boom } });
+    const run = await research(goalId, { fetchers: { arxiv: boom, hn: boom, youtube: boom, searxng: boom, wikipedia: boom } });
     expect(run).toMatchObject({ status: "succeeded", mode: "library", llm_calls: 0 });
     expect(run.items_linked).toBeGreaterThanOrEqual(18);
   });
@@ -256,7 +272,7 @@ describe("agentic research pipeline", () => {
     const goalId = await newGoal(`dup ${TAG}`);
     const [r] = await q<{ id: string }>(`INSERT INTO research_runs (goal_id, status) VALUES ($1, 'running') RETURNING id`, [goalId]);
     const boom = async (): Promise<RawItem[]> => { throw new Error("must not fetch"); };
-    await runResearch(r.id, { fetchers: { arxiv: boom, hn: boom, youtube: boom, searxng: boom } });
+    await runResearch(r.id, { fetchers: { arxiv: boom, hn: boom, youtube: boom, searxng: boom, wikipedia: boom } });
     const [run] = await q<{ status: string; llm_calls: number; trace: unknown }>(`SELECT * FROM research_runs WHERE id = $1`, [r.id]);
     expect(run).toMatchObject({ status: "running", llm_calls: 0, trace: null });
   });

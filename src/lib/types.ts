@@ -18,7 +18,7 @@ export interface RawItem {
   topicHint?: string;          // e.g. heading path for curated lists
 }
 
-export type ConnectorName = "arxiv" | "youtube" | "hn" | "searxng";
+export type ConnectorName = "arxiv" | "youtube" | "hn" | "searxng" | "wikipedia";
 
 /** One fetch: a topic's search phrase sent to one connector (built in code, never by the LLM). */
 export interface PlannedQuery {
@@ -45,7 +45,9 @@ export interface ResearchTrace {
   rounds: number;
   coverageBefore: Record<string, number>;
   coverageAfter: Record<string, number>;
-  fetched: Partial<Record<ConnectorName, number>>;
+  fetched: Record<string, number>;   // per connector; extra searches as "hn:fresh", "arxiv:fresh", "youtube:explainer"
+  academic: boolean;             // PLAN: research papers useful for this goal (false ⇒ no arXiv)
+  skipped: string[];             // connectors deliberately not queried (e.g. "arxiv" for non-academic goals)
   reflected: string[];           // topics a REFLECT call produced new phrases for
   enriched: number;              // items summarized by the LLM
   fallback: number;              // items stored with an extractive summary
@@ -98,6 +100,22 @@ export interface FeedCandidate {
   about: string | null;        // one line: what this card is about
   learn: string | null;        // one line starting with a verb: what you'll be able to do/know after it
   keyPoints: string[];         // 2-4 short grounded facts/ideas (<= 160 chars each); [] when none
+  flow: string[] | null;       // 3-6 ordered short steps (<= 90 chars) for a process/how-to/mechanism, else null
+}
+
+/** resumes.data — single-user resume, edited in the UI (no LLM). */
+export interface Resume {
+  name: string;
+  headline: string;
+  email: string;
+  phone: string;
+  location: string;
+  links: { label: string; url: string }[];
+  summary: string;
+  experience: { company: string; title: string; location: string; start: string; end: string; bullets: string[] }[];
+  education: { school: string; degree: string; start: string; end: string; details: string }[];
+  skills: string[];
+  projects: { name: string; url: string; bullets: string[] }[];
 }
 
 export type FeedCard =

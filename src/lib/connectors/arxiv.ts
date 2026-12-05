@@ -67,8 +67,10 @@ export function arxivQuery(q: string): string {
   return words.length ? words.map((w) => `all:${w}`).join(" AND ") : `all:${q}`;
 }
 
-export async function fetchArxiv(q: string, limit = 10): Promise<RawItem[]> {
-  const params = new URLSearchParams({ search_query: arxivQuery(q), start: "0", max_results: String(limit), sortBy: "relevance" });
+/** fresh: newest submissions first instead of relevance. */
+export async function fetchArxiv(q: string, limit = 10, opts?: { fresh?: boolean }): Promise<RawItem[]> {
+  const sortBy = opts?.fresh ? "submittedDate" : "relevance";
+  const params = new URLSearchParams({ search_query: arxivQuery(q), start: "0", max_results: String(limit), sortBy, sortOrder: "descending" });
   return parseArxiv(await limited(`https://export.arxiv.org/api/query?${params}`));
 }
 

@@ -1,0 +1,95 @@
+import { z } from "zod";
+import { q, LOCAL_USER } from "@/lib/db";
+import { STOP } from "@/lib/rag";
+import type { Resume, StoredTopic } from "@/lib/types";
+
+const str = (max: number) => z.string().trim().max(max);
+const httpUrl = z.string().trim().max(500).refine((u) => /^https?:\/\/\S+$/i.test(u), "must be an http(s) URL");
+
+export const ResumeSchema: z.ZodType<Resume> = z.object({
+  name: str(120),
+  headline: str(200),
+  email: str(200),
+  phone: str(50),
+  location: str(120),
+  links: z.array(z.object({ label: str(60), url: httpUrl })).max(10),
+  summary: str(2000),
+  experience: z.array(z.object({
+    company: str(120), title: str(120), location: str(120), start: str(30), end: str(30), bullets: z.array(str(400)).max(12),
+  })).max(20),
+  education: z.array(z.object({ school: str(160), degree: str(160), start: str(30), end: str(30), details: str(600) })).max(10),
+  skills: z.array(str(60)).max(100),
+  projects: z.array(z.object({ name: str(120), url: z.union([httpUrl, z.literal("")]), bullets: z.array(str(400)).max(8) })).max(20),
+});
+
+export async function getResume(): Promise<{ resume: Resume | null; updatedAt: string | null }> {
+  const [row] = await q<{ data: Resume; updated_at: Date }>(`SELECT data, updated_at FROM resumes WHERE user_id = $1`, [LOCAL_USER]);
+  return { resume: row?.data ?? null, updatedAt: row ? row.updated_at.toISOString() : null };
+}
+
+export async function saveResume(resume: Resume): Promise<void> {
+  await q(
+    `INSERT INTO resumes (user_id, data, updated_at) VALUES ($1, $2, now())
+     ON CONFLICT (user_id) DO UPDATE SET data = EXCLUDED.data, updated_at = now()`,
+    [LOCAL_USER, JSON.stringify(resume)],
+  );
+}
+
+// Job-ad boilerplate that is never a skill.
+const JOB_STOP = new Set(
+  ("experience years year work working team teams role roles ability able strong excellent good great skills skill knowledge " +
+   "understanding including include required requirements preferred plus bonus responsibilities responsible candidate candidates " +
+   "company join looking opportunity environment position please apply application salary benefits remote office hybrid full " +
+   "time part day days week weeks month months level senior junior lead help across within ensure support build building new " +
+   "well related relevant equivalent degree least etc you we our their they this that with and the for are will can").split(" "),
+);
+
+/** Lowercase tokens that can be skills: keeps short ones like "sql", "aws" and symbols like "c++", "c#", "node.js". */
+function tokens(text: string): string[][] {
+  // Phrases split at punctuation/line breaks so bigrams never span "Rust, Kafka".
+  return text.toLowerCase().split(/[,;:()\n\r|•·/]+|\.\s/).map((chunk) =>
+    (chunk.match(/[\p{L}\p{N}][\p{L}\p{N}+#.]*/gu) ?? [])
+      .map((w) => w.replace(/\.+$/, ""))
+      .filter((w) => (w.length >= 3 || /[+#]/.test(w) || /^(go|r|c|ai|ml|ui|ux|qa)$/.test(w)) && !JOB_STOP.has(w) && !/^\d+$/.test(w))
+      .filter((w) => !STOP.has(w) || w === "learning"), // feed stopword list, but "machine learning" is a skill
+  );
+}
+
+/** Ranked keywords: frequent unigrams + repeated bigrams (multiword skills like "machine learning"). Deterministic. */
+export function keywords(text: string, maxUni = 30, maxBi = 10): string[] {
+  const uni = new Map<string, number>();
+  const bi = new Map<string, number>();
+  for (const words of tokens(text)) {
+    words.forEach((w, i) => {
+      uni.set(w, (uni.get(w) ?? 0) + 1);
+      if (i > 0) bi.set(`${words[i - 1]} ${w}`, (bi.get(`${words[i - 1]} ${w}`) ?? 0) + 1);
+    });
+  }
+  const rank = (m: Map<string, number>, min: number, n: number) =>
+    [...m].filter(([, c]) => c >= min).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, n).map(([w]) => w);
+  return [...rank(bi, 2, maxBi), ...rank(uni, 1, maxUni)];
+}
+
+export function resumeText(r: Resume): string {
+  return [
+    r.headline, r.summary, r.skills.join(", "),
+    ...r.experience.flatMap((e) => [e.title, e.company, ...e.bullets]),
+    ...r.education.flatMap((e) => [e.degree, e.details]),
+    ...r.projects.flatMap((p) => [p.name, ...p.bullets]),
+  ].join("\n");
+}
+
+/** Deterministic keyword match of a resume against a goal (job text, else title + topic names). null = goal/resume missing. */
+export async function matchResume(goalId: string): Promise<{ score: number; matched: string[]; missing: string[] } | null> {
+  const [goal] = await q<{ title: string; context: string | null; topics: StoredTopic[] }>(
+    `SELECT title, context, topics FROM goals WHERE id = $1 AND user_id = $2`,
+    [goalId, LOCAL_USER],
+  );
+  const { resume } = await getResume();
+  if (!goal || !resume) return null;
+  const wanted = keywords(goal.context?.trim() || [goal.title, ...goal.topics.map((t) => t.name)].join("\n"));
+  const have = ` ${tokens(resumeText(resume)).map((ws) => ws.join(" ")).join(" | ")} `;
+  const matched = wanted.filter((k) => have.includes(` ${k} `));
+  const missing = wanted.filter((k) => !matched.includes(k));
+  return { score: wanted.length ? Math.round((100 * matched.length) / wanted.length) : 0, matched, missing };
+}

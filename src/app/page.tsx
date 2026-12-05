@@ -7,6 +7,15 @@ import type { ContentType, Level } from "@/lib/types";
 
 interface GoalRow { id: string; title: string; level: string; itemCount: number; lastRunStatus: string | null }
 
+const EXAMPLES = [
+  "Bake sourdough bread",
+  "Understand the French Revolution",
+  "Play guitar chords",
+  "Personal finance basics",
+  "Learn Python",
+  "Conversational Spanish",
+];
+
 const FORMATS: { value: ContentType; label: string }[] = [
   { value: "paper", label: "Papers" },
   { value: "video", label: "Videos" },
@@ -101,10 +110,10 @@ export default function Home() {
 
   return (
     <>
-      <h1>What do you want to learn?</h1>
+      <h1 className="hero">What do you want to <em>learn</em>?</h1>
       <p className="lede">
-        Name a goal. Research runs once to collect papers, videos, news and curated lists for it.
-        Reading the feed afterwards uses no model calls, and each session stops after a set number of cards.
+        Bread, battles, chords or code. Name it once: research gathers articles, videos, papers and guides,
+        then each session walks you through a few short cards and stops on purpose.
       </p>
 
       <div className="seg" role="group" aria-label="How to start">
@@ -137,8 +146,13 @@ export default function Home() {
         <label className="field">
           <span>Goal</span>
           <input className="title-input" data-testid="goal-title-input" value={title} onChange={(e) => setTitle(e.target.value)}
-            required minLength={3} maxLength={200} placeholder="Retrieval-augmented generation for LLM apps" />
+            required minLength={3} maxLength={200} placeholder="Something you have always meant to learn" />
         </label>
+        <div className="chips" role="group" aria-label="Start from an example">
+          {EXAMPLES.map((ex) => (
+            <button key={ex} type="button" className="chip" aria-pressed={title === ex} onClick={() => setTitle(ex)}>{ex}</button>
+          ))}
+        </div>
         {shared}
         <fieldset className="formats">
           <legend>Formats to include</legend>

@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useSearchParams } from "next/navigation";
 import type { FeedCandidate, FeedCard } from "@/lib/types";
 
 type Kind = "view" | "like" | "save" | "skip" | "report" | "got_it" | "not_yet";
@@ -10,8 +10,69 @@ type Post = (itemId: string, kind: Kind, dwellMs?: number) => void;
 // Lesson fields (about/learn/keyPoints) and attribution may be missing on older items; read them defensively.
 type Item = FeedCandidate & {
   license?: string | null; attribution?: string | null;
-  about?: string | null; learn?: string | null; keyPoints?: unknown;
+  about?: string | null; learn?: string | null; keyPoints?: unknown; flow?: unknown;
 };
+
+const strings = (v: unknown, max: number) =>
+  Array.isArray(v) ? v.filter((p): p is string => typeof p === "string" && p.trim() !== "").slice(0, max) : [];
+const prefersReduced = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+function FlowViz({ steps, title, itemId }: { steps: string[]; title: string; itemId: string }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const [shown, setShown] = useState(0);
+  const [playing, setPlaying] = useState(false);
+
+  const play = () => {
+    if (prefersReduced()) { setShown(steps.length); setPlaying(false); return; }
+    setShown(1);
+    setPlaying(true);
+  };
+  useEffect(() => {
+    if (!playing) return;
+    if (shown >= steps.length) { setPlaying(false); return; }
+    const t = setTimeout(() => setShown((s) => s + 1), 900);
+    return () => clearTimeout(t);
+  }, [playing, shown, steps.length]);
+  const go = (d: number) => { setPlaying(false); setShown((s) => Math.min(steps.length, Math.max(1, s + d))); };
+  const hid = `flow-h-${itemId}`;
+
+  return (
+    <>
+      <button className="visualize" data-testid="visualize-btn" onClick={() => { ref.current?.showModal(); play(); }}>
+        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+          <circle cx="5" cy="6" r="2.5" fill="none" stroke="currentColor" strokeWidth="2" />
+          <circle cx="12" cy="18" r="2.5" fill="none" stroke="currentColor" strokeWidth="2" />
+          <circle cx="19" cy="6" r="2.5" fill="currentColor" />
+          <path d="M6.5 8.2 10.6 15.8M13.4 15.8 17.5 8.2" stroke="currentColor" strokeWidth="2" fill="none" />
+        </svg>
+        Visualize
+      </button>
+      <dialog ref={ref} className="flow-dialog" aria-labelledby={hid} onClose={() => setPlaying(false)} data-testid="flow-dialog">
+        <div className="flow-head">
+          <div>
+            <p className="quiz-label">How it unfolds</p>
+            <h2 id={hid}>{title}</h2>
+          </div>
+          <form method="dialog"><button className="icon-btn" aria-label="Close">×</button></form>
+        </div>
+        <ol className="flow" data-testid="flow-steps">
+          {steps.map((s, i) => (
+            <li key={i} data-state={i < shown - 1 ? "shown" : i === shown - 1 ? "current" : "hidden"}>
+              <span className="flow-node" aria-hidden="true">{i + 1}</span>
+              <span className="flow-text">{s}</span>
+            </li>
+          ))}
+        </ol>
+        <div className="flow-controls">
+          <button onClick={() => go(-1)} disabled={shown <= 1} data-testid="flow-prev">Prev</button>
+          <span className="folio" aria-live="polite">Step {Math.max(1, shown)} of {steps.length}</span>
+          <button onClick={() => go(1)} disabled={shown >= steps.length} data-testid="flow-next">Next</button>
+          <button className="primary" onClick={play} data-testid="flow-replay">Replay</button>
+        </div>
+      </dialog>
+    </>
+  );
+}
 
 const firstSentence = (s: string) => (s.match(/^.*?[.!?](?=\s|$)/)?.[0] ?? s).trim();
 
@@ -35,6 +96,10 @@ function badge(it: Item): string {
 
 export default function FeedPage() {
   const { id: goalId } = useParams<{ id: string }>();
+  const sp = useSearchParams();
+  const topic = sp.get("topic");
+  const fresh = sp.get("fresh") === "1";
+  const query = new URLSearchParams({ ...(topic ? { topic } : {}), ...(fresh ? { fresh: "1" } : {}) }).toString();
   const [cards, setCards] = useState<FeedCard[] | null>(null);
   const [failed, setFailed] = useState(false);
   const [current, setCurrent] = useState(0);
@@ -54,11 +119,11 @@ export default function FeedPage() {
   const load = useCallback(() => {
     setFailed(false);
     setCards(null);
-    fetch(`/api/goals/${goalId}/feed`)
+    fetch(`/api/goals/${goalId}/feed${query ? `?${query}` : ""}`)
       .then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
       .then((d: { cards?: FeedCard[] }) => setCards(d.cards ?? []))
       .catch(() => setFailed(true));
-  }, [goalId]);
+  }, [goalId, query]);
   useEffect(load, [load]);
 
   // One `view` per item card on first ≥60% visibility; on leave, dwell < 2s also records `skip`.
@@ -73,7 +138,7 @@ export default function FeedPage() {
       for (const e of entries) {
         const el = e.target as HTMLElement;
         const itemId = el.dataset.itemId;
-        if (e.intersectionRatio >= 0.6) setCurrent(Number(el.dataset.idx));
+        if (e.intersectionRatio >= 0.6) { setCurrent(Number(el.dataset.idx)); el.classList.add("is-in"); }
         if (!itemId) continue;
         if (e.intersectionRatio >= 0.6) {
           enteredAt.set(itemId, performance.now());
@@ -114,9 +179,21 @@ export default function FeedPage() {
     return (
       <div className="center" data-testid="feed-empty">
         <div>
-          <h1>Nothing new to read</h1>
-          <p className="lede">You have seen everything collected for this goal, or research has not run yet. Run research on the goal page, or come back after the library grows.</p>
-          {back}
+          <h1>{topic ? `Nothing new in “${topic}”` : fresh ? "Nothing new this month" : "Nothing new to read"}</h1>
+          <p className="lede">
+            {topic || fresh
+              ? "Every card here is already seen. Try the full feed, or run research again for newer material."
+              : "You have seen everything collected for this goal, or research has not run yet. Run research on the goal page, or come back after the library grows."}
+          </p>
+          {(topic || fresh) && (
+            <Link className="filter-chip" href={`/goals/${goalId}/feed`} data-testid="feed-filter" aria-label={`Filtered by ${topic ?? "new this month"}. Clear filter.`}>
+              <span>{topic ?? "New this month"}</span><span aria-hidden="true">×</span>
+            </Link>
+          )}
+          <div className="row">
+            {(topic || fresh) && <Link className="btn primary" href={`/goals/${goalId}/feed`}>Open full feed</Link>}
+            {back}
+          </div>
         </div>
       </div>
     );
@@ -133,7 +210,12 @@ export default function FeedPage() {
             <span aria-hidden="true">←</span> Goal
           </Link>
         </nav>
-        <h1 className="sr-only">Learning feed</h1>
+        <h1 className="sr-only">Learning feed{topic ? `: ${topic}` : fresh ? ": new this month" : ""}</h1>
+        {(topic || fresh) && (
+          <Link className="filter-chip" href={`/goals/${goalId}/feed`} data-testid="feed-filter" aria-label={`Filtered by ${topic ?? "new this month"}. Clear filter.`}>
+            <span>{topic ?? "New this month"}</span><span aria-hidden="true">×</span>
+          </Link>
+        )}
         <span className="folio" aria-label={`Card ${current + 1} of ${total}`}>{pad(current + 1)} / {pad(total)}</span>
       </header>
       <div className="feed" ref={rootRef} data-testid="feed" tabIndex={0} role="region" aria-label="Feed cards. Scroll or use Page Down for the next card.">
@@ -171,14 +253,13 @@ function ItemCard({ item, idx, post }: { item: Item; idx: number; post: Post }) 
   // Curated summaries are often "<section path>: <title>"; split that out so the title is not repeated.
   const trim = (s: string) => s.replace(/^[\s:>·.,-]+|[\s:>·.,-]+$/g, "");
   const at = item.summary.indexOf(item.title);
-  const section = at > 0 ? trim(item.summary.slice(0, at)) : "";
+  const section = at > 0 ? trim(item.summary.slice(0, at).replace(/\[\s*\]/g, "")) : "";
   const rest = at >= 0 ? trim(item.summary.slice(at + item.title.length)) : item.summary.trim();
   const summary = rest.length >= 12 ? rest : "";
   const license = item.license?.trim();
   const realLicense = license && !/^links only$/i.test(license) ? license : "";
-  const points = Array.isArray(item.keyPoints)
-    ? item.keyPoints.filter((p): p is string => typeof p === "string" && p.trim() !== "").slice(0, 4)
-    : [];
+  const points = strings(item.keyPoints, 4);
+  const flow = strings(item.flow, 6);
   const about = item.about?.trim() || (points.length && summary ? firstSentence(summary) : "");
   const learn = item.learn?.trim();
   const isResource = item.type === "resource";
@@ -203,6 +284,7 @@ function ItemCard({ item, idx, post }: { item: Item; idx: number; post: Post }) 
           {learn && <div><dt>You&apos;ll learn</dt><dd>{learn}</dd></div>}
         </dl>
       )}
+      {flow.length >= 2 && <FlowViz steps={flow} title={item.title} itemId={item.id} />}
       {item.type === "video" && item.externalId && (
         <div className="video-wrap">
           <iframe
@@ -267,7 +349,9 @@ function Lesson({ itemId, points, summary, post, canMark }: {
             <span className="quiz-label">Key point</span>
             <span className="folio">{step + 1} of {points.length}</span>
           </div>
-          <p className="key-point" data-testid="key-point" aria-live="polite">{points[step]}</p>
+          <div aria-live="polite" className="key-point-live">
+            <p key={step} className="key-point" data-testid="key-point">{points[step]}</p>
+          </div>
           <ol className="dots" aria-hidden="true">
             {points.map((_, i) => <li key={i} className={i <= step ? "on" : undefined} />)}
           </ol>

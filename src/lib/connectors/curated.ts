@@ -17,13 +17,16 @@ export const CURATED_SOURCES = [
   { repo: "papers-we-love/papers-we-love", path: "README.md", license: "", branch: "main" },
   { repo: "mtdvio/every-programmer-should-know", path: "README.md", license: "CC-BY-4.0", branch: "master" },
   { repo: "DopplerHQ/awesome-interview-questions", path: "README.md", license: "", branch: "master" },
+  { repo: "rohitg00/ai-engineering-from-scratch", path: "README.md", license: "MIT", branch: "main" },
+  { repo: "Asabeneh/30-Days-Of-Python", path: "readme.md", license: "", branch: "master" },
+  { repo: "sdmg15/Best-websites-a-programmer-should-visit", path: "README.md", license: "MIT", branch: "master" },
 ];
 
 const TOC = /contents|index|table of contents/i; // checked on the deepest heading only (free-for-dev puts "# Table of Contents" as an h1)
 const SPONSOR = /sponsor/i;
 const BADGE = /shields\.io|badge|img\.shields|travis-ci|circleci|codecov/i;
 const LINK = /^\s*[-*]\s+\[([^\]]+)\]\(([^)\s]+)\)(.*)$/;
-const TABLE_LINK = /^\s*\|?\s*\[([^\]]+)\]\(([^)\s]+)\)\s*\|(.*)$/; // first cell of a markdown table row (e.g. ossu)
+const TABLE_LINK = /^\s*\|?\s*(?:\d+\s*\|\s*)?\[([^\]]+)\]\(([^)\s]+)\)\s*\|(.*)$/; // first cell of a table row, or after a number cell (ossu, 30-Days-Of-Python)
 const HTML_LINK = /<a href="(https?:\/\/[^"]+)"[^>]*>(.*?)<\/a>(.*)$/; // html list lines (e.g. book-of-secret-knowledge)
 const stripMd = (s: string) =>
   s.replace(/&[a-z]+;/g, " ").replace(/\[\[?TOC\]\]?/g, "").replace(/\[?!\[[^\]]*\]\([^)]*\)(?:\]\([^)]*\))?/g, "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`~]/g, "").replace(/<[^>]*>/g, "").replace(/^[\s\-–—:|]+/, "").replace(/\s+/g, " ").trim();

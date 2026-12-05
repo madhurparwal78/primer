@@ -35,6 +35,7 @@ function mockJson(prompt: string): unknown {
           about: block ? block[1] : `Item ${i}`,
           learn: block ? `Explain ${block[1]}` : `Explain item ${i}`,
           keyPoints: block ? [block[2].slice(0, 150), block[1]] : [],
+          flow: block ? [`Read ${block[1]}`, `Note ${block[2].slice(0, 60)}`, `Review ${block[1]}`] : null,
           quiz: { question: `What is item ${i} about?`, choices: [answer, "Option B", "Option C", "Option D"], answerIndex: 0, explanation: `${answer} is correct.` },
         };
       }),
@@ -50,7 +51,8 @@ function mockJson(prompt: string): unknown {
   const words = title.split(/\s+/).filter((w) => w.length > 2);
   const topics = (words.length ? words : ["Basics"]).slice(0, 3);
   while (topics.length < 3) topics.push(`${topics[0]} ${topics.length + 1}`);
-  return { topics: topics.map((name) => ({ name, phrases: [`${name} fundamentals`] })) };
+  // Goals whose title says "hobby" plan as non-academic (no arXiv) so tests can exercise that path.
+  return { topics: topics.map((name) => ({ name, phrases: [`${name} fundamentals`] })), academic: !/hobby/i.test(title) };
 }
 
 function mockModel() {
@@ -78,7 +80,7 @@ export function getModel(): LanguageModel {
   const id = config.LLM_MODEL;
   switch (config.LLM_PROVIDER) {
     case "ollama": return createOllama({ baseURL: config.OLLAMA_BASE_URL })(id);
-    case "anthropic": return createAnthropic({ apiKey: config.ANTHROPIC_API_KEY })(id);
+    case "anthropic": return createAnthropic({ apiKey: config.ANTHROPIC_API_KEY, baseURL: config.ANTHROPIC_BASE_URL })(id);
     case "google": return createGoogleGenerativeAI({ apiKey: config.GOOGLE_GENERATIVE_AI_API_KEY })(id);
     case "openai-compatible":
       return createOpenAICompatible({ name: "byok", baseURL: config.OPENAI_COMPATIBLE_BASE_URL ?? "", apiKey: config.OPENAI_COMPATIBLE_API_KEY })(id);

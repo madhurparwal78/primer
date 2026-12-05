@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { q, LOCAL_USER } from "@/lib/db";
 import { publicTopics } from "@/lib/rag";
+import { topicStats } from "@/lib/feed";
 import type { StoredTopic } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -26,5 +27,5 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
             (SELECT count(DISTINCT item_id)::int FROM interactions WHERE goal_id = $1 AND user_id = $2 AND kind = 'view') AS viewed`,
     [id, LOCAL_USER],
   );
-  return Response.json({ goal, runs, counts });
+  return Response.json({ goal, runs, counts, topicStats: await topicStats(id, goal.topics ?? []) });
 }

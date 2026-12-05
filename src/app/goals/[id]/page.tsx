@@ -105,6 +105,17 @@ interface GoalData {
   goal: { id: string; title: string; level: string; minutesPerDay: number; formats: string[]; topics: { name: string; order: number }[] };
   runs: Run[];
   counts: { items: number; quizzes: number; viewed: number };
+  topicStats?: unknown;
+}
+interface TopicStat { name: string; order: number; items: number; viewed: number; mastery: number }
+
+function readTopicStats(v: unknown): TopicStat[] {
+  if (!Array.isArray(v)) return [];
+  const n = (x: unknown) => (typeof x === "number" && Number.isFinite(x) ? x : 0);
+  return v
+    .filter((t): t is Record<string, unknown> => !!t && typeof t === "object" && typeof (t as { name?: unknown }).name === "string")
+    .map((t) => ({ name: t.name as string, order: n(t.order), items: n(t.items), viewed: n(t.viewed), mastery: Math.min(1, Math.max(0, n(t.mastery))) }))
+    .sort((a, b) => a.order - b.order);
 }
 interface Trace {
   rounds?: number; llmCalls?: number; budgetExhausted?: boolean; enriched?: number; fallback?: number;
@@ -235,6 +246,8 @@ export default function GoalPage() {
   const trace = run ? readTrace(run.trace) : null;
   const maxCov = trace ? Math.max(1, ...trace.coverage.map((c) => c.n)) : 1;
   const busy = active(run?.status);
+  const stats = readTopicStats(data.topicStats);
+  const overall = stats.length ? stats.reduce((s, t) => s + t.mastery, 0) / stats.length : 0;
 
   return (
     <>
@@ -259,6 +272,9 @@ export default function GoalPage() {
         <button className={counts.items ? undefined : "primary"} data-testid="research-btn" onClick={research} disabled={busy || requesting}>
           {busy ? "Researching…" : requesting ? "Requesting…" : counts.items ? "Research again" : "Run research"}
         </button>
+        {counts.items > 0 && (
+          <Link className="btn" href={`/goals/${id}/feed?fresh=1`} data-testid="fresh-feed">New this month</Link>
+        )}
       </div>
       <p className="lede">
         Research is the only step that calls a language model. It checks your existing library first and
@@ -314,8 +330,26 @@ export default function GoalPage() {
       </section>
 
       <section className="section" aria-labelledby="topics-h">
-        <div className="section-head"><h2 id="topics-h">Syllabus</h2></div>
-        {topics.length ? (
+        <div className="section-head">
+          <h2 id="topics-h">{stats.length ? "Skill map" : "Syllabus"}</h2>
+          {stats.length > 0 && <span className="folio">{Math.round(overall * 100)}% overall</span>}
+        </div>
+        {stats.length ? (
+          <ol className="skillmap" data-testid="topic-list">
+            {stats.map((t, i) => (
+              <li key={t.name} style={{ "--m": t.mastery, "--i": i } as React.CSSProperties}>
+                <Link href={`/goals/${id}/feed?topic=${encodeURIComponent(t.name)}`} data-testid="skill-topic"
+                  aria-label={`${t.name}: ${Math.round(t.mastery * 100)}% mastered, ${t.items} items, ${t.viewed} viewed. Open these cards.`}>
+                  <span className="folio">{String(i + 1).padStart(2, "0")}</span>
+                  <span className="skill-name">{t.name}</span>
+                  <span className="skill-pct">{Math.round(t.mastery * 100)}%</span>
+                  <span className="skill-bar" aria-hidden="true"><i /></span>
+                  <span className="cite skill-meta"><span>{t.items} items</span><span>{t.viewed} viewed</span></span>
+                </Link>
+              </li>
+            ))}
+          </ol>
+        ) : topics.length ? (
           <ol className="topics" data-testid="topic-list">
             {topics.map((t, i) => (
               <li key={t.name}><span className="folio">{String(i + 1).padStart(2, "0")}</span><span>{t.name}</span></li>
@@ -331,7 +365,7 @@ export default function GoalPage() {
         <form className="search-form" onSubmit={runSearch} role="search">
           <label className="sr-only" htmlFor="goal-search">Search this goal&apos;s library</label>
           <input id="goal-search" type="search" data-testid="search-input" value={query}
-            onChange={(e) => setQuery(e.target.value)} placeholder="e.g. reranking, chunk size" />
+            onChange={(e) => setQuery(e.target.value)} placeholder="A word or idea from this goal" />
           <button type="submit" data-testid="search-btn" disabled={search.state === "loading"}>Search</button>
         </form>
         <div aria-live="polite">

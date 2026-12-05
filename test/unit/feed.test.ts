@@ -5,7 +5,7 @@ import type { ContentType, FeedCandidate, FeedCard } from "@/lib/types";
 const cand = (id: string, type: ContentType, relevance: number, extra: Partial<FeedCandidate> = {}): FeedCandidate => ({
   id, type, title: id, summary: "", url: `https://x.test/${id}`, externalId: null, source: "t",
   topic: null, difficulty: null, quality: 0.5, curated: false, relevance, publishedAt: null,
-  about: null, learn: null, keyPoints: [], ...extra,
+  about: null, learn: null, keyPoints: [], flow: null, ...extra,
 });
 
 function seeded(seed: number) {
@@ -120,6 +120,11 @@ describe("bite-size feed rules", () => {
   it("falls back to curated cards when nothing else is left (never an empty feed)", () => {
     const out = rankAndArrange([cand("a", "resource", 0.9, { curated: true }), cand("b", "resource", 0.8, { curated: true })], {}, { rng: seeded(1), size: 5 });
     expect(out).toHaveLength(2);
+  });
+
+  it("trusted explainer videos get a small bonus", () => {
+    const out = rankAndArrange([cand("yt", "video", 0.6, { source: "youtube" }), cand("ex", "video", 0.6, { source: "youtube:explainer" })], {}, { rng: seeded(1), size: 1, exploreRate: 0 });
+    expect(out[0].id).toBe("ex");
   });
 
   it("items with key points get a small bonus", () => {

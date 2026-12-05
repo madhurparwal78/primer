@@ -10,6 +10,7 @@ const Env = z.object({
   LLM_MODEL: z.string().default("qwen3:4b"),
   OLLAMA_BASE_URL: z.string().default("http://localhost:11434/api"),
   ANTHROPIC_API_KEY: opt,
+  ANTHROPIC_BASE_URL: opt,
   GOOGLE_GENERATIVE_AI_API_KEY: opt,
   OPENAI_COMPATIBLE_BASE_URL: opt,
   OPENAI_COMPATIBLE_API_KEY: opt,
