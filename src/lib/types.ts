@@ -59,6 +59,7 @@ export interface ResearchTrace {
   deepdivesQueued: number;       // "Go deeper" articles pre-generated for this goal (feed order, DEEPDIVE_PREGEN)           // items not stored because nothing but site chrome was left       // linked curated items given about/learn by the LLM
   llmCalls: number;
   budgetExhausted: boolean;
+  questions?: number;            // interview-prep goals: private interview questions written this run
 }
 
 /** research_runs.progress — live status for the UI; written at stage changes and at most 1/s in between. */
@@ -136,6 +137,7 @@ export type FeedCard =
   | { kind: "item"; item: FeedCandidate; score: number }
   | { kind: "quiz"; quizId: string; itemId: string; question: string; choices: string[] }
   | { kind: "animation"; animation: Animation }
+  | { kind: "question"; question: InterviewQuestion }   // interview-prep goals: after its topic's concept/visual cards
   | { kind: "session_end"; viewed: number; quizzed: number };
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -189,4 +191,47 @@ export interface Slide {
   points: string[];                    // 1-3 short bullets, <= 110 chars each
   visual: "none" | "flow" | "scene";
   focus?: number;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Careers: interview prep, resume tailoring, job tracker.
+
+export type QuestionCategory = "technical" | "system_design" | "behavioral" | "resume" | "role";
+
+/** A likely interview question. Built from the job description and/or the user's resume; PRIVATE to that user. */
+export interface InterviewQuestion {
+  id: string;
+  category: QuestionCategory;
+  topic: string;
+  question: string;
+  lookingFor: string[];        // what the interviewer wants to hear (2-4)
+  answerOutline: string[];     // 3-6 bullets; for behavioral/resume questions grounded in the user's own resume (STAR)
+  followUps: string[];         // 0-3 likely follow-up questions
+  difficulty: Level;
+  sources: { title: string; url: string }[];  // curated banks / articles it draws on (may be empty)
+}
+
+/** Resume tailoring result for one job. Never invents experience: only rewords/reorders what the resume already says. */
+export interface TailorResult {
+  scoreBefore: number;                                  // 0-100 keyword match
+  scoreAfter: number;                                   // if every suggestion is accepted
+  missingKeywords: string[];                            // in the job, absent from the resume
+  summary: { before: string; after: string } | null;
+  bullets: { section: "experience" | "projects"; entry: number; index: number; before: string; after: string; reason: string; keywordsAdded: string[] }[];
+  skillsToAdd: string[];                                // evidenced in the resume text but missing from the skills list
+  gaps: string[];                                       // required by the job and NOT evidenced: suggest learning, never add
+}
+
+export type ApplicationStatus = "saved" | "applied" | "interviewing" | "offer" | "rejected";
+
+export interface JobApplication {
+  id: string;
+  company: string;
+  role: string;
+  url: string | null;
+  status: ApplicationStatus;
+  notes: string;
+  goalId: string | null;            // its interview-prep goal
+  resumeVersionId: string | null;   // tailored resume copy used
+  updatedAt: string;
 }

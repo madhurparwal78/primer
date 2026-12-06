@@ -7,6 +7,7 @@ import { runDeepDive } from "@/lib/research/deepdive-job";
 import { collectGarbage, sweepMedia } from "@/lib/storage";
 import { embed } from "@/lib/embed";
 import { rerankScores } from "@/lib/rerank";
+import { runTailor } from "@/lib/tailor";
 
 const boss = await getBoss();
 const reap = async () => {
@@ -20,6 +21,7 @@ await boss.createQueue("youtube-purge");
 await boss.work<{ runId: string }>("research", async ([job]) => runResearch(job.data.runId));
 await boss.work<{ animationId: string }>("animate", async ([job]) => renderAnimation(job.data.animationId));
 await boss.work<{ itemId: string }>("deepdive", async ([job]) => runDeepDive(job.data.itemId));
+await boss.work<{ id: string }>("tailor", async ([job]) => runTailor(job.data.id));
 await boss.work("curated-sync", async () => syncCurated());
 await boss.work("media-gc", async () => { await sweepMedia(); }); // the app's media mount is read-only
 // YouTube ToS: drop rows not refreshed within 30 days, and raw API responses past the 7-day cache TTL.

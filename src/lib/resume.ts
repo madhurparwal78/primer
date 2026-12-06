@@ -88,20 +88,79 @@ export function resumeText(r: Resume): string {
   ].join("\n");
 }
 
-/** Deterministic keyword match of a resume against a goal (job text, else title + topic names). null = goal/resume missing. */
-/** Keyword match of the resume against a job goal; or why it can't run (unknown goal, no resume, not a job goal). */
-export async function matchResume(userId: string, goalId: string): Promise<{ score: number; matched: string[]; missing: string[] } | "no_goal" | "no_resume" | "not_job"> {
-  const [goal] = await q<{ title: string; context: string | null; topics: StoredTopic[] }>(
-    `SELECT title, context, topics FROM goals WHERE id = $1 AND user_id = $2`,
-    [goalId, userId],
-  );
-  if (!goal) return "no_goal";
-  if (!goal.context?.trim()) return "not_job";
-  const { resume } = await getResume(userId);
-  if (!resume) return "no_resume";
-  const wanted = keywords(goal.context);
+/** Deterministic keyword match of a resume's text against job text (no LLM). */
+export function scoreResume(resume: Resume, jobText: string): { score: number; matched: string[]; missing: string[] } {
+  const wanted = keywords(jobText);
   const have = ` ${tokens(resumeText(resume)).map((ws) => ws.join(" ")).join(" | ")} `;
   const matched = wanted.filter((k) => have.includes(` ${k} `));
   const missing = wanted.filter((k) => !matched.includes(k));
   return { score: wanted.length ? Math.round((100 * matched.length) / wanted.length) : 0, matched, missing };
+}
+
+/** Keyword match of the resume against a job goal; or why it can't run (unknown goal, no resume, not a job goal). */
+export async function matchResume(userId: string, goalId: string): Promise<{ score: number; matched: string[]; missing: string[] } | "no_goal" | "no_resume" | "not_job"> {
+  const [goal] = await q<{ context: string | null }>(`SELECT context FROM goals WHERE id = $1 AND user_id = $2`, [goalId, userId]);
+  if (!goal) return "no_goal";
+  if (!goal.context?.trim()) return "not_job";
+  const { resume } = await getResume(userId);
+  if (!resume) return "no_resume";
+  return scoreResume(resume, goal.context);
+}
+
+const ROLE_WORDS = new Set("engineer engineers developer developers backend frontend fullstack mid senior junior staff principal lead intern".split(" "));
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * Job keywords that name a skill/tool: written as a name somewhere in the job body (capitalized mid-sentence, an
+ * acronym, or inner capitals like gRPC) or in the title line ("Backend Engineer (Go, Kubernetes)"), never role words.
+ * The company line is skipped. A job text written all in lowercase keeps every keyword.
+ * ponytail: a tool that only ever opens a sentence/bullet and isn't in the title is missed; a skills dictionary fixes that.
+ */
+export function skillTerms(jobText: string, kws: string[]): string[] {
+  const lines = jobText.split("\n");
+  const body = lines.length > 4 ? lines.slice(2).join("\n") : jobText;
+  const named = (w: string) => [...body.matchAll(new RegExp(`(?<![\\p{L}\\p{N}])${escapeRe(w)}(?![\\p{L}\\p{N}])`, "giu"))].some((m) => {
+    const orig = m[0];
+    if (/[A-Z]/.test(orig.slice(1))) return true;
+    return /^[A-Z]/.test(orig) && !/(^|[.!?]\s+|\n\s*(?:[-•*]\s*)?)$/.test(body.slice(0, m.index));
+  });
+  const title = new Set((lines[0].match(/[A-Z][\p{L}\p{N}+#.]*/gu) ?? []).map((w) => w.toLowerCase()));
+  const out = kws.filter((k) => k.split(" ").every((w) => !ROLE_WORDS.has(w)) && k.split(" ").some((w) => title.has(w) || named(w)));
+  return out.length || /[A-Z]/.test(body) ? out : kws;
+}
+
+/** Every word of the resume, including names, dates and places: the reference a rewrite may not go beyond. */
+export const resumeAllText = (r: Resume) =>
+  [
+    r.name, r.headline, r.location, r.summary, r.skills.join(", "),
+    ...r.experience.flatMap((e) => [e.title, e.company, e.location, e.start, e.end, ...e.bullets]),
+    ...r.education.flatMap((e) => [e.school, e.degree, e.start, e.end, e.details]),
+    ...r.projects.flatMap((p) => [p.name, ...p.bullets]),
+  ].join("\n");
+
+const WORD = /[\p{L}\p{N}][\p{L}\p{N}+#.]*/gu;
+const words = (t: string) => (t.match(WORD) ?? []).map((w) => w.replace(/\.+$/, ""));
+
+/**
+ * Fabrication guard: the terms `after` introduces that `reference` (the user's own resume) never mentions — any new
+ * number, any capitalized term (except an ordinary word opening a sentence), any job keyword (a tool/skill). [] = safe.
+ */
+export function introducedTerms(after: string, reference: string, jobKeywords: string[] = []): string[] {
+  const ref = new Set(words(reference).map((w) => w.toLowerCase()));
+  const refNums = new Set(reference.match(/\d+(?:\.\d+)?/g) ?? []);
+  const jobWords = new Set(jobKeywords.flatMap((k) => k.split(" ")));
+  const out: string[] = [];
+  for (const m of after.matchAll(WORD)) {
+    const w = m[0].replace(/\.+$/, "");
+    const lw = w.toLowerCase();
+    if (/\d/.test(w)) {
+      if ((w.match(/\d+(?:\.\d+)?/g) ?? []).some((n) => !refNums.has(n))) out.push(w);
+      continue;
+    }
+    if (ref.has(lw)) continue;
+    const sentenceStart = /(^|[.!?:;\n]\s*|^\s*[-•*]\s*)$/.test(after.slice(0, m.index));
+    const capitalized = /[A-Z]/.test(sentenceStart ? w.slice(1) : w);
+    if (capitalized || jobWords.has(lw)) out.push(w);
+  }
+  return [...new Set(out)];
 }

@@ -20,6 +20,11 @@ export const CURATED_SOURCES = [
   { repo: "rohitg00/ai-engineering-from-scratch", path: "README.md", license: "MIT", branch: "main" },
   { repo: "Asabeneh/30-Days-Of-Python", path: "readme.md", license: "", branch: "master" },
   { repo: "sdmg15/Best-websites-a-programmer-should-visit", path: "README.md", license: "MIT", branch: "master" },
+  // Interview banks (parse counts checked live 2026-12: 33 / 133 / 948 links). b7leung/MLE-Flashcards (GPL-3.0) is not
+  // listed: its Q/A lives in .pptx decks and its README has no list links.
+  { repo: "kdn251/interviews", path: "README.md", license: "MIT", branch: "master" },
+  { repo: "Olshansk/interview", path: "README.md", license: "WTFPL", branch: "master" },
+  { repo: "PavelGrigoryevDS/awesome-data-analysis", path: "README.md", license: "CC0-1.0", branch: "main" },
 ];
 
 const TOC = /contents|index|table of contents/i; // checked on the deepest heading only (free-for-dev puts "# Table of Contents" as an h1)

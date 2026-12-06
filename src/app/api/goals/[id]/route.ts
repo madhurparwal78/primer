@@ -14,7 +14,7 @@ export const GET = authed(async (user, _req, { params }: { params: Promise<{ id:
   const { id } = await params;
   if (!z.guid().safeParse(id).success) return notFound();
   const [goal] = await q<{ topics: StoredTopic[] | null; isJob: boolean }>(
-    `SELECT id, title, level, minutes_per_day AS "minutesPerDay", formats, topics, created_at AS "createdAt", context IS NOT NULL AS "isJob"
+    `SELECT id, title, level, minutes_per_day AS "minutesPerDay", formats, topics, created_at AS "createdAt", context IS NOT NULL AS "isJob", kind
        FROM goals WHERE id = $1 AND user_id = $2`,
     [id, user.id],
   );

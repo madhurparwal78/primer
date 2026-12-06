@@ -5,10 +5,10 @@ import { canonicalUrl } from "@/lib/url";
 import { CURATED_SOURCES, fetchCurated } from "@/lib/connectors/curated";
 import { fetch3b1bVideos } from "@/lib/connectors/threeb1b";
 
-/** Pull curated GitHub lists into content_items. No LLM. */
-export async function syncCurated(): Promise<number> {
+/** Pull curated GitHub lists into content_items. No LLM. `only`: just these repos (and no 3b1b), e.g. newly added lists. */
+export async function syncCurated(only?: string[]): Promise<number> {
   let added = 0;
-  for (const src of CURATED_SOURCES) {
+  for (const src of CURATED_SOURCES.filter((s) => !only || only.includes(s.repo))) {
     let items;
     try {
       items = await fetchCurated(src);
@@ -45,7 +45,7 @@ export async function syncCurated(): Promise<number> {
       added += rows.length;
     }
   }
-  return added + (await sync3b1b());
+  return added + (only ? 0 : await sync3b1b());
 }
 
 /**

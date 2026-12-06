@@ -10,9 +10,22 @@ export async function createGoalFromJob(userId: string, input: { jobText: string
   const title = `Prepare for: ${firstLine.slice(0, 80).trim()}`;
   const [vec] = await embed([`${title} ${input.jobText.slice(0, 1000)}`]);
   const [row] = await q<{ id: string }>(
-    `INSERT INTO goals (user_id, title, level, minutes_per_day, context, embedding)
-     VALUES ($1, $2, $3, $4, $5, $6::vector) RETURNING id`,
+    `INSERT INTO goals (user_id, title, level, minutes_per_day, context, embedding, kind)
+     VALUES ($1, $2, $3, $4, $5, $6::vector, 'job') RETURNING id`,
     [userId, title, input.level ?? "intermediate", input.minutesPerDay ?? 20, input.jobText, toVec(vec)],
+  );
+  return row.id;
+}
+
+/** Interview-prep goal: the job text (goals.context) and a private snapshot of the resume text. No LLM. */
+export async function createInterviewGoal(userId: string, input: { jobText: string | null; resumeText: string | null; level?: Level }): Promise<string> {
+  const firstLine = (input.jobText ?? input.resumeText ?? "").split("\n").map((l) => l.trim()).find(Boolean) ?? "";
+  const title = `Interview prep: ${firstLine.slice(0, 80).trim() || "my next role"}`;
+  const [vec] = await embed([`${title} ${(input.jobText ?? input.resumeText ?? "").slice(0, 1000)}`]);
+  const [row] = await q<{ id: string }>(
+    `INSERT INTO goals (user_id, title, level, minutes_per_day, context, resume_text, embedding, kind)
+     VALUES ($1, $2, $3, 20, $4, $5, $6::vector, 'interview') RETURNING id`,
+    [userId, title, input.level ?? "intermediate", input.jobText, input.resumeText, toVec(vec)],
   );
   return row.id;
 }

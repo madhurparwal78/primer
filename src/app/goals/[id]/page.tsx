@@ -9,6 +9,8 @@ import { ProgressRing } from "@/components/progress-ring";
 import { clean } from "@/components/text";
 import { friendlyError, plural } from "@/components/format";
 import { GoalMenu } from "@/components/goal-menu";
+import { CATEGORIES, goalKind, readQuestions } from "@/components/careers";
+import type { InterviewQuestion } from "@/lib/types";
 
 interface Progress {
   stage: string; message?: string; done?: number; total?: number;
@@ -22,7 +24,9 @@ interface Run {
   created_at?: string; started_at?: string | null; finished_at?: string | null;
 }
 interface GoalData {
-  goal: { id: string; title: string; level: string; minutesPerDay: number; formats: string[]; topics: { name: string; order?: number }[] };
+  goal: { id: string; kind?: unknown; isJob?: unknown; title: string; level: string; minutesPerDay: number; formats: string[]; topics: { name: string; order?: number }[] };
+  kind?: unknown;
+  isJob?: unknown;
   runs: Run[];
   counts: { items: number; quizzes: number; viewed: number };
   topicStats?: unknown;
@@ -147,6 +151,39 @@ function ResearchTimeline({ run }: { run: Run }) {
       {queued && <p className="queue-line" data-testid="queue-line">{queued}</p>}
       {sources.length > 0 && <p className="meta tl-counts">{sources.map((x) => <span key={x}>{x}</span>)}</p>}
     </div>
+  );
+}
+
+// Interview (and job) goals: how many practice questions exist per category, refreshed while research runs.
+function InterviewPanel({ goalId, interview, busy }: { goalId: string; interview: boolean; busy: boolean }) {
+  const [qs, setQs] = useState<InterviewQuestion[] | null>(null);
+  useEffect(() => {
+    const load = () => fetch(`/api/goals/${goalId}/questions`).then((r) => (r.ok ? r.json() : null))
+      .then((d: { questions?: unknown } | null) => setQs(d ? readQuestions(d.questions) : [])).catch(() => setQs([]));
+    load();
+    if (!busy) return;
+    const t = setInterval(load, 10_000);
+    return () => clearInterval(t);
+  }, [goalId, busy]);
+  if (!interview && !qs?.length) return null;
+  const count = (c: string) => qs?.filter((q) => q.category === c).length ?? 0;
+  return (
+    <section className="panel interview-panel" aria-labelledby="iq-h" data-testid="interview-panel">
+      <div className="panel-head">
+        <h2 id="iq-h">Interview questions</h2>
+        <span className="meta">{qs === null ? "Loading" : plural(qs.length, "question")}</span>
+      </div>
+      {qs && qs.length > 0 ? (
+        <>
+          <dl className="iq-counts">
+            {CATEGORIES.map((c) => <div key={c.value} data-empty={count(c.value) === 0 || undefined}><dt>{c.label}</dt><dd>{count(c.value)}</dd></div>)}
+          </dl>
+          <Link className="btn primary lg" href={`/goals/${goalId}/questions`} data-testid="practice-questions">Practice questions <ChevronRight size={18} aria-hidden="true" /></Link>
+        </>
+      ) : qs ? (
+        <p className="muted">{busy ? "Questions are written while research runs. They appear here as soon as they are ready." : "No questions yet. Run research to write them."}</p>
+      ) : null}
+    </section>
   );
 }
 
@@ -357,6 +394,11 @@ export default function GoalPage() {
           </dl>
         </details>
       ) : null}
+
+      {(() => {
+        const k = goalKind({ kind: goal.kind ?? data.kind, isJob: goal.isJob ?? data.isJob });
+        return k !== "learn" ? <InterviewPanel goalId={id} interview={k === "interview"} busy={busy} /> : null;
+      })()}
 
       <section className="skills" aria-labelledby="skills-h">
         <h2 id="skills-h" className="section-title">{stats.length ? "Skill map" : "Syllabus"}</h2>

@@ -92,8 +92,8 @@ export async function storageStats(user: { id: string; role: string }) {
 }
 
 /**
- * Remove everything this user created: goals (runs, links, topic animations cascade), interactions, resume, deep-dive
- * requests; then GC drops content no remaining goal uses. Other users' data and the curated library stay.
+ * Remove everything this user created: goals (runs, links, topic animations, interview questions cascade), interactions,
+ * resume, tailored copies, tailoring jobs, applications, deep-dive requests; then GC drops content no remaining goal uses. Other users' data and the curated library stay.
  */
 export async function wipeUser(userId: string): Promise<void> {
   const client = await pool.connect();
@@ -103,6 +103,9 @@ export async function wipeUser(userId: string): Promise<void> {
     await client.query(`DELETE FROM goals WHERE user_id = $1`, [userId]);
     await client.query(`DELETE FROM resumes WHERE user_id = $1`, [userId]);
     await client.query(`DELETE FROM deepdive_requests WHERE user_id = $1`, [userId]);
+    await client.query(`DELETE FROM applications WHERE user_id = $1`, [userId]);
+    await client.query(`DELETE FROM resume_versions WHERE user_id = $1`, [userId]);
+    await client.query(`DELETE FROM tailor_jobs WHERE user_id = $1`, [userId]);
     await client.query("COMMIT");
   } catch (e) {
     await client.query("ROLLBACK");

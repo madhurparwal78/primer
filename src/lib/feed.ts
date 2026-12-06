@@ -1,10 +1,12 @@
 import { q } from "@/lib/db";
 import { REL, mmr } from "@/lib/rag";
-import type { Animation, FeedCandidate, FeedCard, Scene, StoredTopic } from "@/lib/types";
+import { QUESTION_COLS } from "@/lib/interview";
+import type { Animation, FeedCandidate, FeedCard, InterviewQuestion, Scene, StoredTopic } from "@/lib/types";
 
 type ItemCard = Extract<FeedCard, { kind: "item" }>;
 type QuizCard = Extract<FeedCard, { kind: "quiz" }>;
 type AnimationCard = Extract<FeedCard, { kind: "animation" }>;
+type QuestionCard = Extract<FeedCard, { kind: "question" }>;
 
 /**
  * Lesson slot of an item: 0 concept → 1 visual (video, or anything with a step flow) → 2 example → 3 deep → 4 news.
@@ -215,10 +217,12 @@ export const ITEM_COLS = `ci.id, ci.type, ci.title, ci.summary, ci.canonical_url
   ci.source, ci.difficulty, ci.quality, ci.curated, ci.license, ci.about, ci.learn, ci.key_points AS "keyPoints", ci.flow, ci.role,
   to_char(ci.published_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "publishedAt"`;
 
-/** Per goal topic: interaction counts behind masteryOf (+ distinct items viewed). */
+/** Per goal topic: interaction counts behind masteryOf (+ distinct items viewed). Interview answers count as got_it/not_yet. */
 async function topicActivity(goalId: string) {
   return q<{ topic: string; views: number; viewed: number; correct: number; wrong: number; gotIt: number; notYet: number }>(
-    `SELECT gi.topic,
+    `SELECT topic, sum(views)::int AS views, sum(viewed)::int AS viewed, sum(correct)::int AS correct, sum(wrong)::int AS wrong,
+            sum("gotIt")::int AS "gotIt", sum("notYet")::int AS "notYet" FROM (
+     SELECT gi.topic,
             count(*) FILTER (WHERE i.kind = 'view')::int AS views,
             count(DISTINCT gi.item_id) FILTER (WHERE i.kind = 'view')::int AS viewed,
             count(*) FILTER (WHERE i.kind = 'quiz_correct')::int AS correct,
@@ -229,7 +233,13 @@ async function topicActivity(goalId: string) {
        LEFT JOIN quiz_questions qq ON qq.id = i.quiz_id
        JOIN goal_items gi ON gi.goal_id = i.goal_id AND gi.item_id = coalesce(i.item_id, qq.item_id)
       WHERE i.user_id = (SELECT user_id FROM goals WHERE id = $1) AND i.goal_id = $1 AND gi.topic IS NOT NULL
-      GROUP BY gi.topic`,
+      GROUP BY gi.topic
+     UNION ALL
+     SELECT iq.topic, 0, 0, 0, 0, count(*) FILTER (WHERE i.kind = 'confident'), count(*) FILTER (WHERE i.kind = 'practice_again')
+       FROM interactions i JOIN interview_questions iq ON iq.id = i.question_id
+      WHERE i.user_id = (SELECT user_id FROM goals WHERE id = $1) AND i.goal_id = $1
+      GROUP BY iq.topic) x
+     GROUP BY topic`,
     [goalId],
   );
 }
@@ -291,6 +301,16 @@ export async function getFeed(goalId: string, rng = Math.random, filter: FeedFil
     q<{ topics: StoredTopic[] }>(`SELECT topics FROM goals WHERE id = $1`, [goalId]),
     filter.fresh ? Promise.resolve([]) : goalAnimations(goalId),
   ]);
+  // Interview questions (private, owner's): review = the ones marked "practice again"; else all not yet marked confident.
+  const questions = filter.fresh ? [] : await q<InterviewQuestion>(
+    `SELECT ${QUESTION_COLS} FROM interview_questions iq
+       LEFT JOIN LATERAL (SELECT kind FROM interactions i WHERE i.question_id = iq.id AND i.user_id = $2
+                            ORDER BY created_at DESC, id DESC LIMIT 1) last ON true
+      WHERE iq.goal_id = $1 AND iq.user_id = $2 AND ($3::text IS NULL OR iq.topic = $3)
+        AND ${filter.review ? "last.kind = 'practice_again'" : "last.kind IS DISTINCT FROM 'confident'"}
+      ORDER BY iq.ord`,
+    [goalId, owner, filter.topic ?? null],
+  );
   const embeddings = new Map<string, number[]>();
   const cands = rows.map(({ emb, ...c }) => {
     if (emb) embeddings.set(c.id, JSON.parse(emb));
@@ -319,12 +339,46 @@ export async function getFeed(goalId: string, rng = Math.random, filter: FeedFil
     [owner, goalId, items.map((c) => c.item.id), filter.review ?? false],
   );
   quizzes.sort((a, b) => Number(b.seen != null) - Number(a.seen != null)); // older reviews ahead of new recall
-  return interleave(
+  return withQuestions(interleave(
     withAnimations(items, animations.filter((a) => !filter.topic || a.topic === filter.topic)),
     quizzes.map((x): QuizCard => ({ kind: "quiz", quizId: x.id, itemId: x.item_id, question: x.question, choices: x.choices })),
     5,
     size,
-  );
+  ), questions);
+}
+
+/**
+ * Interview questions into a session: up to `perTopic` after each topic block (its concept/visual cards, animation and
+ * quiz), the rest (behavioral, resume, role, or topics with no cards) before session_end; at most `max` in all. Pure.
+ */
+export function withQuestions(cards: FeedCard[], questions: InterviewQuestion[], max = 6, perTopic = 2): FeedCard[] {
+  if (!questions.length) return cards;
+  const pending = [...questions];
+  let left = max;
+  const take = (topic: string | null, n: number): QuestionCard[] => {
+    const out: QuestionCard[] = [];
+    for (let i = 0; i < pending.length && out.length < Math.min(n, left); ) {
+      if (topic === null || pending[i].topic === topic) out.push({ kind: "question", question: pending.splice(i, 1)[0] });
+      else i++;
+    }
+    left -= out.length;
+    return out;
+  };
+  const out: FeedCard[] = [];
+  for (let k = 0; k < cards.length; k++) {
+    const c = cards[k];
+    if (c.kind === "session_end") out.push(...take(null, left));
+    out.push(c);
+    if (c.kind !== "item" || c.item.topic === null) continue;
+    // The block's own animation/quiz cards stay with it; the questions go after them, unless the topic continues.
+    let j = k + 1;
+    while (cards[j] && (cards[j].kind === "animation" || cards[j].kind === "quiz")) j++;
+    const next = cards[j];
+    if (next?.kind === "item" && next.item.topic === c.item.topic) continue;
+    out.push(...cards.slice(k + 1, j), ...take(c.item.topic, perTopic));
+    k = j - 1;
+  }
+  return out;
 }
 
 type AnimRow = { id: string; topic: string; title: string; scene: Scene; render_status: string };

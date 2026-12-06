@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useId, useState } from "react";
 import Link from "next/link";
 import { ArrowDown, ArrowUp, Download, Plus, X } from "lucide-react";
+import { ResumeTailor, type Version } from "@/components/resume-tailor";
 
 interface Entry { company: string; title: string; location: string; start: string; end: string; bullets: string[] }
 interface Edu { school: string; degree: string; start: string; end: string; details: string }
@@ -194,6 +195,37 @@ export default function ResumePage() {
     }).catch(() => setGoals([]));
   }, []);
 
+  // A saved tailored version can be opened in the preview (read-only) and printed with the same print stylesheet.
+  const [viewing, setViewing] = useState<{ v: Version; resume: Resume } | null>(null);
+  const [viewErr, setViewErr] = useState("");
+  const [printNext, setPrintNext] = useState(false);
+  const [params, setParams] = useState<{ goal: string | null; app: string | null }>({ goal: null, app: null });
+  const openVersion = useCallback(async (v: Version, print = false) => {
+    setViewErr("");
+    try {
+      const x = await fetch(`/api/resume/versions/${v.id}`);
+      if (!x.ok) throw new Error(String(x.status));
+      const d = (await x.json()) as { resume?: unknown };
+      setViewing({ v, resume: normalize(d.resume) });
+      if (print) setPrintNext(true);
+      else document.getElementById("resume-preview-top")?.scrollIntoView({ block: "start" });
+    } catch {
+      setViewErr("Could not open that version.");
+    }
+  }, []);
+  useEffect(() => {
+    if (!printNext || !viewing) return;
+    setPrintNext(false);
+    const t = setTimeout(() => window.print(), 50);
+    return () => clearTimeout(t);
+  }, [printNext, viewing]);
+  useEffect(() => {
+    const sp = new URLSearchParams(location.search);
+    setParams({ goal: sp.get("goal"), app: sp.get("app") });
+    const vid = sp.get("version");
+    if (vid) openVersion({ id: vid, name: "Tailored version", goalId: null, createdAt: "" });
+  }, [openVersion]);
+
   const update = (patch: Partial<Resume>) => { setStatus("dirty"); setR((x) => ({ ...x, ...patch })); };
   // Removing an entry is instant but reversible: a toast offers Undo for 8 seconds (autosave picks up either state).
   const [undo, setUndo] = useState<{ label: string; prev: Resume } | null>(null);
@@ -261,6 +293,12 @@ export default function ResumePage() {
           <p>Could not load your resume. The server may still be starting.</p>
           <button className="btn" onClick={load}>Retry</button>
         </div>
+      )}
+
+      {loaded === "ok" && (
+        <ResumeTailor preselectGoal={params.goal} appId={params.app}
+          beforeStart={async () => { if (status === "dirty" || status === "error") await save(r); }}
+          onOpen={(v) => openVersion(v)} onPrint={(v) => openVersion(v, true)} />
       )}
 
       {loaded === "ok" && (
@@ -391,9 +429,17 @@ export default function ResumePage() {
             <div className="resume-toolbar no-print">
               <span className="save-status" data-state={status} data-testid="resume-save-status" role="status">{statusText}</span>
               {status === "error" && <button type="button" className="btn" onClick={() => save(r)}>Retry</button>}
-              <button type="button" className="btn primary" data-testid="resume-print" onClick={() => window.print()}><Download size={16} aria-hidden="true" /> Download PDF</button>
+              <button type="button" className="btn primary" data-testid="resume-print" onClick={() => window.print()}><Download size={16} aria-hidden="true" /> {viewing ? "Download this version" : "Download PDF"}</button>
             </div>
-            <Preview r={r} />
+            <span id="resume-preview-top" />
+            {viewErr && <p className="error no-print" role="alert">{viewErr}</p>}
+            {viewing && (
+              <div className="viewing no-print" role="status" data-testid="viewing-version">
+                <span>Showing tailored version <strong>{viewing.v.name}</strong>. Edits on the left change your main resume, not this version.</span>
+                <button type="button" className="btn" onClick={() => setViewing(null)}>Back to my resume</button>
+              </div>
+            )}
+            <Preview r={viewing ? viewing.resume : r} />
 
             <section className="panel match no-print" aria-labelledby="match-h">
               <h2 id="match-h">Match to a job goal</h2>

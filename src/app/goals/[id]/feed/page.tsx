@@ -9,13 +9,15 @@ import type { Animation, CardRole, FeedCandidate, FeedCard } from "@/lib/types";
 import { FlowChart, FlowDialogButton } from "@/components/flow-diagram";
 import { sourceLabel } from "@/components/source-label";
 import { clean, cleanAll } from "@/components/text";
+import { readQuestion } from "@/components/careers";
+import { QuestionCard } from "@/components/question-card";
 
 type Kind = "view" | "like" | "unlike" | "save" | "unsave" | "skip" | "report" | "got_it" | "not_yet";
 type Post = (itemId: string, kind: Kind, dwellMs?: number) => void;
 // Backend fields that may not be present on older rows or before the backend change lands.
 type Item = FeedCandidate & { role?: CardRole | null; keyPoints?: unknown; flow?: unknown; liked?: unknown; saved?: unknown };
 type Reason = "empty" | "all_seen" | "none_fresh";
-type Card = FeedCard | { kind: "animation"; animation: Animation };
+type Card = FeedCard | { kind: "animation"; animation: Animation } | { kind: "question"; question: unknown };
 // Windowed cards unmount off-screen; answers and lesson progress live here so a card scrolled back to keeps them
 // (and a quiz is never answered twice).
 type Memory = Map<string, unknown>;
@@ -177,7 +179,7 @@ export default function FeedPage() {
     );
   }
   if (!cards) return <div className="center" aria-busy="true"><div className="skeleton card-skel" /></div>;
-  if (!cards.some((c) => c.kind === "item" || c.kind === "animation")) {
+  if (!cards.some((c) => c.kind === "item" || c.kind === "animation" || c.kind === "question")) {
     return (
       <div className="center" data-testid="feed-empty">
         <div className="empty">
@@ -228,6 +230,8 @@ export default function FeedPage() {
             <ItemCard key={c.item.id} idx={i} item={c.item as Item} post={post} goalId={goalId} deepReady={deepReady.has(c.item.id)} near={Math.abs(i - current) <= 1} memory={memory} />
           ) : c.kind === "quiz" ? (
             <QuizCard key={c.quizId} idx={i} card={c} goalId={goalId} onAnswered={onAnswered} memory={memory} />
+          ) : c.kind === "question" ? (
+            <QuestionSlide key={`q-${(c.question as { id?: string })?.id ?? i}`} idx={i} question={c.question} goalId={goalId} />
           ) : c.kind === "animation" ? (
             <AnimationCard key={`anim-${c.animation?.id ?? i}`} idx={i} animation={c.animation} near={Math.abs(i - current) <= 1} />
           ) : (
@@ -418,6 +422,18 @@ const AnimationCard = memo(function AnimationCard({ idx, animation, near }: { id
         ) : (
           <p className="muted">This explainer could not be shown.</p>
         )}
+      </div>
+    </section>
+  );
+});
+
+const QuestionSlide = memo(function QuestionSlide({ idx, question, goalId }: { idx: number; question: unknown; goalId: string }) {
+  const q = readQuestion(question);
+  return (
+    <section className="card card-question" data-idx={idx} data-testid="feed-card" data-kind="question" aria-labelledby={`iq-${idx}`}>
+      <div className="card-body">
+        <p className="kicker">Interview practice</p>
+        {q ? <QuestionCard q={q} goalId={goalId} titleId={`iq-${idx}`} /> : <h2 id={`iq-${idx}`} className="muted">This question could not be shown.</h2>}
       </div>
     </section>
   );

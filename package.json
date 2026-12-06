@@ -10,6 +10,7 @@
     "start": "next start -p 3000",
     "worker": "tsx src/worker.ts",
     "migrate": "tsx scripts/migrate.ts",
+    "sync-curated": "tsx scripts/sync-curated.ts",
     "test": "vitest run",
     "test:unit": "vitest run test/unit",
     "test:int": "vitest run test/integration",

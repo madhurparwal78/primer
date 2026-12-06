@@ -19,6 +19,7 @@ import {
 } from "@/lib/rag";
 import { createTopicAnimations } from "@/lib/animate";
 import { pregenDeepDives } from "@/lib/deepdive";
+import { createInterviewQuestions } from "@/lib/interview";
 import type { CardRole, ConnectorName, Level, LlmUsage, RawItem, ResearchPlan, ResearchProgress, ResearchTrace, StoredTopic } from "@/lib/types";
 
 /** `fresh`: only recent results ("new this month"); connectors without a notion of recency ignore it. */
@@ -157,9 +158,10 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
 
   try {
     const [goal] = await q<{
-      id: string; title: string; level: Level; formats: string[]; topics: StoredTopic[]; context: string | null; academic: boolean | null;
+      id: string; user_id: string; title: string; level: Level; formats: string[]; topics: StoredTopic[]; context: string | null; academic: boolean | null;
+      kind: "learn" | "job" | "interview"; resume_text: string | null;
     }>(
-      `SELECT id, title, level, formats, topics, context, academic FROM goals WHERE id = $1`,
+      `SELECT id, user_id, title, level, formats, topics, context, academic, kind, resume_text FROM goals WHERE id = $1`,
       [run.goal_id],
     );
     await report("planning", "Planning topics");
@@ -186,6 +188,13 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
               `Derive the topics from the skills and technologies this job requires, most important first, and add one final ` +
               `topic named "Interview questions" whose phrases find interview questions for those skills ` +
               `(e.g. "<skill> interview questions").`
+            : "") +
+          (goal.kind === "interview" && goal.resume_text
+            ? `\n\nThe learner's resume:\n"""\n${goal.resume_text.slice(0, 3000)}\n"""\n` +
+              (goal.context
+                ? `After the job's requirements, add a topic for a job skill the resume shows little evidence of, if any.`
+                : `Derive the topics from the technologies and skills on this resume that an interviewer would probe, most ` +
+                  `important first, and add one final topic named "Interview questions".`)
             : ""),
       );
       const planned = cleanTopics(plan.topics);
@@ -194,7 +203,7 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
       topics = (planned.length ? planned : [{ name: goal.title, phrases: [goal.title] }]).map((t, order) => ({ ...t, order }));
     }
     // Job goals always end with interview practice (curated interview lists match it from the library; its phrases search).
-    if (goal.context && !topics.some((t) => /interview/i.test(t.name))) {
+    if ((goal.context || goal.kind === "interview") && !topics.some((t) => /interview/i.test(t.name))) {
       const skill = topics[0]?.name ?? goal.title;
       const interview = { name: "Interview questions", phrases: [`${skill} interview questions`, "technical interview questions"], objectives: ["Answer common interview questions for this role"] };
       topics = [...topics.slice(0, 5), interview].map((t, order) => ({ ...t, order }));
@@ -542,7 +551,7 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
       // Enrichment stops short of the budget so animations always get their calls (scenes, + Manim + 2 fixes when the
       // animator is configured); the reserve never takes the first 4 calls (plan, reflect, 2 batches) from research.
       const reserve = Math.min(
-        Math.min(config.MAX_ANIMATIONS, topics.length) + (config.ANIMATOR_URL ? 3 : 0),
+        Math.min(config.MAX_ANIMATIONS, topics.length) + (config.ANIMATOR_URL ? 3 : 0) + (goal.kind === "interview" ? 2 : 0),
         Math.max(0, config.MAX_LLM_CALLS - 4),
       );
       if (usage.calls >= config.MAX_LLM_CALLS - reserve) trace.budgetExhausted = true;
@@ -591,6 +600,16 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
       await report("summarizing", `Summarized ${Math.min(s + batchSize, todo.length)}/${todo.length} items`, Math.min(s + batchSize, todo.length), todo.length);
     }
     await report("saving", `Saved ${added} items`);
+
+    // INTERVIEW: private likely-questions for interview-prep goals (1-2 calls, before animations take the rest).
+    if (goal.kind === "interview") {
+      await report("summarizing", "Writing likely interview questions");
+      try {
+        trace.questions = await createInterviewQuestions({ goal, userId: goal.user_id, topics, callsLeft: () => config.MAX_LLM_CALLS - usage.calls, llm });
+      } catch (e) {
+        console.warn("[research] interview questions failed:", e);
+      }
+    }
 
     // ANIMATE: one Scene per topic (best objective first), grounded in the topic's stored key points; within budget.
     await createTopicAnimations({

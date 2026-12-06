@@ -2,7 +2,7 @@ import type { Metadata, Viewport } from "next";
 import Link from "next/link";
 import { GeistSans } from "geist/font/sans";
 import { GeistMono } from "geist/font/mono";
-import { Compass, FileText, Settings } from "lucide-react";
+import { Briefcase, Compass, FileText, Settings } from "lucide-react";
 import { LogoMark } from "@/components/logo";
 import { NavLink } from "@/components/nav-link";
 import { ThemeSwitcher } from "@/components/theme-switcher";
@@ -41,6 +41,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           <nav className="site-nav" aria-label="Main">
             <NavLink href="/" label="Learn" icon={<Compass size={18} aria-hidden="true" />} />
             <NavLink href="/resume" label="Resume" icon={<FileText size={18} aria-hidden="true" />} />
+            <NavLink href="/jobs" label="Jobs" icon={<Briefcase size={18} aria-hidden="true" />} />
             <NavLink href="/settings" label="Settings" icon={<Settings size={18} aria-hidden="true" />} />
             <ThemeSwitcher />
             <AccountMenu />

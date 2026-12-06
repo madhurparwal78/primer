@@ -1,0 +1,206 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
+import { ExternalLink, FileText, Loader2, MessagesSquare, Pencil, Plus, Trash2 } from "lucide-react";
+import type { ApplicationStatus, JobApplication } from "@/lib/types";
+import { STATUSES, readApplication, send } from "@/components/careers";
+import { friendlyError } from "@/components/format";
+
+type Draft = { company: string; role: string; url: string; notes: string; status: ApplicationStatus };
+const EMPTY: Draft = { company: "", role: "", url: "", notes: "", status: "saved" };
+
+export default function JobsPage() {
+  const [apps, setApps] = useState<JobApplication[] | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [editing, setEditing] = useState<{ id: string | null; d: Draft } | null>(null);
+  const [tab, setTab] = useState<ApplicationStatus>("saved");
+  const [msg, setMsg] = useState("");
+
+  const load = useCallback(() => {
+    fetch("/api/applications").then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
+      .then((d: { applications?: unknown }) => {
+        setApps((Array.isArray(d.applications) ? d.applications : []).map(readApplication).filter((a): a is JobApplication => !!a));
+        setFailed(false);
+      })
+      .catch(() => setFailed(true));
+  }, []);
+  useEffect(load, [load]);
+
+  const patch = async (id: string, body: Partial<JobApplication>) => {
+    const prev = apps;
+    setApps((xs) => xs?.map((a) => (a.id === id ? { ...a, ...body } : a)) ?? xs);
+    const { ok, data } = await send(`/api/applications/${id}`, "PATCH", body);
+    if (!ok) { setApps(prev); setMsg(friendlyError(data.error, "Could not save that change.")); }
+    return ok;
+  };
+  const remove = async (id: string) => {
+    const { ok, data } = await send(`/api/applications/${id}`, "DELETE");
+    if (ok) setApps((xs) => xs?.filter((a) => a.id !== id) ?? xs);
+    else setMsg(friendlyError(data.error, "Could not delete that job."));
+  };
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editing) return;
+    const d = editing.d;
+    const body = { company: d.company.trim(), role: d.role.trim(), url: d.url.trim() || null, notes: d.notes.trim(), status: d.status };
+    setMsg("");
+    if (editing.id) {
+      if (await patch(editing.id, body)) setEditing(null);
+      return;
+    }
+    const { ok, data } = await send<{ application?: unknown; id?: string }>("/api/applications", "POST", body);
+    if (!ok) { setMsg(friendlyError(data.error, "Could not add that job.")); return; }
+    setEditing(null);
+    setTab(d.status);
+    load();
+  }
+
+  const by = (s: ApplicationStatus) => (apps ?? []).filter((a) => a.status === s);
+
+  return (
+    <div className="jobs-page">
+      <title>Jobs · Primer</title>
+      <div className="jobs-head">
+        <div>
+          <h1 className="page-title">Jobs</h1>
+          <p className="lede">Every application in one place, each linked to its interview prep and the resume you sent.</p>
+        </div>
+        <button type="button" className="btn primary" data-testid="jobs-add" onClick={() => setEditing({ id: null, d: { ...EMPTY, status: tab } })}>
+          <Plus size={18} aria-hidden="true" /> Add a job
+        </button>
+      </div>
+      {msg && <p className="error" role="alert">{msg}</p>}
+
+      {editing && (
+        <form className="panel job-form" onSubmit={submit} aria-label={editing.id ? "Edit job" : "Add a job"} data-testid="job-form">
+          <div className="grid-2">
+            <label className="field"><span>Company</span>
+              <input required maxLength={120} value={editing.d.company} data-testid="job-company" autoFocus
+                onChange={(e) => setEditing({ ...editing, d: { ...editing.d, company: e.target.value } })} />
+            </label>
+            <label className="field"><span>Role</span>
+              <input required maxLength={160} value={editing.d.role} data-testid="job-role"
+                onChange={(e) => setEditing({ ...editing, d: { ...editing.d, role: e.target.value } })} />
+            </label>
+          </div>
+          <div className="grid-2">
+            <label className="field"><span>Posting link <span className="muted">(optional)</span></span>
+              <input type="url" placeholder="https://" maxLength={2000} value={editing.d.url} data-testid="job-url"
+                onChange={(e) => setEditing({ ...editing, d: { ...editing.d, url: e.target.value } })} />
+            </label>
+            <label className="field"><span>Status</span>
+              <select value={editing.d.status} onChange={(e) => setEditing({ ...editing, d: { ...editing.d, status: e.target.value as ApplicationStatus } })}>
+                {STATUSES.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
+              </select>
+            </label>
+          </div>
+          <label className="field"><span>Notes <span className="muted">(optional)</span></span>
+            <textarea rows={3} maxLength={5000} value={editing.d.notes} placeholder="Recruiter name, dates, salary range…"
+              onChange={(e) => setEditing({ ...editing, d: { ...editing.d, notes: e.target.value } })} />
+          </label>
+          <div className="row">
+            <button type="submit" className="btn primary" data-testid="job-save">{editing.id ? "Save changes" : "Add job"}</button>
+            <button type="button" className="btn ghost" onClick={() => setEditing(null)}>Cancel</button>
+          </div>
+        </form>
+      )}
+
+      {failed && !apps ? (
+        <div className="error-box" role="alert"><p>Could not load your jobs.</p><button className="btn" onClick={load}>Retry</button></div>
+      ) : apps === null ? (
+        <div className="skeleton list-skel" aria-busy="true" />
+      ) : (
+        <>
+          <div className="status-tabs" role="group" aria-label="Show status">
+            {STATUSES.map((s) => (
+              <button key={s.value} type="button" aria-pressed={tab === s.value} onClick={() => setTab(s.value)}>
+                {s.label} <span className="meta">{by(s.value).length}</span>
+              </button>
+            ))}
+          </div>
+          {apps.length === 0 && !editing && <p className="muted jobs-empty">No jobs yet. Add the first one you are considering; you can move it along as it progresses.</p>}
+          <div className="board">
+            {STATUSES.map((s) => (
+              <section key={s.value} className="board-col" data-active={tab === s.value || undefined} aria-labelledby={`col-${s.value}`}>
+                <h2 id={`col-${s.value}`} className="board-col-h">{s.label} <span className="meta">{by(s.value).length}</span></h2>
+                <ul>
+                  {by(s.value).map((a) => (
+                    <JobCard key={a.id} a={a} onPatch={(b) => patch(a.id, b)} onDelete={() => remove(a.id)}
+                      onEdit={() => setEditing({ id: a.id, d: { company: a.company, role: a.role, url: a.url ?? "", notes: a.notes, status: a.status } })} />
+                  ))}
+                </ul>
+              </section>
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+function JobCard({ a, onPatch, onEdit, onDelete }: { a: JobApplication; onPatch: (b: Partial<JobApplication>) => Promise<boolean>; onEdit: () => void; onDelete: () => void }) {
+  const [prep, setPrep] = useState(false);
+  const [jd, setJd] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const [confirm, setConfirm] = useState(false);
+  useEffect(() => { if (!confirm) return; const t = setTimeout(() => setConfirm(false), 5000); return () => clearTimeout(t); }, [confirm]);
+
+  async function startPrep(e: React.FormEvent) {
+    e.preventDefault();
+    if (jd.trim().length < 50) { setErr("Paste at least 50 characters of the job description."); return; }
+    setBusy(true);
+    setErr("");
+    const { ok, status, data } = await send<{ goalId?: string }>("/api/interview-prep", "POST", { jobText: jd.trim(), resume: "saved" });
+    setBusy(false);
+    if (!ok || !data.goalId) { setErr(friendlyError(data.error, status === 429 ? "You have reached today's limit. Try again tomorrow." : "Could not start prep.")); return; }
+    await onPatch({ goalId: data.goalId });
+    setPrep(false);
+  }
+
+  return (
+    <li className="job-card" data-testid="job-card" data-status={a.status}>
+      <div className="job-card-top">
+        <div className="job-card-title">
+          <strong>{a.role || "Role"}</strong>
+          <span>{a.company}</span>
+        </div>
+        <button type="button" className="icon-btn" aria-label={`Edit ${a.role} at ${a.company}`} onClick={onEdit}><Pencil size={18} aria-hidden="true" /></button>
+        <button type="button" className={confirm ? "btn danger" : "icon-btn danger"} data-testid="job-delete" aria-label={confirm ? "Confirm delete" : `Delete ${a.role} at ${a.company}`}
+          onClick={() => (confirm ? onDelete() : setConfirm(true))}>
+          {confirm ? "Delete" : <Trash2 size={18} aria-hidden="true" />}
+        </button>
+      </div>
+      {a.url && <a className="job-link" href={a.url} target="_blank" rel="noopener noreferrer"><ExternalLink size={14} aria-hidden="true" /> Posting</a>}
+      {a.notes && <p className="job-notes">{a.notes}</p>}
+      <label className="field job-status-field"><span className="sr-only">Status</span>
+        <select value={a.status} data-testid="job-status" aria-label={`Status of ${a.role} at ${a.company}`} onChange={(e) => onPatch({ status: e.target.value as ApplicationStatus })}>
+          {STATUSES.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
+        </select>
+      </label>
+      <div className="job-actions">
+        {a.goalId ? (
+          <Link className="btn ghost" href={`/goals/${a.goalId}/questions`}><MessagesSquare size={16} aria-hidden="true" /> Prep questions</Link>
+        ) : (
+          <button type="button" className="btn ghost" aria-expanded={prep} onClick={() => setPrep((p) => !p)}><MessagesSquare size={16} aria-hidden="true" /> Prepare</button>
+        )}
+        {a.resumeVersionId ? (
+          <Link className="btn ghost" href={`/resume?version=${a.resumeVersionId}`}><FileText size={16} aria-hidden="true" /> Tailored resume</Link>
+        ) : (
+          <Link className="btn ghost" href={`/resume?app=${a.id}${a.goalId ? `&goal=${a.goalId}` : ""}`}><FileText size={16} aria-hidden="true" /> Tailor resume</Link>
+        )}
+      </div>
+      {prep && (
+        <form className="job-prep" onSubmit={startPrep}>
+          <label className="field"><span>Job description</span>
+            <textarea rows={5} value={jd} onChange={(e) => setJd(e.target.value)} maxLength={20000} placeholder="Paste the posting. Your saved resume is used for questions about your past." />
+          </label>
+          <button type="submit" className="btn primary" disabled={busy}>{busy ? <><Loader2 size={16} className="spin" aria-hidden="true" /> Starting…</> : "Start interview prep"}</button>
+        </form>
+      )}
+      {err && <p className="error" role="alert">{err}</p>}
+    </li>
+  );
+}

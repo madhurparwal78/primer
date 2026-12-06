@@ -25,7 +25,7 @@ export const GOAL_FIELDS = {
 
 export const GET = authed(async (user) => {
   const goals = await q(
-    `SELECT g.id, g.title, g.level, g.minutes_per_day AS "minutesPerDay", g.formats, g.created_at AS "createdAt", g.context IS NOT NULL AS "isJob",
+    `SELECT g.id, g.title, g.level, g.minutes_per_day AS "minutesPerDay", g.formats, g.created_at AS "createdAt", g.context IS NOT NULL AS "isJob", g.kind,
             (SELECT count(*)::int FROM goal_items gi WHERE gi.goal_id = g.id) AS "itemCount",
             (SELECT r.status FROM research_runs r WHERE r.goal_id = g.id ORDER BY r.created_at DESC LIMIT 1) AS "lastRunStatus"
        FROM goals g WHERE g.user_id = $1 ORDER BY g.created_at DESC`,

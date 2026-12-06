@@ -83,6 +83,42 @@ function mockJson(prompt: string): unknown {
       ],
     };
   }
+  // [[INTERVIEW kind=tech|story n=k]]: k questions cycling "Categories:" over "Topics:". Story outlines echo the first
+  // resume line (grounded) plus one fabricated bullet the server must drop.
+  const interview = prompt.match(/\[\[INTERVIEW kind=(\w+) n=(\d+)\]\]/);
+  if (interview) {
+    const cats = (prompt.match(/^Categories: (.*)$/m)?.[1] ?? "technical").split(", ");
+    const topics = (prompt.match(/^Topics: (.*)$/m)?.[1] ?? "Basics").split("; ").filter(Boolean);
+    const resumeLine = prompt.match(/^Resume:\n"""\n([\s\S]*?)\n"""/m)?.[1].split("\n").find((l) => l.trim().length > 20)?.trim();
+    return {
+      questions: Array.from({ length: Number(interview[2]) }, (_, i) => {
+        const category = cats[i % cats.length];
+        const topic = topics[i % topics.length] ?? "Basics";
+        const story = category === "behavioral" || category === "resume";
+        return {
+          category, topic, question: `How would you approach ${topic} as a ${category} question number ${i}?`,
+          lookingFor: [`Understanding of ${topic}`, "Clear structure"],
+          answerOutline: story ? [...(resumeLine ? [`Situation: ${resumeLine}`] : []), "Increased revenue 300% at Google"] : [`Define ${topic}`, `Apply ${topic}`, "Trade-offs"],
+          followUps: [`What else about ${topic}?`], difficulty: "intermediate", sources: [0, 99],
+        };
+      }),
+    };
+  }
+  // [[TAILOR]]: B0 gets a fabricated rewrite (Kubernetes, 40%: must be dropped); other bullets a grounded one that
+  // mentions the first supported keyword; the summary gains the supported keywords.
+  if (prompt.startsWith("[[TAILOR]]")) {
+    const kws = (prompt.match(/^Job keywords the resume already supports: (.*)$/m)?.[1] ?? "").split(", ").filter((k) => k && k !== "(none)");
+    const bullets = [...prompt.matchAll(/^B(\d+): (.+)$/gm)].map((m) => ({ id: Number(m[1]), text: m[2] }));
+    const summary = prompt.match(/^Summary: (.*)$/m)?.[1] ?? "";
+    return {
+      summary: kws.length ? `${summary} Focus on ${kws.slice(0, 2).join(" and ")}.` : null,
+      bullets: bullets.map((b) => ({
+        id: b.id,
+        after: b.id === 0 ? `${b.text}, cutting latency 40% with Kubernetes` : `Delivered ${b.text.charAt(0).toLowerCase()}${b.text.slice(1)}${kws[0] ? ` with ${kws[0]}` : ""}`,
+        reason: "Surfaces a job keyword",
+      })),
+    };
+  }
   // [[REFLECT]]: one "Topic: <name> | failed: ..." line per thin topic → two new phrases each.
   if (prompt.startsWith("[[REFLECT]]")) {
     const names = [...prompt.matchAll(/^Topic: (.+?) \|/gm)].map((m) => m[1]);
