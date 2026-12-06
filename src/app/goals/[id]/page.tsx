@@ -2,12 +2,13 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { ArrowLeft, BookOpen, Check, ChevronRight, Loader2, Play, RefreshCw, Search, Sparkles, X } from "lucide-react";
 import type { FeedCandidate } from "@/lib/types";
 import { ProgressRing } from "@/components/progress-ring";
 import { clean } from "@/components/text";
 import { friendlyError, plural } from "@/components/format";
+import { GoalMenu } from "@/components/goal-menu";
 
 interface Progress {
   stage: string; message?: string; done?: number; total?: number;
@@ -78,25 +79,29 @@ function sourcesText(human: unknown, fetched: [string, number][]): string[] {
   return fetched.map(([k, v]) => { const [one, many] = SOURCE[k] ?? SOURCE[k.split(":")[0]] ?? ["source", "sources"]; return plural(v, one, many); });
 }
 
+// The 1s ticker lives here so only this text re-renders each second, not the whole timeline.
+function Elapsed({ start, end, live }: { start?: string | null; end?: string | null; live: boolean }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!live) return;
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [live]);
+  const s = Date.parse(start ?? "");
+  const e = end ? Date.parse(end) : live ? now : NaN;
+  return Number.isFinite(s) && Number.isFinite(e) ? <span className="meta">{clock(e - s)}</span> : null;
+}
+
 function ResearchTimeline({ run }: { run: Run }) {
   const p = run.progress;
   const busy = active(run.status);
   const stage = p?.stage ?? (run.status === "queued" ? "queued" : run.status === "failed" ? "failed" : busy ? "planning" : "done");
-  const [now, setNow] = useState(() => Date.now());
   const [seen, setSeen] = useState<string[]>([]);
-  useEffect(() => {
-    if (!busy) return;
-    const t = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(t);
-  }, [busy]);
   useEffect(() => { setSeen((s) => (s.includes(stage) ? s : [...s, stage])); }, [stage]);
 
   const steps = STAGES.filter((s) => s.id !== "reflecting" || n0(p?.round) > 1 || seen.includes("reflecting"));
   const cur = steps.findIndex((s) => s.id === stage);
   const failedAt = stage === "failed" ? Math.max(0, ...seen.map((k) => steps.findIndex((s) => s.id === k))) : -1;
-  const start = Date.parse(run.started_at ?? run.created_at ?? "");
-  const end = run.finished_at ? Date.parse(run.finished_at) : busy ? now : NaN;
-  const elapsed = Number.isFinite(start) && Number.isFinite(end) ? clock(end - start) : null;
   const determinate = typeof p?.done === "number" && typeof p?.total === "number" && p.total > 0;
   const pct = determinate ? Math.min(100, Math.round((n0(p?.done) / n0(p?.total)) * 100)) : 0;
   const fetched = Object.entries(p?.fetched ?? {}).filter(([, v]) => typeof v === "number" && v > 0);
@@ -112,7 +117,7 @@ function ResearchTimeline({ run }: { run: Run }) {
       <p className="sr-only" aria-live="polite">Research: {label}</p>
       <div className="timeline-head">
         <span className="timeline-title">{busy ? <Loader2 size={18} className="spin" aria-hidden="true" /> : stage === "failed" ? <X size={18} aria-hidden="true" /> : <Check size={18} aria-hidden="true" />} {label}</span>
-        {elapsed && <span className="meta">{elapsed}</span>}
+        <Elapsed start={run.started_at ?? run.created_at} end={run.finished_at} live={busy} />
       </div>
       {busy && (
         <div className={determinate ? "bar" : "bar indeterminate"} role="progressbar" aria-label="Research progress"
@@ -147,10 +152,12 @@ function ResearchTimeline({ run }: { run: Run }) {
 
 export default function GoalPage() {
   const { id } = useParams<{ id: string }>();
+  const router = useRouter();
   const [data, setData] = useState<GoalData | null>(null);
   const [loadState, setLoadState] = useState<"loading" | "ok" | "missing" | "error">("loading");
   const [run, setRun] = useState<Run | null>(null);
   const [msg, setMsg] = useState("");
+  const [notice, setNotice] = useState("");
   const [requesting, setRequesting] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -257,7 +264,12 @@ export default function GoalPage() {
           onClick={() => setSearchOpen((o) => !o)}>
           <Search size={20} aria-hidden="true" />
         </button>
+        <GoalMenu goalId={id} title={clean(goal.title)} onDone={(action, message) => {
+          if (action === "delete") { router.push(`/?notice=${encodeURIComponent(message)}`); return; }
+          setMsg(""); setNotice(message); load();
+        }} />
       </div>
+      {notice && <p className="notice" role="status" data-testid="goal-notice">{notice}</p>}
 
       <section className="coach-hero" aria-labelledby="goal-h">
         <ProgressRing value={mastery} label="Average mastery" />

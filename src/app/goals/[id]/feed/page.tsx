@@ -1,12 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useParams, useSearchParams } from "next/navigation";
 import { Bookmark, BookOpen, Check, ExternalLink, Flag, Heart, MoreHorizontal, PartyPopper, RotateCcw, X } from "lucide-react";
 import type { Animation, CardRole, FeedCandidate, FeedCard } from "@/lib/types";
 import { FlowChart, FlowDialogButton } from "@/components/flow-diagram";
-import { SceneRenderer } from "@/components/scene-renderer";
 import { sourceLabel } from "@/components/source-label";
 import { clean, cleanAll } from "@/components/text";
 
@@ -16,6 +16,14 @@ type Post = (itemId: string, kind: Kind, dwellMs?: number) => void;
 type Item = FeedCandidate & { role?: CardRole | null; keyPoints?: unknown; flow?: unknown; liked?: unknown; saved?: unknown };
 type Reason = "empty" | "all_seen" | "none_fresh";
 type Card = FeedCard | { kind: "animation"; animation: Animation };
+// Windowed cards unmount off-screen; answers and lesson progress live here so a card scrolled back to keeps them
+// (and a quiz is never answered twice).
+type Memory = Map<string, unknown>;
+
+// KaTeX + the scene engine only load when an explainer card is actually rendered.
+const SceneRenderer = dynamic(() => import("@/components/scene-renderer").then((m) => m.SceneRenderer), { ssr: false });
+// Only the current card ±WINDOW is mounted; media (iframes, video) only within ±1.
+const WINDOW = 2;
 
 const strings = (v: unknown, max: number) =>
   Array.isArray(v) ? cleanAll(v.filter((p): p is string => typeof p === "string")).slice(0, max) : [];
@@ -37,6 +45,9 @@ export default function FeedPage() {
   const [quizzed, setQuizzed] = useState(0);
   const [deepReady, setDeepReady] = useState<Set<string>>(() => new Set());
   const rootRef = useRef<HTMLDivElement>(null);
+  const ioRef = useRef<IntersectionObserver | null>(null);
+  const memory = useRef<Memory>(new Map()).current;
+  const onAnswered = useCallback(() => setQuizzed((n) => n + 1), []);
 
   const send: Post = useCallback((itemId, kind, dwellMs) => {
     fetch("/api/interactions", {
@@ -106,9 +117,20 @@ export default function FeedPage() {
         }
       }
     }, { root, threshold: 0.6 });
-    root.querySelectorAll("[data-idx]").forEach((el) => io.observe(el));
-    return () => { io.disconnect(); timers.forEach((t) => clearTimeout(t)); };
+    ioRef.current = io;
+    return () => { io.disconnect(); ioRef.current = null; timers.forEach((t) => clearTimeout(t)); };
   }, [cards, markViewed, send]);
+
+  // Windowing swaps slots for cards (and back) as `current` moves; observe whatever is mounted now.
+  // observe() is a no-op for elements already observed; detached ones are dropped so the observer doesn't pin them.
+  const observed = useRef(new Set<Element>());
+  useEffect(() => {
+    const io = ioRef.current;
+    const root = rootRef.current;
+    if (!io || !root) return;
+    for (const el of observed.current) if (!el.isConnected) { io.unobserve(el); observed.current.delete(el); }
+    root.querySelectorAll("[data-idx]").forEach((el) => { io.observe(el); observed.current.add(el); });
+  }, [cards, current]);
 
   // j/k, arrows, Page Up/Down and Space move one card; Home/End jump to the first/last card. Cards scroll internally,
   // so native keys would stay inside one. Ignored while typing, in a dialog, or (for Space) on a focused control.
@@ -200,12 +222,14 @@ export default function FeedPage() {
       <div className="feed" ref={rootRef} data-testid="feed" tabIndex={0} role="region"
         aria-label="Feed cards. Swipe, scroll, or press J and K to move between cards.">
         {cards.map((c, i) =>
-          c.kind === "item" ? (
-            <ItemCard key={c.item.id} idx={i} item={c.item as Item} post={post} goalId={goalId} deepReady={deepReady.has(c.item.id)} />
+          Math.abs(i - current) > WINDOW ? (
+            <div key={`slot-${i}`} data-idx={i} className="card card-slot" aria-hidden="true" />
+          ) : c.kind === "item" ? (
+            <ItemCard key={c.item.id} idx={i} item={c.item as Item} post={post} goalId={goalId} deepReady={deepReady.has(c.item.id)} near={Math.abs(i - current) <= 1} memory={memory} />
           ) : c.kind === "quiz" ? (
-            <QuizCard key={c.quizId} idx={i} card={c} goalId={goalId} onAnswered={() => setQuizzed((n) => n + 1)} />
+            <QuizCard key={c.quizId} idx={i} card={c} goalId={goalId} onAnswered={onAnswered} memory={memory} />
           ) : c.kind === "animation" ? (
-            <AnimationCard key={`anim-${c.animation?.id ?? i}`} idx={i} animation={c.animation} />
+            <AnimationCard key={`anim-${c.animation?.id ?? i}`} idx={i} animation={c.animation} near={Math.abs(i - current) <= 1} />
           ) : (
             <section key={`end-${i}`} data-idx={i} className="card end-card" data-testid="session-end" aria-labelledby="end-h">
               <div className="card-body">
@@ -270,7 +294,9 @@ function Rail({ item, post, goalId, deepReady }: { item: Item; post: Post; goalI
   );
 }
 
-function ItemCard({ item, idx, post, goalId, deepReady }: { item: Item; idx: number; post: Post; goalId: string; deepReady: boolean }) {
+const ItemCard = memo(function ItemCard({ item, idx, post, goalId, deepReady, near, memory }: {
+  item: Item; idx: number; post: Post; goalId: string; deepReady: boolean; near: boolean; memory: Memory;
+}) {
   const points = strings(item.keyPoints, 4);
   const flow = strings(item.flow, 6);
   const title = clean(item.title);
@@ -295,12 +321,12 @@ function ItemCard({ item, idx, post, goalId, deepReady }: { item: Item; idx: num
           <>
             <h2 id={`t-${item.id}`} className="card-title">{title}</h2>
             <div className="video-frame">
-              <iframe src={`https://www.youtube-nocookie.com/embed/${encodeURIComponent(item.externalId ?? "")}?rel=0&playsinline=1`}
+              {near && <iframe src={`https://www.youtube-nocookie.com/embed/${encodeURIComponent(item.externalId ?? "")}?rel=0&playsinline=1`}
                 title={`Video: ${title}`} width={360} height={640} loading="lazy"
-                allow="encrypted-media; picture-in-picture; fullscreen" allowFullScreen referrerPolicy="strict-origin-when-cross-origin" />
+                allow="encrypted-media; picture-in-picture; fullscreen" allowFullScreen referrerPolicy="strict-origin-when-cross-origin" />}
             </div>
             {keyIdea && <p className="card-sub">{keyIdea}</p>}
-            <Lesson itemId={item.id} points={points} summary="" post={post} />
+            <Lesson memory={memory} itemId={item.id} points={points} summary="" post={post} />
           </>
         ) : isVisual ? (
           <>
@@ -308,7 +334,7 @@ function ItemCard({ item, idx, post, goalId, deepReady }: { item: Item; idx: num
             <h2 id={`t-${item.id}`} className="card-title">{title}</h2>
             <FlowChart steps={flow} label={`Steps: ${title}`} />
             <div className="row"><FlowDialogButton steps={flow} title={title} id={item.id} /></div>
-            <Lesson itemId={item.id} points={[]} summary="" post={post} />
+            <Lesson memory={memory} itemId={item.id} points={[]} summary="" post={post} />
           </>
         ) : (
           <>
@@ -318,7 +344,7 @@ function ItemCard({ item, idx, post, goalId, deepReady }: { item: Item; idx: num
             {learn && <p className="card-sub"><Check size={16} aria-hidden="true" /> {learn}</p>}
             {flow.length >= 2 && <div className="row"><FlowDialogButton steps={flow} title={title} id={item.id} /></div>}
             {(points.length > 0 || !isResource) && (
-              <Lesson itemId={item.id} points={points} summary={points.length ? "" : keyIdea ? "" : summary} post={post} />
+              <Lesson memory={memory} itemId={item.id} points={points} summary={points.length ? "" : keyIdea ? "" : summary} post={post} />
             )}
           </>
         )}
@@ -326,15 +352,20 @@ function ItemCard({ item, idx, post, goalId, deepReady }: { item: Item; idx: num
       <Rail item={item} post={post} goalId={goalId} deepReady={deepReady} />
     </article>
   );
-}
+});
 
-function Lesson({ itemId, points, summary, post }: { itemId: string; points: string[]; summary: string; post: Post }) {
-  const [step, setStep] = useState(0);
-  const [verdict, setVerdict] = useState<"got_it" | "not_yet" | null>(null);
+type Verdict = "got_it" | "not_yet" | null;
+function Lesson({ itemId, points, summary, post, memory }: { itemId: string; points: string[]; summary: string; post: Post; memory: Memory }) {
+  const saved = memory.get(`lesson:${itemId}`) as { step: number; verdict: Verdict } | undefined;
+  const [step, setStep] = useState(saved?.step ?? 0);
+  const [verdict, setVerdict] = useState<Verdict>(saved?.verdict ?? null);
+  useEffect(() => { memory.set(`lesson:${itemId}`, { step, verdict }); }, [memory, itemId, step, verdict]);
   const gotItRef = useRef<HTMLButtonElement>(null);
   const atEnd = points.length === 0 || step === points.length - 1;
   // The Next button disappears on the last point; hand focus to Got it instead of losing it.
-  useEffect(() => { if (step > 0 && step === points.length - 1) gotItRef.current?.focus(); }, [step, points.length]);
+  // Skipped on mount: a remounted card (windowing) must not grab focus and scroll the feed.
+  const stepped = useRef(false);
+  useEffect(() => { if (stepped.current && step > 0 && step === points.length - 1) gotItRef.current?.focus(); }, [step, points.length]);
   const mark = (v: "got_it" | "not_yet") => { if (verdict) return; setVerdict(v); post(itemId, v); };
 
   return (
@@ -353,7 +384,7 @@ function Lesson({ itemId, points, summary, post }: { itemId: string; points: str
       ) : summary ? <p className="card-summary">{summary}</p> : null}
       <div className="lesson-actions">
         {!atEnd ? (
-          <button className="btn primary lg" data-testid="next-point-btn" onClick={() => { post(itemId, "view"); setStep((s) => Math.min(s + 1, points.length - 1)); }}>
+          <button className="btn primary lg" data-testid="next-point-btn" onClick={() => { stepped.current = true; post(itemId, "view"); setStep((s) => Math.min(s + 1, points.length - 1)); }}>
             Next point <span className="meta-inline">{step + 1}/{points.length}</span>
           </button>
         ) : verdict ? (
@@ -371,7 +402,7 @@ function Lesson({ itemId, points, summary, post }: { itemId: string; points: str
   );
 }
 
-function AnimationCard({ idx, animation }: { idx: number; animation: Animation }) {
+const AnimationCard = memo(function AnimationCard({ idx, animation, near }: { idx: number; animation: Animation; near: boolean }) {
   const scene = animation?.scene;
   return (
     <section className="card card-animation" data-idx={idx} data-testid="feed-card" data-kind="animation" aria-labelledby={`a-${idx}`}>
@@ -380,7 +411,7 @@ function AnimationCard({ idx, animation }: { idx: number; animation: Animation }
         <h2 id={`a-${idx}`} className="card-title">{clean(animation?.title ?? scene?.title) || "Explainer"}</h2>
         {animation?.videoUrl ? (
           <div className="video-frame">
-            <video src={animation.videoUrl} controls playsInline preload="metadata" width={360} height={640} />
+            {near && <video src={animation.videoUrl} controls playsInline preload="metadata" width={360} height={640} />}
           </div>
         ) : scene && Array.isArray(scene.elements) ? (
           <SceneRenderer scene={scene} />
@@ -390,14 +421,16 @@ function AnimationCard({ idx, animation }: { idx: number; animation: Animation }
       </div>
     </section>
   );
-}
+});
 
-function QuizCard({ card, idx, goalId, onAnswered }: {
-  card: Extract<FeedCard, { kind: "quiz" }>; idx: number; goalId: string; onAnswered: () => void;
+type QuizResult = { correct: boolean; answerIndex: number; explanation: string };
+const QuizCard = memo(function QuizCard({ card, idx, goalId, onAnswered, memory }: {
+  card: Extract<FeedCard, { kind: "quiz" }>; idx: number; goalId: string; onAnswered: () => void; memory: Memory;
 }) {
-  const [picked, setPicked] = useState<number | null>(null);
+  const saved = memory.get(`quiz:${card.quizId}`) as { picked: number; result: QuizResult } | undefined;
+  const [picked, setPicked] = useState<number | null>(saved?.picked ?? null);
   const [failed, setFailed] = useState(false);
-  const [result, setResult] = useState<{ correct: boolean; answerIndex: number; explanation: string } | null>(null);
+  const [result, setResult] = useState<QuizResult | null>(saved?.result ?? null);
 
   async function answer(i: number) {
     if (picked !== null) return;
@@ -408,7 +441,9 @@ function QuizCard({ card, idx, goalId, onAnswered }: {
         method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ goalId, choiceIndex: i }),
       });
       if (!r.ok) throw new Error(String(r.status));
-      setResult((await r.json()) as { correct: boolean; answerIndex: number; explanation: string });
+      const res = (await r.json()) as QuizResult;
+      memory.set(`quiz:${card.quizId}`, { picked: i, result: res });
+      setResult(res);
       onAnswered();
     } catch {
       setPicked(null);
@@ -446,4 +481,4 @@ function QuizCard({ card, idx, goalId, onAnswered }: {
       </div>
     </section>
   );
-}
+});

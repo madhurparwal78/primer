@@ -2,10 +2,11 @@ import { z } from "zod";
 import { config } from "@/lib/config";
 import { q, toVec } from "@/lib/db";
 import { llmObject } from "@/lib/llm";
-import { clip, terms, cleanSourceText, groundedFlow, isVisualTopic, stripEmoji, publisherLabel, jaccard } from "@/lib/rag";
+import { clip, terms, cleanSourceText, groundedFlow, isVisualTopic, stripEmoji, publisherLabel } from "@/lib/rag";
 import { rerankScores } from "@/lib/rerank";
 import { parseScene, sanitizeMermaid } from "@/lib/scene";
-import { DEEPDIVE_FAILED, gradeSlides, groundMarkdown, slidesFromArticle } from "@/lib/deepdive";
+import { DEEPDIVE_FAILED, citeParagraphs, distinctSubtitle, gradeSlides, groundMarkdown, slidesFromArticle } from "@/lib/deepdive";
+export { distinctSubtitle } from "@/lib/deepdive";
 import { SceneOutSchema, groundedScene, sceneBrief, scenePrompt } from "@/lib/animate";
 import { getBoss } from "@/lib/research/enqueue";
 import { fetchPageText } from "@/lib/connectors/crawl";
@@ -41,14 +42,6 @@ async function fullText(it: ItemRow): Promise<string | null> {
     console.warn(`[deepdive] full text for ${it.url} failed:`, e);
   }
   return null;
-}
-
-/** Subtitle must add something: if it repeats the title, use the article's first sentence instead. */
-export function distinctSubtitle(subtitle: string, title: string, markdown: string): string {
-  const s = clip(subtitle.trim(), 200);
-  if (s && s.toLowerCase() !== title.trim().toLowerCase() && jaccard(s, title) <= 0.85) return s;
-  const first = markdown.replace(/^#.*$/gm, "").replace(/\s*\[\d+\]/g, "").split(/(?<=[.!?])\s+/).map((x) => x.trim()).find((x) => x.split(" ").length >= 5);
-  return first ? clip(first, 140) : "";
 }
 
 /** LaTeX or formula-looking text: worth a Manim render. */
@@ -116,7 +109,7 @@ export async function runDeepDive(itemId: string): Promise<void> {
         `or "none"}.`,
     )).output;
 
-    const markdown = stripEmoji(groundMarkdown(out.markdown, `${it.title}\n${context}`, sources.length));
+    const markdown = citeParagraphs(stripEmoji(groundMarkdown(out.markdown, `${it.title}\n${context}`, sources.length)), texts);
     if (terms(markdown).size < 20) throw new Error("article was not grounded in the sources");
     const flow = groundedFlow(out.flow, context) ?? (it.flow && it.flow.length >= 3 ? it.flow.map(stripEmoji) : null);
 

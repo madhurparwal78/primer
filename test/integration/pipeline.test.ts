@@ -22,6 +22,7 @@ vi.mock("@/lib/llm", async (importOriginal) => {
 // Constant: every run gets a fresh primer_test DB, and fake (hash) embeddings must see identical tokens each run.
 // Never hand test jobs to a live worker on the same DB: capture pg-boss sends instead.
 const send = vi.spyOn(PgBoss.prototype, "send").mockResolvedValue("job");
+const insert = vi.spyOn(PgBoss.prototype, "insert").mockResolvedValue(null);
 const TAG = "zqtest";
 const PREFIX = `https://example.test/${TAG}/`;
 const [A, B, C] = [`${TAG}a`, `${TAG}b`, `${TAG}c`];
@@ -265,7 +266,7 @@ describe("agentic research pipeline", () => {
     const goalId = await newGoal(`${TAG}q1 ${TAG}q2`);
     const vi_ = vi.mocked(llmObject);
     vi_.mockClear();
-    send.mockClear();
+    insert.mockClear();
     process.env.ENRICH_BATCH = "5";
     process.env.DEEPDIVE_PREGEN = "4";
     try {
@@ -276,7 +277,8 @@ describe("agentic research pipeline", () => {
       delete process.env.DEEPDIVE_PREGEN;
     }
     const enrichOrders = vi_.mock.calls.flatMap((c, i) => (String(c[2]).startsWith("[[ENRICH") ? [vi_.mock.invocationCallOrder[i]] : []));
-    const pregenOrders = send.mock.calls.flatMap((c, i) => (c[0] === "deepdive" ? [send.mock.invocationCallOrder[i]] : []));
+    // one batched insert per pregen wave: one call order per queued job
+    const pregenOrders = insert.mock.calls.flatMap((c, i) => (c[0] === "deepdive" ? c[1].map(() => insert.mock.invocationCallOrder[i]) : []));
     expect(pregenOrders).toHaveLength(4);
     expect(Math.min(...pregenOrders)).toBeLessThan(Math.max(...enrichOrders)); // half the cap queued mid-run
   });

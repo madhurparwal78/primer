@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { q, LOCAL_USER } from "@/lib/db";
 import { apiError, notFound, readJson, route } from "@/lib/http";
-import { clip } from "@/lib/rag";
+import { clip, nameTheSource } from "@/lib/rag";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -31,6 +31,9 @@ export const POST = route(async (req: Request, { params }: { params: Promise<{ i
     if ((e as { code?: string }).code === "23503") return notFound();
     throw e;
   }
-  const explanation = quiz.explanation.trim() || `The answer is "${quiz.choices[quiz.answer_index]}" — see "${clip(quiz.title, 80)}".`;
+  const title = clip(quiz.title, 80);
+  // Older stored explanations may say "according to this guide": name the card instead.
+  const explanation = nameTheSource({ question: "", explanation: quiz.explanation.trim() }, title)!.explanation ||
+    `The answer is "${quiz.choices[quiz.answer_index]}" — see "${title}".`;
   return Response.json({ correct, answerIndex: quiz.answer_index, explanation });
 });

@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { Check, SunMoon } from "lucide-react";
 import { THEMES, THEME_KEY, type ThemeId } from "./theme";
 
-function apply(id: ThemeId) {
+export function applyTheme(id: ThemeId) {
   const root = document.documentElement;
   const set = () => {
     if (id === "system") delete root.dataset.theme;
@@ -31,7 +31,7 @@ export function ThemeSwitcher() {
   const choose = (id: ThemeId) => {
     setTheme(id);
     try { localStorage.setItem(THEME_KEY, id); } catch {}
-    apply(id);
+    applyTheme(id);
   };
 
   return (

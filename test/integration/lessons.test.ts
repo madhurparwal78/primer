@@ -22,6 +22,7 @@ const TAG = "zltest"; // constant: fresh primer_test DB per run; hash embeddings
 process.env.MEDIA_DIR = mkdtempSync(path.join(tmpdir(), "primer-media-"));
 // Never hand jobs to a live worker: capture sends instead.
 const send = vi.spyOn(PgBoss.prototype, "send").mockResolvedValue("job");
+const insert = vi.spyOn(PgBoss.prototype, "insert").mockResolvedValue(null);
 
 const fixture = (seen: string[] = []) => async (query: string): Promise<RawItem[]> => {
   seen.push(query);
@@ -316,9 +317,11 @@ describe("pre-generated deep dives", () => {
   it("research queues DEEPDIVE_PREGEN articles in feed order at low priority; not counted by the on-demand cap", async () => {
     const goalId = await goal(`${TAG}w1 ${TAG}w2 ${TAG}w3`);
     send.mockClear();
+    insert.mockClear();
     const run = await withEnv({ DEEPDIVE_PREGEN: "8" }, () => research(goalId, { fetchers: { arxiv: fixture(), hn: none, youtube: none, searxng: none, wikipedia: none } }));
     expect(run.trace.deepdivesQueued).toBe(8);
-    const sends = send.mock.calls.filter((c) => c[0] === "deepdive") as unknown as [string, { itemId: string }, { priority: number }][];
+    // pregen jobs go out as one batched insert per wave
+    const sends = insert.mock.calls.filter((c) => c[0] === "deepdive").flatMap((c) => c[1].map((j) => [c[0], j.data, j] as [string, { itemId: string }, { priority: number }]));
     expect(sends).toHaveLength(8);
     expect(sends.every((c) => c[2].priority === 0)).toBe(true);
     const ids = sends.map((c) => c[1].itemId);

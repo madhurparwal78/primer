@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useParams, useSearchParams } from "next/navigation";
 import Markdown from "react-markdown";
@@ -8,10 +9,15 @@ import remarkGfm from "remark-gfm";
 import { ArrowLeft, ExternalLink, Loader2, RotateCcw } from "lucide-react";
 import type { DeepDive, FeedCandidate } from "@/lib/types";
 import { MermaidDiagram } from "@/components/mermaid-diagram";
-import { SceneRenderer } from "@/components/scene-renderer";
 import { sourceLabel } from "@/components/source-label";
-import { SlidePlayer, type PlayerSlide } from "@/components/slide-player";
+import type { PlayerSlide } from "@/components/slide-player";
 import { clean, cleanAll } from "@/components/text";
+
+// The player and scene engine (KaTeX) are split out of the first load; the stage-sized skeleton avoids a layout jump.
+const SlidePlayer = dynamic(() => import("@/components/slide-player").then((m) => m.SlidePlayer), {
+  ssr: false, loading: () => <div className="skeleton stage" aria-hidden="true" />,
+});
+const SceneRenderer = dynamic(() => import("@/components/scene-renderer").then((m) => m.SceneRenderer), { ssr: false });
 
 type Status = "none" | "queued" | "running" | "ready" | "failed";
 

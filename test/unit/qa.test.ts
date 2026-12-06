@@ -4,7 +4,7 @@ import { masteryOf, rankAndArrange } from "@/lib/feed";
 import { cleanTitle, gateCard, isBlockedUrl, cleanSourceText, publisherLabel, humanSources, jaccard } from "@/lib/rag";
 import { nameTheSource } from "@/lib/research/pipeline";
 import { distinctSubtitle } from "@/lib/research/deepdive-job";
-import { gradeSlides } from "@/lib/deepdive";
+import { citeParagraphs, gradeSlides, uniqueFlowSlides } from "@/lib/deepdive";
 import { readJson, route, invalid } from "@/lib/http";
 import { keywords } from "@/lib/resume";
 import type { ContentType, FeedCandidate } from "@/lib/types";
@@ -101,6 +101,18 @@ describe("M5 / deep dive text", () => {
     const ctx = "Antigen is introduced. B cells make antibodies. Memory cells remember the antigen.";
     const slides = gradeSlides(Array.from({ length: 5 }, (_, i) => ({ title: `S${i}`, points: ["B cells make antibodies"], visual: "flow", focus: 0 })), flow, false, ctx)!;
     expect(slides.filter((x) => x.visual === "flow")).toHaveLength(1);
+  });
+});
+
+describe("deep dive citations and legacy slides", () => {
+  it("uncited paragraphs cite the source they share the most terms with; cited/ungrounded/headings untouched", () => {
+    const texts = ["Vaccines train antibodies against measles viruses using weakened germs.", "Herd immunity protects communities when vaccination coverage stays high."];
+    const md = "## Why\n\nWeakened germs train antibodies against measles.\n\nHerd immunity protects communities when coverage stays high.\n\nAlready cited [1].\n\nUnrelated sentence about cooking pasta.";
+    expect(citeParagraphs(md, texts)).toBe("## Why\n\nWeakened germs train antibodies against measles. [1]\n\nHerd immunity protects communities when coverage stays high. [2]\n\nAlready cited [1].\n\nUnrelated sentence about cooking pasta.");
+  });
+  it("uniqueFlowSlides keeps one slide per flow step", () => {
+    const s = (focus: number, visual: "flow" | "none" = "flow") => ({ title: `t${focus}`, points: ["p"], visual, focus });
+    expect(uniqueFlowSlides([s(0), s(1), s(0), s(5, "none"), s(1)]).map((x) => x.title)).toEqual(["t0", "t1", "t5"]);
   });
 });
 

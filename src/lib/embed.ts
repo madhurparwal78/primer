@@ -14,7 +14,31 @@ function fakeEmbed(text: string): number[] {
   return v.map((x) => x / n);
 }
 
+// ponytail: in-process LRU by text hash (~3 KB per vector → ~6 MB at the cap); a DB-backed cache if restarts hurt.
+const CACHE_MAX = 2000;
+const cache = new Map<string, number[]>();
+const key = (t: string) => createHash("sha1").update(t).digest("base64");
+
+/** Embeddings for texts; repeated texts (search queries, topic names, re-fetched items) are served from the LRU. */
 export async function embed(texts: string[]): Promise<number[][]> {
+  const keys = texts.map(key);
+  const missing = [...new Set(texts.filter((_, i) => !cache.has(keys[i])))];
+  const vecs = missing.length ? await embedUncached(missing) : [];
+  missing.forEach((t, i) => cache.set(key(t), vecs[i]));
+  const out = keys.map((k) => {
+    const v = cache.get(k)!;
+    cache.delete(k); // refresh recency (Map keeps insertion order)
+    cache.set(k, v);
+    return v;
+  });
+  for (const k of cache.keys()) {
+    if (cache.size <= CACHE_MAX) break;
+    cache.delete(k);
+  }
+  return out;
+}
+
+async function embedUncached(texts: string[]): Promise<number[][]> {
   if (config.EMBED_MODE === "fake") return texts.map(fakeEmbed);
   extractor ??= import("@huggingface/transformers").then(
     ({ pipeline, env }) => {

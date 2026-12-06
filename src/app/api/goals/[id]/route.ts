@@ -4,6 +4,7 @@ import { notFound, route } from "@/lib/http";
 import { publicTopics } from "@/lib/rag";
 import { topicStats } from "@/lib/feed";
 import { goalDeepDives } from "@/lib/deepdive";
+import { deleteGoal } from "@/lib/storage";
 import type { StoredTopic } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -19,21 +20,32 @@ export const GET = route(async (_req: Request, { params }: { params: Promise<{ i
   );
   if (!goal) return notFound();
   goal.topics = publicTopics(goal.topics ?? []);
-  const runs = await q(
-    `SELECT id, goal_id, status, mode, items_added, items_linked, llm_calls, input_tokens, output_tokens, error, created_at,
-            started_at, finished_at, trace, progress
-       FROM research_runs WHERE goal_id = $1 ORDER BY created_at DESC LIMIT 5`,
-    [id],
-  );
-  const [counts] = await q<{ items: number; quizzes: number; viewed: number }>(
-    `SELECT (SELECT count(*)::int FROM goal_items WHERE goal_id = $1) AS items,
-            (SELECT count(*)::int FROM quiz_questions qq JOIN goal_items gi ON gi.item_id = qq.item_id WHERE gi.goal_id = $1) AS quizzes,
-            (SELECT count(DISTINCT item_id)::int FROM interactions WHERE goal_id = $1 AND user_id = $2 AND kind = 'view') AS viewed`,
-    [id, LOCAL_USER],
-  );
+  const [runs, [counts], topicStatsRows, deepdives] = await Promise.all([
+    q(
+      `SELECT id, goal_id, status, mode, items_added, items_linked, llm_calls, input_tokens, output_tokens, error, created_at,
+              started_at, finished_at, trace, progress
+         FROM research_runs WHERE goal_id = $1 ORDER BY created_at DESC LIMIT 5`,
+      [id],
+    ),
+    q<{ items: number; quizzes: number; viewed: number }>(
+      `SELECT (SELECT count(*)::int FROM goal_items WHERE goal_id = $1) AS items,
+              (SELECT count(*)::int FROM quiz_questions qq JOIN goal_items gi ON gi.item_id = qq.item_id WHERE gi.goal_id = $1) AS quizzes,
+              (SELECT count(DISTINCT item_id)::int FROM interactions WHERE goal_id = $1 AND user_id = $2 AND kind = 'view') AS viewed`,
+      [id, LOCAL_USER],
+    ),
+    topicStats(id, goal.topics ?? []),
+    goalDeepDives(id),
+  ]);
   // ready: enough linked items to start learning now, even while research is still running (library links commit first).
   return Response.json({
-    goal, isJob: goal.isJob, runs, counts, ready: counts.items >= 5, topicStats: await topicStats(id, goal.topics ?? []),
-    deepdives: await goalDeepDives(id),
+    goal, isJob: goal.isJob, runs, counts, ready: counts.items >= 5, topicStats: topicStatsRows, deepdives,
   });
+});
+
+/** Delete the goal and everything only it used. No body needed (DELETE is CORS-preflighted, so no CSRF check). */
+export const DELETE = route(async (_req: Request, { params }: { params: Promise<{ id: string }> }) => {
+  const { id } = await params;
+  if (!z.guid().safeParse(id).success) return notFound();
+  const freed = await deleteGoal(id);
+  return freed ? Response.json({ ok: true, freed }) : notFound();
 });

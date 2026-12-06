@@ -23,10 +23,14 @@ export const REAP_STALE_JOBS_SQL = [
 export function getBoss(): Promise<PgBoss> {
   g.__primerBoss ??= (async () => {
     // 30 s connect timeout: tolerate CPU-heavy stretches (local embeddings, reranker) in the same worker process.
-    const boss = new PgBoss({ connectionString: config.DATABASE_URL, connectionTimeoutMillis: 30_000 });
+    // LISTEN/NOTIFY: a learner's "Go deeper" / research click wakes the worker at once instead of on its next 2 s poll.
+    const boss = new PgBoss({ connectionString: config.DATABASE_URL, connectionTimeoutMillis: 30_000, useListenNotify: true });
     boss.on("error", (e) => console.error("[pg-boss]", e));
     await boss.start();
-    for (const name of ["research", "animate", "deepdive"]) await boss.createQueue(name); // pg-boss v10+: queues must exist
+    for (const name of ["research", "animate", "deepdive", "media-gc"]) { // pg-boss v10+: queues must exist
+      await boss.createQueue(name, { notify: true });
+      await boss.updateQueue(name, { notify: true }); // queues created before notify existed
+    }
     return boss;
   })();
   return g.__primerBoss;

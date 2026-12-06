@@ -14,7 +14,7 @@ import { fetchWikipedia } from "@/lib/connectors/wikipedia";
 import {
   REL, terms, topicText, lexicalMatch, isRelevant, normalizeQuality, normalizeLevel, extractiveSummary, groundedQuiz, groundedSummary, groundedPoints, groundedFlow, fallbackCard, oneLine, fanOut, mmr, cleanTopicName,
   normalizeRole, cleanObjectives, isResearchyTopic, sourceBoost, cleanSourceText, gateCard, stripEmoji, humanSources, cleanTitle,
-  isBlockedUrl,
+  isBlockedUrl, nameTheSource,
   type Quiz,
 } from "@/lib/rag";
 import { createTopicAnimations } from "@/lib/animate";
@@ -71,12 +71,7 @@ type Candidate = { url: string; it: RawItem; vec: number[]; topic: string; sim: 
 type Card = { about: string | null; learn: string | null; keyPoints: string[]; flow: string[] | null; role: CardRole | null };
 type Row = Card & { c: Candidate; summary: string; topic: string; difficulty: Level; quality: number; quiz: Quiz | null };
 
-/** A quiz must not say "according to this guide" without naming it: point at the card it came from. */
-export function nameTheSource<T extends { question: string; explanation?: string }>(quiz: T | null, title: string): T | null {
-  if (!quiz) return null;
-  const fix = (s: string) => s.replace(/\b(according to|in|from|based on) (this|the) (guide|article|text|passage|source|page|video|post|reading)\b/gi, `$1 "${title}"`);
-  return { ...quiz, question: fix(quiz.question), ...(quiz.explanation !== undefined ? { explanation: fix(quiz.explanation) } : {}) };
-}
+export { nameTheSource } from "@/lib/rag";
 
 export function cleanTopics(raw: z.infer<typeof PlanSchema>["topics"]): ResearchPlan["topics"] {
   const seen = new Set<string>();

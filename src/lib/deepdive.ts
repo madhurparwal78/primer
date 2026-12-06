@@ -1,7 +1,7 @@
 import { config } from "@/lib/config";
 import { q, pool } from "@/lib/db";
 import { ITEM_COLS, getFeed } from "@/lib/feed";
-import { clip, lexicalMatch, publisherLabel, terms } from "@/lib/rag";
+import { clip, jaccard, lexicalMatch, publisherLabel, terms } from "@/lib/rag";
 import { getBoss } from "@/lib/research/enqueue";
 import type { DeepDive, FeedCandidate, Slide } from "@/lib/types";
 
@@ -69,22 +69,23 @@ export async function requestDeepDive(itemId: string): Promise<{ status: DeepDiv
 
 /** GET: status + article (when ready) + the item card itself; null when the item doesn't exist. */
 export async function getDeepDive(itemId: string): Promise<{ status: DeepDiveStatus; error?: string; article?: DeepDive; item: FeedCandidate } | null> {
-  const [item] = await q<FeedCandidate>(`SELECT ${ITEM_COLS}, ci.topic, 0::real AS relevance FROM content_items ci WHERE ci.id = $1`, [itemId]);
-  if (!item) return null;
-  const [row] = await q<{ status: DeepDiveStatus; article: DeepDive | null; error: string | null }>(
-    `SELECT status, article, error FROM deepdives WHERE item_id = $1`,
+  // One round trip: item card + deep-dive row + its rendered video (the Manim video renders after the text).
+  const [found] = await q<FeedCandidate & { dd_status: DeepDiveStatus | null; dd_article: DeepDive | null; dd_error: string | null; anim_id: string | null }>(
+    `SELECT ${ITEM_COLS}, ci.topic, 0::real AS relevance, d.status AS dd_status, d.article AS dd_article, d.error AS dd_error,
+            (SELECT a.id FROM animations a WHERE a.item_id = ci.id AND a.render_status = 'ready' ORDER BY a.created_at DESC LIMIT 1) AS anim_id
+       FROM content_items ci LEFT JOIN deepdives d ON d.item_id = ci.id WHERE ci.id = $1`,
     [itemId],
   );
-  if (!row) return { status: "none", item };
+  if (!found) return null;
+  const { dd_status, dd_article, dd_error, anim_id, ...item } = found;
+  if (!dd_status) return { status: "none", item };
+  const row = { status: dd_status, article: dd_article, error: dd_error };
   let article: DeepDive | undefined;
   if (row.status === "ready" && row.article) {
-    // The article's Manim video renders after the text: resolve it live from the animation row.
-    const [anim] = await q<{ id: string }>(
-      `SELECT id FROM animations WHERE item_id = $1 AND render_status = 'ready' ORDER BY created_at DESC LIMIT 1`,
-      [itemId],
-    );
     article = {
-      ...row.article, slides: row.article.slides ?? [], flow: row.article.flow ?? null, videoUrl: anim ? `/api/animations/${anim.id}/video` : null,
+      ...row.article, slides: uniqueFlowSlides(row.article.slides ?? []), flow: row.article.flow ?? null,
+      // older articles: subtitle could repeat the title
+      subtitle: distinctSubtitle(row.article.subtitle ?? "", row.article.title, row.article.markdown), videoUrl: anim_id ? `/api/animations/${anim_id}/video` : null,
       // older articles stored connector names ("searxng"): always show the publisher
       sources: row.article.sources.map((x) => ({ ...x, source: publisherLabel(x.url, x.source) })),
     };
@@ -111,12 +112,11 @@ export async function pregenDeepDives(goalId: string, max: number): Promise<numb
        WHERE deepdives.status = 'failed'
      RETURNING item_id`, [todo],
   )).map((r) => r.item_id));
-  let sent = 0;
-  for (const id of todo.filter((x) => queued.has(x))) { // feed order: equal priority runs FIFO
-    await sendDeepDive(id, PREGEN);
-    sent++;
+  const toSend = todo.filter((x) => queued.has(x)); // feed order: equal priority runs FIFO
+  if (toSend.length) {
+    await (await getBoss()).insert("deepdive", toSend.map((itemId) => ({ data: { itemId }, retryLimit: 0, expireInSeconds: 1800, priority: PREGEN })));
   }
-  return sent;
+  return toSend.length;
 }
 
 /** Deep-dive counts for a goal's items (GET /api/goals/[id]). */
@@ -130,6 +130,38 @@ export async function goalDeepDives(goalId: string): Promise<{ ready: number; pe
 }
 
 const noCites = (s: string) => s.replace(/\s*\[\d+\]/g, "").trim();
+
+/** Subtitle must add something: if it repeats the title, use the article's first sentence instead. */
+export function distinctSubtitle(subtitle: string, title: string, markdown: string): string {
+  const s = clip(subtitle.trim(), 200);
+  if (s && s.toLowerCase() !== title.trim().toLowerCase() && jaccard(s, title) <= 0.85) return s;
+  const first = markdown.replace(/^#.*$/gm, "").replace(/\s*\[\d+\]/g, "").split(/(?<=[.!?])\s+/).map((x) => x.trim()).find((x) => x.split(" ").length >= 5);
+  return first ? clip(first, 140) : "";
+}
+
+/** Older articles walked the same flow step on several slides: keep the first slide per step. */
+export const uniqueFlowSlides = (slides: Slide[]) =>
+  slides.filter((s, i) => s.visual !== "flow" || slides.findIndex((o) => o.visual === "flow" && o.focus === s.focus) === i);
+
+/**
+ * Small models often cite nothing (or only [1]). Every uncited paragraph gets [n] for the source text (texts[n-1]) it
+ * shares the most terms with (>= 3), so an article credits each source it actually draws on. Headings are left alone.
+ */
+export function citeParagraphs(md: string, texts: string[]): string {
+  const srcTerms = texts.map(terms);
+  return md.split(/\n{2,}/).map((b) => {
+    if (/^#{1,6}\s/.test(b.trim()) || /\[\d+\]/.test(b)) return b;
+    const t = terms(b);
+    let best = -1;
+    let most = 2;
+    srcTerms.forEach((src, i) => {
+      let n = 0;
+      for (const w of t) if (src.has(w)) n++;
+      if (n > most) [best, most] = [i, n];
+    });
+    return best < 0 ? b : b.replace(/(\s*)$/, ` [${best + 1}]$1`);
+  }).join("\n\n");
+}
 
 /**
  * LLM slides → contract: title <= 60, 1-3 points <= 110 that share a term with the sources, visual only when it has

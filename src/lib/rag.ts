@@ -296,7 +296,7 @@ const DANGLING = /(…|\.\.\.|\b(to|and|or|the|of|a|an|for|with|in|on|by|as|at|f
 // Low-quality sources never become cards (Q&A farms, app stores, social networks).
 // Q&A farms / Pinterest on any subdomain; social networks only on their main/mobile hosts (blog.twitter.com is real
 // engineering writing); app store listings.
-const BLOCKED_DOMAINS = /(^|\.)(brainly\.[a-z.]+|quora\.com|pinterest\.[a-z.]+)$|^((m|mobile)\.)?(x\.com|twitter\.com|facebook\.com|instagram\.com|tiktok\.com)$|^(apps\.apple\.com|play\.google\.com)$/i;
+const BLOCKED_DOMAINS = /(^|\.)(brainly\.[a-z.]+|quora\.com|pinterest\.[a-z.]+)$|^((m|mobile)\.)?(x\.com|twitter\.com|facebook\.com|instagram\.com|tiktok\.com|linkedin\.com|threads\.net)$|^(apps\.apple\.com|play\.google\.com)$/i;
 export function isBlockedUrl(url: string): boolean {
   try {
     return BLOCKED_DOMAINS.test(new URL(url).hostname.replace(/^www\./, ""));
@@ -365,6 +365,13 @@ export function humanSources(fetched: Record<string, number>): string[] {
     if (SOURCE_NOUNS[key] && n > 0) totals.set(key, (totals.get(key) ?? 0) + n);
   }
   return [...totals].sort((a, b) => b[1] - a[1]).map(([key, n]) => `${n} ${SOURCE_NOUNS[key][n === 1 ? 0 : 1]}`);
+}
+
+/** A quiz must not say "according to this guide" without naming it: point at the card it came from. */
+export function nameTheSource<T extends { question: string; explanation?: string }>(quiz: T | null, title: string): T | null {
+  if (!quiz) return null;
+  const fix = (s: string) => s.replace(/\b(according to|in|from|based on) (this|the) (guide|article|text|passage|source|page|video|post|reading)\b/gi, `$1 "${title}"`);
+  return { ...quiz, question: fix(quiz.question), ...(quiz.explanation !== undefined ? { explanation: fix(quiz.explanation) } : {}) };
 }
 
 /** Token-set Jaccard similarity of two strings (non-stopword terms), 0..1. */

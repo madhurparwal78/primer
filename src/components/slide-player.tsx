@@ -3,8 +3,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, ChevronLeft, ChevronRight, Maximize, Minimize, Pause, Play, Presentation, RotateCcw, Video } from "lucide-react";
 import type { Scene } from "@/lib/types";
-import { SceneRenderer } from "./scene-renderer";
 import { useReducedMotion } from "./use-reduced-motion";
+import dynamic from "next/dynamic";
+
+// KaTeX + the scene engine load only when a scene slide is shown.
+const SceneRenderer = dynamic(() => import("./scene-renderer").then((m) => m.SceneRenderer), { ssr: false });
 import { clean, cleanAll } from "./text";
 
 export interface PlayerSlide { title: string; points: string[]; visual: "none" | "flow" | "scene"; focus?: number }

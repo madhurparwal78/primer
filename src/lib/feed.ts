@@ -236,11 +236,10 @@ async function topicActivity(goalId: string) {
 
 /** GET /api/goals/[id] topicStats, in curriculum order (no embeddings). */
 export async function topicStats(goalId: string, topics: Pick<StoredTopic, "name" | "order">[]) {
-  const activity = await topicActivity(goalId);
-  const counts = await q<{ topic: string; n: number }>(
-    `SELECT topic, count(*)::int AS n FROM goal_items WHERE goal_id = $1 AND topic IS NOT NULL GROUP BY topic`,
-    [goalId],
-  );
+  const [activity, counts] = await Promise.all([
+    topicActivity(goalId),
+    q<{ topic: string; n: number }>(`SELECT topic, count(*)::int AS n FROM goal_items WHERE goal_id = $1 AND topic IS NOT NULL GROUP BY topic`, [goalId]),
+  ]);
   return [...topics].sort((a, b) => a.order - b.order).map((t) => {
     const a = activity.find((x) => x.topic === t.name);
     return {
@@ -252,44 +251,51 @@ export async function topicStats(goalId: string, topics: Pick<StoredTopic, "name
 
 export type FeedFilter = { topic?: string; fresh?: boolean; review?: boolean };
 
-/** Latest like/unlike and save/unsave per item (toggle state). */
-const TOGGLES = (kinds: string, on: string) => `coalesce((SELECT i.kind = '${on}' FROM interactions i
-    WHERE i.user_id = $2 AND i.goal_id = $1 AND i.item_id = ci.id AND i.kind IN (${kinds}) ORDER BY i.created_at DESC, i.id DESC LIMIT 1), false)`;
-
 /**
  * A session for a goal. Default: unseen cards (not viewed/skipped/reported). review: already-seen cards (not reported),
  * weakest topics first, with their quizzes. topic / fresh narrow either.
  */
 export async function getFeed(goalId: string, rng = Math.random, filter: FeedFilter = {}): Promise<FeedCard[]> {
-  const seen = (kinds: string) => `EXISTS (SELECT 1 FROM interactions i WHERE i.user_id = $2 AND i.goal_id = $1 AND i.item_id = ci.id AND i.kind IN (${kinds}))`;
-  const rows = await q<FeedCandidate & { emb: string | null }>(
-    `SELECT ${ITEM_COLS}, coalesce(gi.topic, ci.topic) AS topic, gi.relevance, ci.embedding::text AS emb,
-            ${TOGGLES("'like', 'unlike'", "like")} AS liked, ${TOGGLES("'save', 'unsave'", "save")} AS saved
-       FROM goal_items gi JOIN content_items ci ON ci.id = gi.item_id
-      WHERE gi.goal_id = $1
-        AND ${filter.review ? `${seen("'view'")} AND NOT ${seen("'report'")}` : `NOT ${seen("'view', 'skip', 'report'")}`}
-        AND ($3::text IS NULL OR coalesce(gi.topic, ci.topic) = $3)
-        AND (NOT $4 OR ci.published_at > now() - interval '30 days')
-      ORDER BY gi.relevance DESC, ci.canonical_url LIMIT 300`,
-    [goalId, LOCAL_USER, filter.topic ?? null, filter.fresh ?? false],
-  );
+  // One pass over this goal's interactions (seen flags + latest like/unlike, save/unsave) instead of per-row subqueries;
+  // embeddings are serialized only for the ≤300 picked rows, after the sort (vector → text before a sort was ~6x slower).
+  const latest = (a: string, b: string) => `(array_agg(kind ORDER BY created_at DESC, id DESC) FILTER (WHERE kind IN ('${a}', '${b}')))[1] = '${a}'`;
+  const [rows, aff, stats, [goal], animations] = await Promise.all([
+    q<FeedCandidate & { emb: string | null }>(
+      `WITH me AS (
+         SELECT item_id, bool_or(kind = 'view') AS viewed, bool_or(kind = 'report') AS reported,
+                bool_or(kind IN ('view', 'skip', 'report')) AS hidden, ${latest("like", "unlike")} AS liked, ${latest("save", "unsave")} AS saved
+           FROM interactions WHERE user_id = $2 AND goal_id = $1 AND item_id IS NOT NULL GROUP BY item_id),
+       picked AS (
+         SELECT gi.item_id, gi.relevance, coalesce(gi.topic, ci.topic) AS topic, ci.canonical_url,
+                coalesce(me.liked, false) AS liked, coalesce(me.saved, false) AS saved
+           FROM goal_items gi JOIN content_items ci ON ci.id = gi.item_id LEFT JOIN me ON me.item_id = gi.item_id
+          WHERE gi.goal_id = $1
+            AND ${filter.review ? "coalesce(me.viewed, false) AND NOT coalesce(me.reported, false)" : "NOT coalesce(me.hidden, false)"}
+            AND ($3::text IS NULL OR coalesce(gi.topic, ci.topic) = $3)
+            AND (NOT $4 OR ci.published_at > now() - interval '30 days')
+          ORDER BY gi.relevance DESC, ci.canonical_url LIMIT 300)
+       SELECT ${ITEM_COLS}, p.topic, p.relevance, p.liked, p.saved, ci.embedding::text AS emb
+         FROM picked p JOIN content_items ci ON ci.id = p.item_id
+        ORDER BY p.relevance DESC, p.canonical_url`,
+      [goalId, LOCAL_USER, filter.topic ?? null, filter.fresh ?? false],
+    ),
+    q<{ type: string; s: number }>(
+      `SELECT ci.type, sum(CASE WHEN i.kind IN ('like','save','complete') THEN 1 WHEN i.kind IN ('skip','unlike','unsave') THEN -1 ELSE 0 END)::float8 AS s
+         FROM interactions i JOIN content_items ci ON ci.id = i.item_id
+        WHERE i.user_id = $1 AND i.goal_id = $2 GROUP BY ci.type`,
+      [LOCAL_USER, goalId],
+    ),
+    topicActivity(goalId),
+    q<{ topics: StoredTopic[] }>(`SELECT topics FROM goals WHERE id = $1`, [goalId]),
+    filter.fresh ? Promise.resolve([]) : goalAnimations(goalId),
+  ]);
   const embeddings = new Map<string, number[]>();
   const cands = rows.map(({ emb, ...c }) => {
     if (emb) embeddings.set(c.id, JSON.parse(emb));
     return c;
   });
-
-  const aff = await q<{ type: string; s: number }>(
-    `SELECT ci.type, sum(CASE WHEN i.kind IN ('like','save','complete') THEN 1 WHEN i.kind IN ('skip','unlike','unsave') THEN -1 ELSE 0 END)::float8 AS s
-       FROM interactions i JOIN content_items ci ON ci.id = i.item_id
-      WHERE i.user_id = $1 AND i.goal_id = $2 GROUP BY ci.type`,
-    [LOCAL_USER, goalId],
-  );
   const affinity = Object.fromEntries(aff.map((a) => [a.type, 0.5 + 0.5 * Math.tanh(a.s / 5)]));
-
-  const stats = await topicActivity(goalId);
   const mastery = Object.fromEntries(stats.map((s) => [s.topic, masteryOf(s)]));
-  const [goal] = await q<{ topics: StoredTopic[] }>(`SELECT topics FROM goals WHERE id = $1`, [goalId]);
   // Review revisits the weakest topics first; a normal session follows the curriculum.
   const topicOrder = [...(goal?.topics ?? [])]
     .sort((a, b) => (filter.review ? (mastery[a.name] ?? 0) - (mastery[b.name] ?? 0) : 0) || a.order - b.order)
@@ -311,9 +317,8 @@ export async function getFeed(goalId: string, rng = Math.random, filter: FeedFil
     [LOCAL_USER, goalId, items.map((c) => c.item.id), filter.review ?? false],
   );
   quizzes.sort((a, b) => Number(b.seen != null) - Number(a.seen != null)); // older reviews ahead of new recall
-  const animations = filter.fresh ? [] : (await goalAnimations(goalId)).filter((a) => !filter.topic || a.topic === filter.topic);
   return interleave(
-    withAnimations(items, animations),
+    withAnimations(items, animations.filter((a) => !filter.topic || a.topic === filter.topic)),
     quizzes.map((x): QuizCard => ({ kind: "quiz", quizId: x.id, itemId: x.item_id, question: x.question, choices: x.choices })),
     5,
     size,

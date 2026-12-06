@@ -2,6 +2,24 @@
 
 Tell it what you want to learn. It researches real sources once, then turns them into a feed you swipe through, with recall quizzes and a session that ends on purpose. Self-hosted, open source, runs on a local model or your own API key.
 
+## How to use
+
+**1. Say what you want to learn.** Type a goal and press the arrow; research starts right away and the goal page shows each step. ([MP4](docs/media/create-goal.mp4))
+
+![Creating a goal and watching research start](docs/media/create-goal.gif)
+
+**2. Swipe the feed.** Step through a card's key points, mark it Got it, answer a quick check, and open Visualize for a step-by-step diagram. ([MP4](docs/media/feed.mp4))
+
+![Swiping the feed: lesson steps, Got it, a quiz, Visualize](docs/media/feed.gif)
+
+**3. Go deeper.** Deeper opens a sourced article with a slideshow at the top. ([MP4](docs/media/go-deeper.mp4))
+
+![A Go deeper article with its slideshow](docs/media/go-deeper.gif)
+
+**4. Manage your data.** Settings shows what is stored and cleans up cards no goal uses. Each goal's three-dot menu can reset progress or delete the goal. ([MP4](docs/media/settings.mp4))
+
+![Settings: storage counts and Clean up](docs/media/settings.gif)
+
 ## How it works
 
 1. **Goal.** You write a goal ("Learn RAG for LLM apps"), your level, and minutes per day.
@@ -81,6 +99,20 @@ One fixed enrichment batch (8 Wikipedia items: engines, photosynthesis, vaccines
 - **Web pages** (optional crawl4ai): robots.txt is honoured, and only public `http(s)` hosts are fetched.
 - **Curated lists:** see above. Nothing is copied from lists without a license.
 - **Single-user local mode:** there is no authentication. Compose binds every port to `127.0.0.1`; don't expose the app to the internet as is.
+
+## Your data
+
+All JSON in, JSON out (`POST` bodies need `content-type: application/json`, else 415); errors are `{error, code}`.
+
+| Endpoint | Does |
+|---|---|
+| `DELETE /api/goals/[id]` | Deletes the goal (its links, runs, progress, topic animations), then garbage-collects. `{ok, freed: {items, deepdives, animations, bytes}}` |
+| `POST /api/goals/[id]/reset` | Clears that goal's progress (views, likes, quiz answers, mastery); cards stay. `{ok}` |
+| `GET /api/storage` | `{goals, items, curatedItems, deepdives, animations, mediaBytes, dbBytes}` |
+| `POST /api/storage/cleanup` | Garbage collection: non-curated items no goal uses (with their deep dives, quizzes, animations, MP4s), animations with no goal or item, search cache > 7 days, research runs > 90 days (each goal's latest kept). `{ok, freed: {items, deepdives, animations, cacheRows, runs, bytes}}` |
+| `POST /api/data/wipe` `{"confirm": "DELETE MY DATA"}` | Removes all goals, progress, resume, runs, generated content and videos. The curated library stays. |
+
+GC is one SQL function (`primer_gc()`, `db/012`) plus an orphaned-MP4 sweep; the worker also runs it daily at 04:00. `freed.bytes` is the size of the removed rows and files; Postgres reuses the space after autovacuum. In Docker the app mounts media read-only, so it hands MP4 deletion to the worker (`media-gc` job).
 
 ## Tests
 

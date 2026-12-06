@@ -7,6 +7,7 @@ import { ArrowRight, Briefcase, ChevronRight, Loader2, SlidersHorizontal } from 
 import type { ContentType, Level } from "@/lib/types";
 import { clean } from "@/components/text";
 import { friendlyError, plural } from "@/components/format";
+import { GoalMenu } from "@/components/goal-menu";
 
 interface GoalRow { id: string; title: string; level: string; itemCount: number; lastRunStatus: string | null }
 
@@ -28,6 +29,12 @@ const FORMATS: { value: ContentType; label: string }[] = [
 
 export default function Home() {
   const router = useRouter();
+  const [notice, setNotice] = useState("");
+  // A goal deleted from its own page lands here with ?notice=; show it once and clean the URL.
+  useEffect(() => {
+    const n = new URLSearchParams(location.search).get("notice");
+    if (n) { setNotice(n.slice(0, 200)); history.replaceState(null, "", "/"); }
+  }, []);
   const [goals, setGoals] = useState<GoalRow[] | null>(null);
   const [loadError, setLoadError] = useState(false);
   const [title, setTitle] = useState("");
@@ -141,6 +148,7 @@ export default function Home() {
 
       <section className="goals" aria-labelledby="goals-h">
         <h2 id="goals-h" className="section-title">Continue</h2>
+        {notice && <p className="notice" role="status" data-testid="home-notice">{notice}</p>}
         {loadError ? (
           <div className="error-box" role="alert">
             <p>Could not load your goals. Check that the database is up.</p>
@@ -153,7 +161,7 @@ export default function Home() {
         ) : (
           <ul className="goal-list" data-testid="goal-list">
             {goals.map((g) => (
-              <li key={g.id} data-testid="goal-item">
+              <li key={g.id} data-testid="goal-item" className="goal-li">
                 <Link href={`/goals/${g.id}`} className="goal-row">
                   <span className="goal-row-title">{clean(g.title)}</span>
                   <span className="meta">
@@ -161,6 +169,7 @@ export default function Home() {
                   </span>
                   <ChevronRight size={18} aria-hidden="true" />
                 </Link>
+                <GoalMenu goalId={g.id} title={clean(g.title)} onDone={(_, message) => { setNotice(message); load(); }} />
               </li>
             ))}
           </ul>

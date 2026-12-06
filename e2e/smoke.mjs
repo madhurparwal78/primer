@@ -143,6 +143,21 @@ try {
   else await page.request.delete(`${BASE}/api/resume`);
   ok(JSON.stringify((await (await page.request.get(`${BASE}/api/resume`)).json()).resume) === JSON.stringify(savedResume ?? null), "original resume restored");
 
+  // 7. Settings: storage counts load (the wipe control is checked for presence only, never pressed).
+  await page.goto(`${BASE}/settings`);
+  await page.getByTestId("storage-panel").locator("dd").first().waitFor({ timeout: 15_000 });
+  ok(/Goals/.test((await page.getByTestId("storage-panel").textContent()) ?? ""), "settings page shows the storage panel with counts");
+  ok(await page.getByTestId("wipe-btn").isDisabled(), "delete-all stays disabled until DELETE MY DATA is typed");
+  await page.screenshot({ path: `${SHOTS}/e2e-settings.png`, fullPage: true });
+
+  // 8. Delete the goal this test created through its overflow menu.
+  await page.goto(`${BASE}${goalPath}`);
+  await page.getByTestId("goal-menu").click();
+  await page.getByTestId("delete-goal").click();
+  await page.getByTestId("confirm-delete").click();
+  await page.waitForURL(`${BASE}/`, { timeout: 30_000 });
+  ok(!(await page.getByTestId("goal-item").filter({ hasText: title }).count()), "goal deleted from its overflow menu");
+
   ok(errors.length === 0, `no console/page errors${errors.length ? `: ${errors.join(" | ")}` : ""}`);
 } finally {
   await browser.close();
