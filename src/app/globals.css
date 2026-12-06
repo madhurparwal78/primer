@@ -123,7 +123,7 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 0.85; 
 input[type="checkbox"] { width: 1.15rem; height: 1.15rem; min-height: 0; margin: 0; accent-color: var(--accent-bg); }
 label, select, summary { cursor: pointer; }
 .field { display: grid; gap: 0.35rem; font-size: 0.875rem; color: var(--muted); }
-.field > span { font-weight: 600; color: var(--ink); }
+.field > span, .field > label > span { font-weight: 600; color: var(--ink); }
 @media (pointer: coarse) {
   .btn, input:not([type="checkbox"]):not([type="radio"]), select, .icon-btn, .nav-link, .chip, .chip-btn { min-height: 48px; }
   .icon-btn { min-width: 48px; }
@@ -447,11 +447,9 @@ body:has(.feed) .container { padding: 0; max-width: none; }
 .scene { margin: 0; display: grid; gap: 0.75rem; }
 .scene-svg { width: 100%; aspect-ratio: 1; max-height: 56dvh; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg); overflow: visible; }
 .scene-compact .scene-svg { max-height: 44dvh; }
-/* Shapes grow in from their own centre; arrows draw along their path once both ends are on screen. */
+/* Shapes fade in (opacity only: a CSS transform on a group with labels mis-paints in WebKit); arrows draw once both ends are on screen. */
 .sc-el { opacity: 0; transition: opacity 420ms var(--ease); }
 .sc-el.is-on { opacity: 1; }
-.sc-shape { transform-box: fill-box; transform-origin: center; transform: scale(0.82); transition: opacity 420ms var(--ease), transform 520ms var(--ease); }
-.sc-shape.is-on { transform: none; }
 .sc-arrow { fill: none; stroke: var(--muted); stroke-width: 0.7; stroke-linecap: round; stroke-dasharray: 1; stroke-dashoffset: 1; transition: stroke-dashoffset 700ms var(--ease) 250ms, stroke 240ms var(--ease); }
 .sc-arrow-g.is-on .sc-arrow { stroke-dashoffset: 0; }
 .sc-head { fill: var(--muted); }
@@ -459,20 +457,18 @@ body:has(.feed) .container { padding: 0; max-width: none; }
 .is-hi .sc-head { fill: var(--accent-bg); }
 .sc-box, .sc-circle { fill: var(--surface-2); stroke: var(--line-strong); stroke-width: 0.45; transition: stroke 260ms var(--ease), fill 260ms var(--ease), stroke-width 260ms var(--ease); }
 .is-hi .sc-box, .is-hi .sc-circle { stroke: var(--accent-bg); stroke-width: 0.9; fill: var(--accent-soft); }
-.sc-label, .sc-text, .sc-math, .sc-bar-label, .sc-arrow-label {
-  width: 100%; height: 100%; display: grid; place-items: center; text-align: center; color: var(--ink);
-  font-family: var(--font); line-height: 1.12; overflow: hidden; overflow-wrap: break-word; hyphens: auto; transition: color 260ms var(--ease);
-}
-.sc-label { font-size: 3.7px; font-weight: 650; padding: 0 1.2px; }
-.sc-text { font-weight: 650; }
-.sc-sm { font-size: 3.6px; } .sc-md { font-size: 4.6px; } .sc-lg { font-size: 6.4px; font-weight: 750; letter-spacing: -0.02em; }
-.sc-math { font-size: 4.8px; }
-.sc-plain { font-weight: 600; font-size: 4px; }
-.is-hi .sc-math, .is-hi .sc-text { color: var(--accent); }
-.sc-bar-label { font-size: 3.2px; place-items: end start; color: var(--muted); }
+/* Labels are SVG text (font size set per label in user units). */
+.sc-label, .sc-text, .sc-bar-label, .sc-arrow-label { fill: var(--ink); font-family: var(--font); transition: fill 260ms var(--ease); }
+.sc-label, .sc-text { font-weight: 650; }
+.sc-lg { font-weight: 750; letter-spacing: -0.02em; }
+.sc-plain { font-weight: 600; }
+.sc-math { width: 100%; height: 100%; display: grid; place-items: center; text-align: center; color: var(--ink); font-size: 4.8px; line-height: 1.12; overflow: hidden; }
+.is-hi .sc-math { color: var(--accent); }
+.is-hi .sc-text { fill: var(--accent); }
+.sc-bar-label { fill: var(--muted); }
 .sc-bar-track { fill: var(--surface-2); }
 .sc-bar-fill { fill: var(--accent-bg); }
-.sc-arrow-label { font-size: 3px; font-weight: 600; color: var(--muted); }
+.sc-arrow-label { font-weight: 600; fill: var(--muted); paint-order: stroke; stroke: var(--surface); stroke-width: 1; }
 .scene-caption { min-height: 3em; font-size: 1.0625rem; line-height: 1.45; font-weight: 500; }
 .scene-captions { margin: 0; padding-left: 1.25rem; display: grid; gap: 0.35rem; }
 .scene-controls { display: flex; align-items: center; gap: 0.35rem; }
@@ -515,9 +511,10 @@ body:has(.feed) .container { padding: 0; max-width: none; }
 .slide-points { margin: 0; padding: 0; list-style: none; display: grid; gap: 1.8cqh; }
 .slide-points li { position: relative; padding-left: 3.4cqw; font-size: max(13px, 3.5cqw); line-height: 1.3; font-weight: 500; }
 .slide-points li::before { content: ""; position: absolute; left: 0; top: 0.5em; width: 1.4cqw; height: 1.4cqw; min-width: 6px; min-height: 6px; border-radius: 2px; background: var(--accent-bg); }
-.slide-scenebox { min-height: 0; height: 100%; display: grid; place-items: center; }
-.slide-scenebox .scene { height: 100%; width: 100%; grid-template-rows: minmax(0, 1fr); }
-.slide-scenebox .scene-svg { height: 100%; width: auto; max-height: none; max-width: 100%; justify-self: center; border: 0; background: transparent; }
+/* The square canvas letterboxes into whatever box the slide leaves (width-driven sizing overflowed the stage and clipped the bottom). */
+.slide-scenebox { position: relative; min-height: 0; height: 100%; }
+.slide-scenebox .scene { position: absolute; inset: 0; display: block; }
+.slide-scenebox .scene-svg { width: 100%; height: 100%; aspect-ratio: auto; max-height: none; border: 0; background: transparent; }
 .flow-stage { display: grid; gap: 3cqh; }
 .chain { list-style: none; margin: 0; padding: 0; display: flex; align-items: center; }
 .chain li { flex: 1; display: flex; align-items: center; min-width: 0; }
@@ -749,8 +746,7 @@ body:has(.feed) .container { padding: 0; max-width: none; }
 @media (prefers-reduced-motion: reduce) {
   .spin, .bar.indeterminate i { animation: none; }
   .bar.indeterminate i { left: 0; width: 100%; opacity: 0.5; }
-  .sc-el, .sc-shape, .sc-arrow, .flow li, .flow li::before, .chain-node { transition: none; }
-  .sc-shape { transform: none; }
+  .sc-el, .sc-arrow, .flow li, .flow li::before, .chain-node { transition: none; }
 }
 
 /* ---------- QA round additions ---------- */
@@ -818,3 +814,29 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 /* Feed window: off-window cards are empty full-height slots so scroll-snap and the scroll position stay intact. */
 .card-slot { background: transparent; }
 .menu-label { font: 600 0.75rem/1.3 var(--font); color: var(--muted); padding: 0.6rem 0.6rem 0.4rem; overflow-wrap: anywhere; }
+
+/* ---------- Accounts: sign in / sign up, account menu ---------- */
+.auth { width: 100%; max-width: 26rem; margin: 0 auto; display: grid; gap: 0.75rem; padding-bottom: env(safe-area-inset-bottom); }
+.auth .page-title { margin-bottom: 0; }
+.auth-form { display: grid; gap: 1rem; margin-top: 0.5rem; }
+.auth-form .btn { width: 100%; justify-content: center; }
+.pw-wrap { position: relative; }
+.pw-wrap input { padding-right: 3.25rem; }
+.pw-toggle { position: absolute; top: 50%; right: 2px; translate: 0 -50%; }
+.pw-hint { display: flex; align-items: center; gap: 0.6rem; margin: 0.15rem 0 0; font-size: 0.8125rem; color: var(--muted); }
+.pw-meter { display: inline-flex; gap: 3px; flex: none; }
+.pw-meter i { width: 18px; height: 4px; border-radius: 2px; background: var(--line-strong); }
+.pw-hint[data-level="1"] .pw-meter i:nth-child(-n + 1),
+.pw-hint[data-level="2"] .pw-meter i:nth-child(-n + 2),
+.pw-hint[data-level="3"] .pw-meter i { background: var(--accent-bg); }
+.pw-hint[data-level="1"] .pw-meter i:first-child { background: var(--danger); }
+.auth-error { margin: 0; padding: 0.65rem 0.9rem; border: 1px solid var(--danger); background: var(--danger-soft); border-radius: var(--r); }
+.auth-switch { text-align: center; color: var(--muted); }
+.auth-switch a { color: var(--accent); font-weight: 600; display: inline-block; padding: 0.6rem 0.25rem; }
+.account-menu { position: fixed; inset: auto; top: calc(env(safe-area-inset-top) + 3.6rem); right: max(0.75rem, env(safe-area-inset-right)); }
+.account-who { display: grid; gap: 0.1rem; padding: 0.6rem 0.6rem 0.7rem; margin-bottom: 0.3rem; border-bottom: 1px solid var(--line); min-width: 0; }
+.account-who strong, .account-who small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.account-who small { color: var(--muted); font-size: 0.8125rem; }
+.account-grid { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0.5rem 1.25rem; margin: 0.85rem 0 0; }
+.account-grid dt { color: var(--muted); }
+.account-grid dd { margin: 0; overflow-wrap: anywhere; font-weight: 550; }

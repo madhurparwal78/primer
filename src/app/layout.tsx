@@ -6,6 +6,7 @@ import { Compass, FileText, Settings } from "lucide-react";
 import { LogoMark } from "@/components/logo";
 import { NavLink } from "@/components/nav-link";
 import { ThemeSwitcher } from "@/components/theme-switcher";
+import { AccountMenu } from "@/components/account-menu";
 import { themeBootScript } from "@/components/theme";
 import "./globals.css";
 
@@ -42,6 +43,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             <NavLink href="/resume" label="Resume" icon={<FileText size={18} aria-hidden="true" />} />
             <NavLink href="/settings" label="Settings" icon={<Settings size={18} aria-hidden="true" />} />
             <ThemeSwitcher />
+            <AccountMenu />
           </nav>
         </header>
         <main className="container">{children}</main>

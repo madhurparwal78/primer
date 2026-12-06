@@ -1,7 +1,8 @@
 import { z } from "zod";
-import { q, LOCAL_USER, toVec } from "@/lib/db";
+import { q, toVec } from "@/lib/db";
+import { goalLimit } from "@/lib/goals";
 import { embed } from "@/lib/embed";
-import { readJson, route } from "@/lib/http";
+import { authed, readJson } from "@/lib/http";
 import { startResearch } from "@/lib/research/enqueue";
 
 export const runtime = "nodejs";
@@ -22,26 +23,28 @@ export const GOAL_FIELDS = {
   formats: "Pick up to 5 kinds of content.",
 };
 
-export const GET = route(async () => {
+export const GET = authed(async (user) => {
   const goals = await q(
     `SELECT g.id, g.title, g.level, g.minutes_per_day AS "minutesPerDay", g.formats, g.created_at AS "createdAt", g.context IS NOT NULL AS "isJob",
             (SELECT count(*)::int FROM goal_items gi WHERE gi.goal_id = g.id) AS "itemCount",
             (SELECT r.status FROM research_runs r WHERE r.goal_id = g.id ORDER BY r.created_at DESC LIMIT 1) AS "lastRunStatus"
        FROM goals g WHERE g.user_id = $1 ORDER BY g.created_at DESC`,
-    [LOCAL_USER],
+    [user.id],
   );
   return Response.json({ goals });
 });
 
-export const POST = route(async (req: Request) => {
+export const POST = authed(async (user, req) => {
   const body = await readJson(req, Body, GOAL_FIELDS);
   if ("response" in body) return body.response;
+  const limited = await goalLimit(user.id);
+  if (limited) return limited;
   const { title, level, minutesPerDay, formats, autoResearch } = body.data;
   const [vec] = await embed([`${title} ${level}`]);
   const [row] = await q<{ id: string }>(
     `INSERT INTO goals (user_id, title, level, minutes_per_day, formats, embedding)
      VALUES ($1, $2, $3, $4, $5, $6::vector) RETURNING id`,
-    [LOCAL_USER, title, level, minutesPerDay, formats, toVec(vec)],
+    [user.id, title, level, minutesPerDay, formats, toVec(vec)],
   );
   return Response.json({ id: row.id, ...(autoResearch ? await startResearch(row.id) : { runId: null }) }, { status: 201 });
 });

@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { q, LOCAL_USER } from "@/lib/db";
-import { apiError, notFound, readJson, route } from "@/lib/http";
+import { q } from "@/lib/db";
+import { apiError, authed, notFound, readJson } from "@/lib/http";
 import { clip, nameTheSource } from "@/lib/rag";
 
 export const runtime = "nodejs";
@@ -8,7 +8,7 @@ export const dynamic = "force-dynamic";
 
 const Body = z.object({ goalId: z.guid(), choiceIndex: z.number().int().min(0) });
 
-export const POST = route(async (req: Request, { params }: { params: Promise<{ id: string }> }) => {
+export const POST = authed(async (user, req, { params }: { params: Promise<{ id: string }> }) => {
   const { id } = await params;
   if (!z.guid().safeParse(id).success) return notFound();
   const body = await readJson(req, Body, { choiceIndex: "Pick one of the answers." });
@@ -23,10 +23,12 @@ export const POST = route(async (req: Request, { params }: { params: Promise<{ i
   if (choiceIndex >= quiz.choices.length) return apiError("invalid_choice_index", 400, "Pick one of the answers.");
   const correct = choiceIndex === quiz.answer_index;
   try {
-    await q(
-      `INSERT INTO interactions (user_id, goal_id, item_id, quiz_id, kind) VALUES ($1, $2, $3, $4, $5)`,
-      [LOCAL_USER, goalId, quiz.item_id, id, correct ? "quiz_correct" : "quiz_wrong"],
+    const rows = await q(
+      `INSERT INTO interactions (user_id, goal_id, item_id, quiz_id, kind)
+       SELECT $1, id, $3, $4, $5 FROM goals WHERE id = $2 AND user_id = $1 RETURNING 1`,
+      [user.id, goalId, quiz.item_id, id, correct ? "quiz_correct" : "quiz_wrong"],
     );
+    if (!rows.length) return notFound();
   } catch (e) {
     if ((e as { code?: string }).code === "23503") return notFound();
     throw e;

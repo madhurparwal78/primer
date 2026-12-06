@@ -7,21 +7,31 @@ import { ChevronLeft, ChevronRight, Pause, Play, RotateCcw } from "lucide-react"
 import type { Scene, SceneElement } from "@/lib/types";
 import { useReducedMotion } from "./use-reduced-motion";
 import { clean } from "./text";
+import { isTex, visibleAt, wrapLabel } from "./scene-state";
 
 const STEP_MS = 3200;
 const num = (v: unknown, d: number) => (typeof v === "number" && Number.isFinite(v) ? v : d);
 type Node = Exclude<SceneElement, { type: "arrow" }>;
 interface Box { x: number; y: number; hw: number; hh: number }
 
-// Plain sentences sometimes arrive as "math"; KaTeX would italicise and squash them, so render those as text.
-const isTex = (s: string) => /[\\^_{}]/.test(s);
+const TEXT_SIZE = { sm: 3.6, md: 4.6, lg: 6.4 } as const;
+const PLAIN_MATH = 4.2;
 
 function sizeOf(el: Node): { hw: number; hh: number } {
   switch (el.type) {
     case "box": return { hw: Math.min(30, Math.max(9, num(el.w, 30) / 2)), hh: Math.min(12, Math.max(5, num(el.h, 13) / 2)) };
     case "circle": { const r = Math.min(15, Math.max(6, num(el.r, 9))); return { hw: r, hh: r }; }
-    case "text": { const f = el.size === "lg" ? 1.6 : el.size === "sm" ? 1.05 : 1.3; return { hw: Math.min(46, Math.max(8, clean(el.text).length * f)), hh: el.size === "lg" ? 6 : 4.5 }; }
-    case "math": return { hw: Math.min(46, Math.max(10, clean(el.tex).length * (isTex(el.tex) ? 0.9 : 1.2))), hh: 5.5 };
+    case "text": {
+      const f = el.size === "lg" ? 1.6 : el.size === "sm" ? 1.05 : 1.3;
+      const hw = Math.min(46, Math.max(8, clean(el.text).length * f));
+      const { lines, size } = wrapLabel(clean(el.text), hw * 2, 100, TEXT_SIZE[el.size ?? "md"]);
+      return { hw, hh: Math.max(el.size === "lg" ? 6 : 4.5, lines.length * size * 0.6 + 0.6) };
+    }
+    case "math": {
+      if (isTex(el.tex)) return { hw: Math.min(46, Math.max(10, clean(el.tex).length * 0.9)), hh: 5.5 };
+      const hw = Math.min(46, Math.max(10, clean(el.tex).length * 1.2));
+      return { hw, hh: Math.max(5.5, wrapLabel(clean(el.tex), hw * 2, 100, PLAIN_MATH).lines.length * PLAIN_MATH * 0.6 + 0.6) };
+    }
     case "bar": return { hw: 22, hh: 5 };
   }
 }
@@ -53,10 +63,15 @@ function layout(elements: SceneElement[], order: Map<string, number>): Map<strin
   return out;
 }
 
-// Shrink a label so its longest word fits the shape width (avoids mid-word breaks like "Revoluti / on").
-function fit(text: string, width: number, base: number) {
-  const longest = Math.max(1, ...clean(text).split(/\s+/).map((w) => w.length));
-  return Math.max(2.4, Math.min(base, (width * 0.92) / (longest * 0.58)));
+/** SVG <text> label centred on (x, y), wrapped to w x h. Plain SVG text (not foreignObject) so it paints in every engine. */
+function Label({ text, x, y, w, h, base, className, fixed = false }: { text: string; x: number; y: number; w: number; h: number; base: number; className: string; fixed?: boolean }) {
+  const { lines, size } = wrapLabel(clean(text), w, fixed ? 100 : h, base, fixed ? base : undefined);
+  const lh = size * 1.15;
+  return (
+    <text className={className} x={x} y={y - ((lines.length - 1) * lh) / 2} fontSize={size} textAnchor="middle" dominantBaseline="central">
+      {lines.map((l, i) => <tspan key={i} x={x} dy={i ? lh : 0}>{l}</tspan>)}
+    </text>
+  );
 }
 
 function trim(dx: number, dy: number, b: Box, round: boolean) {
@@ -103,14 +118,10 @@ export function SceneRenderer({ scene, compact = false, step: controlled }: { sc
     return m;
   }, [steps]);
   const boxes = useMemo(() => layout(elements, order), [elements, order]);
-  const { visible, highlight } = useMemo(() => {
-    const vis = new Set(elements.filter((e) => !order.has(e.id)).map((e) => e.id));
-    for (let i = 0; i <= k && i < steps.length; i++) {
-      (steps[i].show ?? []).forEach((id) => vis.add(id));
-      (steps[i].hide ?? []).forEach((id) => vis.delete(id));
-    }
-    return { visible: vis, highlight: new Set(steps[k]?.highlight ?? steps[k]?.show?.filter((id) => order.get(id) === k) ?? []) };
-  }, [elements, steps, order, k]);
+  const { visible, highlight } = useMemo(() => ({
+    visible: visibleAt({ elements, steps }, k),
+    highlight: new Set(steps[k]?.highlight ?? steps[k]?.show?.filter((id) => order.get(id) === k) ?? []),
+  }), [elements, steps, order, k]);
 
   const cls = (id: string, extra = "") => `sc-el${extra}${visible.has(id) ? " is-on" : ""}${highlight.has(id) ? " is-hi" : ""}`;
   const caption = clean(steps[k]?.caption);
@@ -133,15 +144,11 @@ export function SceneRenderer({ scene, compact = false, step: controlled }: { sc
           const s = trim(dx, dy, a, ea.type === "circle"), t = trim(-dx, -dy, b, eb.type === "circle");
           if (s + t >= len) return null;
           const x1 = a.x + (dx / len) * s, y1 = a.y + (dy / len) * s, x2 = b.x - (dx / len) * t, y2 = b.y - (dy / len) * t;
-          const on = visible.has(e.id) && visible.has(e.from) && visible.has(e.to);
+          const on = visible.has(e.id);
           return (
             <g key={e.id} className={`sc-el sc-arrow-g${on ? " is-on" : ""}${highlight.has(e.id) ? " is-hi" : ""}`}>
               <path d={`M${x1} ${y1}L${x2} ${y2}`} className="sc-arrow" markerEnd={`url(#${uid}-head)`} pathLength={1} />
-              {e.label && (
-                <foreignObject x={(x1 + x2) / 2 - 16} y={(y1 + y2) / 2 - 6} width={32} height={5}>
-                  <div className="sc-arrow-label">{clean(e.label)}</div>
-                </foreignObject>
-              )}
+              {e.label && <Label text={e.label} x={(x1 + x2) / 2} y={(y1 + y2) / 2 - 3} w={32} h={6} base={3} className="sc-arrow-label" />}
             </g>
           );
         })}
@@ -150,22 +157,23 @@ export function SceneRenderer({ scene, compact = false, step: controlled }: { sc
           const p = boxes.get(e.id);
           if (!p) return null;
           const { x, y, hw, hh } = p;
-          const fo = (child: React.ReactNode) => <foreignObject x={x - hw} y={y - hh} width={hw * 2} height={hh * 2}>{child}</foreignObject>;
           switch (e.type) {
             case "box":
-              return <g key={e.id} className={cls(e.id, " sc-shape")}><rect x={x - hw} y={y - hh} width={hw * 2} height={hh * 2} rx={2.4} className="sc-box" />{fo(<div className="sc-label" style={{ fontSize: fit(e.label, hw * 2, 3.7) }}>{clean(e.label)}</div>)}</g>;
+              return <g key={e.id} className={cls(e.id, " sc-shape")}><rect x={x - hw} y={y - hh} width={hw * 2} height={hh * 2} rx={2.4} className="sc-box" /><Label text={e.label} x={x} y={y} w={hw * 2 - 2.4} h={hh * 2 - 1.6} base={3.7} className="sc-label" /></g>;
             case "circle":
-              return <g key={e.id} className={cls(e.id, " sc-shape")}><circle cx={x} cy={y} r={hw} className="sc-circle" />{e.label && fo(<div className="sc-label" style={{ fontSize: fit(e.label, hw * 1.7, 3.7) }}>{clean(e.label)}</div>)}</g>;
+              return <g key={e.id} className={cls(e.id, " sc-shape")}><circle cx={x} cy={y} r={hw} className="sc-circle" />{e.label && <Label text={e.label} x={x} y={y} w={hw * 1.55} h={hw * 1.55} base={3.7} className="sc-label" />}</g>;
             case "text":
-              return <g key={e.id} className={cls(e.id, " sc-shape")}>{fo(<div className={`sc-text sc-${e.size ?? "md"}`}>{clean(e.text)}</div>)}</g>;
+              return <g key={e.id} className={cls(e.id, " sc-shape")}><Label text={e.text} x={x} y={y} w={hw * 2} h={hh * 2} base={TEXT_SIZE[e.size ?? "md"]} fixed className={`sc-text sc-${e.size ?? "md"}`} /></g>;
             case "math":
-              return <g key={e.id} className={cls(e.id, " sc-shape")}>{fo(<div className="sc-math"><Tex tex={e.tex} /></div>)}</g>;
+              return isTex(e.tex)
+                ? <g key={e.id} className={cls(e.id, " sc-shape")}><foreignObject x={x - hw} y={y - hh} width={hw * 2} height={hh * 2}><div className="sc-math"><Tex tex={e.tex} /></div></foreignObject></g>
+                : <g key={e.id} className={cls(e.id, " sc-shape")}><Label text={e.tex} x={x} y={y} w={hw * 2} h={hh * 2} base={PLAIN_MATH} fixed className="sc-text sc-plain" /></g>;
             case "bar": {
               const v = num(e.value, 0);
               const frac = Math.min(1, Math.max(0, v > 1 ? v / 100 : v));
               return (
                 <g key={e.id} className={cls(e.id, " sc-shape")}>
-                  <foreignObject x={x - hw} y={y - hh} width={hw * 2} height={hh}><div className="sc-bar-label">{clean(e.label)}</div></foreignObject>
+                  <text x={x - hw} y={y - 1.2} fontSize={3.2} className="sc-bar-label">{clean(e.label)}</text>
                   <rect x={x - hw} y={y + 0.5} width={hw * 2} height={3.5} rx={1.5} className="sc-bar-track" />
                   <rect x={x - hw} y={y + 0.5} width={hw * 2 * frac} height={3.5} rx={1.5} className="sc-bar-fill" />
                 </g>

@@ -4,14 +4,14 @@ import { Readable } from "node:stream";
 import { z } from "zod";
 import { q } from "@/lib/db";
 import { videoFile } from "@/lib/media";
-import { notFound, route } from "@/lib/http";
+import { authed, notFound } from "@/lib/http";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 
 /** Streams a rendered animation MP4. The file path comes from the uuid only. Supports Range (Safari/iOS require it). */
-export const GET = route(async (req: Request, { params }: { params: Promise<{ id: string }> }) => {
+export const GET = authed(async (_user, req, { params }: { params: Promise<{ id: string }> }) => {
   const { id } = await params;
   if (!z.guid().safeParse(id).success) return notFound();
   const [row] = await q(`SELECT 1 FROM animations WHERE id = $1 AND render_status = 'ready'`, [id]);
@@ -19,7 +19,7 @@ export const GET = route(async (req: Request, { params }: { params: Promise<{ id
   const file = videoFile(id);
   const size = await stat(file).then((s) => (s.isFile() ? s.size : -1), () => -1);
   if (size <= 0) return notFound();
-  const headers = { "content-type": "video/mp4", "accept-ranges": "bytes", "cache-control": "public, max-age=86400" };
+  const headers = { "content-type": "video/mp4", "accept-ranges": "bytes", "cache-control": "private, max-age=86400" };
   const range = req.headers.get("range")?.match(/^bytes=(\d*)-(\d*)$/);
   if (range && (range[1] || range[2])) {
     const start = range[1] ? Number(range[1]) : Math.max(0, size - Number(range[2]));

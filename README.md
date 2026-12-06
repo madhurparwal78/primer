@@ -98,26 +98,45 @@ One fixed enrichment batch (8 Wikipedia items: engines, photosynthesis, vaccines
 - **YouTube** (optional, your own key): official embeds only (`youtube-nocookie.com`, no autoplay). A daily job deletes YouTube API items older than 30 days and search-cache entries older than 7 days.
 - **Web pages** (optional crawl4ai): robots.txt is honoured, and only public `http(s)` hosts are fetched.
 - **Curated lists:** see above. Nothing is copied from lists without a license.
-- **Single-user local mode:** there is no authentication. Compose binds every port to `127.0.0.1`; don't expose the app to the internet as is.
+- **Accounts:** email + password ([Better Auth](https://better-auth.com), sessions in Postgres). Every goal, progress, resume and research run belongs to one user; the content library, deep-dive articles and animations are shared. Compose binds every port to `127.0.0.1`; share it only through the tunnel below.
 
 ## Your data
 
-All JSON in, JSON out (`POST` bodies need `content-type: application/json`, else 415); errors are `{error, code}`.
+All JSON in, JSON out (`POST` bodies need `content-type: application/json`, else 415); errors are `{error, code}`. Every `/api/*` route except `/api/auth/*` and `/api/me` needs a session: `401 {error: "Please sign in.", code: "unauthenticated"}`.
 
 | Endpoint | Does |
 |---|---|
 | `DELETE /api/goals/[id]` | Deletes the goal (its links, runs, progress, topic animations), then garbage-collects. `{ok, freed: {items, deepdives, animations, bytes}}` |
 | `POST /api/goals/[id]/reset` | Clears that goal's progress (views, likes, quiz answers, mastery); cards stay. `{ok}` |
-| `GET /api/storage` | `{goals, items, curatedItems, deepdives, animations, mediaBytes, dbBytes}` |
-| `POST /api/storage/cleanup` | Garbage collection: non-curated items no goal uses (with their deep dives, quizzes, animations, MP4s), animations with no goal or item, search cache > 7 days, research runs > 90 days (each goal's latest kept). `{ok, freed: {items, deepdives, animations, cacheRows, runs, bytes}}` |
-| `POST /api/data/wipe` `{"confirm": "DELETE MY DATA"}` | Removes all goals, progress, resume, runs, generated content and videos. The curated library stays. |
+| `GET /api/me` | `{user: {id, email, name, role} \| null}` (never 401) |
+| `GET /api/storage` | Your own counts `{goals, items, curatedItems, deepdives, animations}`; the owner also gets `mediaBytes, dbBytes` |
+| `POST /api/storage/cleanup` | Owner only (others 403). Garbage collection: non-curated items no goal uses (with their deep dives, quizzes, animations, MP4s), animations with no goal or item, search cache > 7 days, research runs > 90 days (each goal's latest kept). `{ok, freed: {items, deepdives, animations, cacheRows, runs, bytes}}` |
+| `POST /api/data/wipe` `{"confirm": "DELETE MY DATA"}` | Removes **your** goals, progress, resume and runs, then garbage-collects content nobody else uses. Other users and the curated library stay. |
 
 GC is one SQL function (`primer_gc()`, `db/012`) plus an orphaned-MP4 sweep; the worker also runs it daily at 04:00. `freed.bytes` is the size of the removed rows and files; Postgres reuses the space after autovacuum. In Docker the app mounts media read-only, so it hands MP4 deletion to the worker (`media-gc` job).
+
+## Share it
+
+Primer runs on this machine; a [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/) gives it a public https URL without opening a port. **Research runs on this Mac's Ollama: keep it awake and plugged in** (e.g. `caffeinate -dims` in a terminal, or System Settings → Battery → prevent sleep), or friends' research will sit in the queue.
+
+1. In `.env`:
+   - `BETTER_AUTH_SECRET` (required): `openssl rand -base64 32`. Changing it signs everyone out.
+   - `OWNER_EMAIL`: your email. The first account with it becomes the owner and receives the goals, progress and resume made before accounts existed. Only the owner can run global cleanup.
+   - `INVITE_CODE`: any phrase; signup then needs it (`403 invite_required` otherwise). Give it only to people you invite. Empty = anyone with the URL can sign up.
+   - `PUBLIC_URL`: your named-tunnel URL (step 3b). Leave empty for quick tunnels.
+   - Optional caps: `MAX_GOALS_PER_USER` (20), `RESEARCH_DAILY_CAP` and `DEEPDIVE_DAILY_CAP` (per user), `POST_RATE_PER_MIN` (per IP).
+2. Start: `docker compose --profile app --profile tunnel up -d --build`, then open the URL and sign up with `OWNER_EMAIL` first.
+3. The URL:
+   - **a. Quick tunnel (testing):** leave `TUNNEL_TOKEN` empty. The URL is a random `https://<words>.trycloudflare.com`: `docker compose logs tunnel | grep trycloudflare`. It changes every time the tunnel restarts, no Cloudflare account needed.
+   - **b. Named tunnel (your own domain, stable):** in the Cloudflare dashboard (domain on Cloudflare) go to Zero Trust → Networks → Tunnels → Create a tunnel → Cloudflared; copy the token into `TUNNEL_TOKEN`. Add a public hostname, e.g. `primer.example.com`, service `HTTP` → `app:3000`. Set `PUBLIC_URL=https://primer.example.com`, then `docker compose --profile app --profile tunnel up -d` again.
+4. On a phone, open the URL and sign in. **iPhone/iPad:** Safari → Share → *Add to Home Screen*. **Android:** Chrome → ⋮ → *Add to Home screen* (or *Install app*). It opens full-screen like an app.
+
+Security notes: sessions are http-only cookies (`Secure` over https), auth endpoints are rate-limited by Better Auth, and writes to `/api/*` are limited per IP. The app port stays bound to `127.0.0.1`; only the tunnel reaches it.
 
 ## Tests
 
 ```bash
-npm test                        # unit + integration: mock LLM, fake embeddings; uses the dev database (db container)
+npm test                        # unit + integration: mock LLM, fake embeddings; a fresh primer_test database (db container)
 node e2e/smoke.mjs              # real browser run against a running app + worker
 ```
 

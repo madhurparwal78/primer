@@ -22,6 +22,10 @@ import { GET as searchRoute } from "@/app/api/search/route";
 import type { FeedCard, RawItem, ResearchProgress, StoredTopic } from "@/lib/types";
 import { RESUME } from "../unit/resume.test";
 
+// Route handlers need a session: these tests run as the single-user era's 'local' owner.
+vi.mock("@/lib/session", () => ({ currentUser: async () => ({ id: "local", email: "local@test", name: "Local", role: "owner" }) }));
+
+
 const TAG = "zatest";
 const send = vi.spyOn(PgBoss.prototype, "send").mockResolvedValue("job");
 const ctx = (id: string) => ({ params: Promise.resolve({ id }) });

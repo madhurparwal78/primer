@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { q, LOCAL_USER } from "@/lib/db";
-import { notFound, route } from "@/lib/http";
+import { q } from "@/lib/db";
+import { authed, notFound } from "@/lib/http";
 import { publicTopics } from "@/lib/rag";
 import { topicStats } from "@/lib/feed";
 import { goalDeepDives } from "@/lib/deepdive";
@@ -10,13 +10,13 @@ import type { StoredTopic } from "@/lib/types";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export const GET = route(async (_req: Request, { params }: { params: Promise<{ id: string }> }) => {
+export const GET = authed(async (user, _req, { params }: { params: Promise<{ id: string }> }) => {
   const { id } = await params;
   if (!z.guid().safeParse(id).success) return notFound();
   const [goal] = await q<{ topics: StoredTopic[] | null; isJob: boolean }>(
     `SELECT id, title, level, minutes_per_day AS "minutesPerDay", formats, topics, created_at AS "createdAt", context IS NOT NULL AS "isJob"
        FROM goals WHERE id = $1 AND user_id = $2`,
-    [id, LOCAL_USER],
+    [id, user.id],
   );
   if (!goal) return notFound();
   goal.topics = publicTopics(goal.topics ?? []);
@@ -31,7 +31,7 @@ export const GET = route(async (_req: Request, { params }: { params: Promise<{ i
       `SELECT (SELECT count(*)::int FROM goal_items WHERE goal_id = $1) AS items,
               (SELECT count(*)::int FROM quiz_questions qq JOIN goal_items gi ON gi.item_id = qq.item_id WHERE gi.goal_id = $1) AS quizzes,
               (SELECT count(DISTINCT item_id)::int FROM interactions WHERE goal_id = $1 AND user_id = $2 AND kind = 'view') AS viewed`,
-      [id, LOCAL_USER],
+      [id, user.id],
     ),
     topicStats(id, goal.topics ?? []),
     goalDeepDives(id),
@@ -43,9 +43,9 @@ export const GET = route(async (_req: Request, { params }: { params: Promise<{ i
 });
 
 /** Delete the goal and everything only it used. No body needed (DELETE is CORS-preflighted, so no CSRF check). */
-export const DELETE = route(async (_req: Request, { params }: { params: Promise<{ id: string }> }) => {
+export const DELETE = authed(async (user, _req, { params }: { params: Promise<{ id: string }> }) => {
   const { id } = await params;
   if (!z.guid().safeParse(id).success) return notFound();
-  const freed = await deleteGoal(id);
+  const freed = await deleteGoal(user.id, id);
   return freed ? Response.json({ ok: true, freed }) : notFound();
 });

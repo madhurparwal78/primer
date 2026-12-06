@@ -42,7 +42,7 @@ services:
       SEARXNG_URL: ${SEARXNG_URL_DOCKER:-}
       CRAWL4AI_URL: ${CRAWL4AI_URL_DOCKER:-}
     extra_hosts: ["host.docker.internal:host-gateway"]   # Linux: reach Ollama on the host
-    ports: ["127.0.0.1:3000:3000"]   # no auth yet: keep it on this machine
+    ports: ["127.0.0.1:3000:3000"]   # this machine only; share via the `tunnel` profile (README "Share it")
     depends_on:
       db: { condition: service_healthy }
       media-init: { condition: service_completed_successfully }
@@ -89,6 +89,18 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     networks: [sandbox]
+
+  # Public https URL via Cloudflare (README "Share it"). TUNNEL_TOKEN empty: quick tunnel, a random
+  # https://*.trycloudflare.com URL (printed in `docker compose logs tunnel`, changes on restart). Set: your named tunnel.
+  tunnel:
+    image: cloudflare/cloudflared:2026.12.0
+    profiles: ["tunnel"]
+    restart: unless-stopped
+    command: tunnel --no-autoupdate ${TUNNEL_TOKEN:+run}
+    environment:
+      TUNNEL_URL: http://app:3000          # quick tunnel origin (named tunnels: set the same service in the dashboard)
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:-}
+    depends_on: [app]
 
   test:
     build: { context: ., target: deps }

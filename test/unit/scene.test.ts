@@ -30,7 +30,7 @@ describe("parseScene", () => {
     const repaired = parseScene({
       title: "Four strokes",
       elements: [
-        { id: "crank", type: "circle", x: 50, y: 50, r: 10, size: "sm" },
+        { id: "crank", type: "circle", label: "Crank", x: 50, y: 50, r: 10, size: "sm" },
         { id: "cyl", type: "box", x: 40, y: 20, w: 20, h: 10 },
         { id: "lbl", type: "text", x: 50, y: 40 },
         { id: "piston", type: "box", label: "Piston", x: 50, y: 30, w: null },
@@ -49,6 +49,29 @@ describe("parseScene", () => {
       { caption: "Piston starts at the top", show: ["piston", "crank"] },
       { caption: "The piston drives the crank", show: ["arr2"], highlight: ["crank"] },
     ]);
+  });
+  it("drops unlabeled shapes (and arrows/steps that need them), turns plain-word math into text, needs 2 labeled elements", () => {
+    const s = parseScene({
+      title: "Caching",
+      elements: [
+        { id: "c", type: "circle", x: 10, y: 10 },                       // no label: dropped
+        { id: "b", type: "box", label: "  ", x: 20, y: 20 },             // blank label: dropped
+        { id: "db", type: "box", label: "Database", x: 30, y: 30 },
+        { id: "ca", type: "arrow", from: "c", to: "db", label: "reads" }, // endpoint gone: dropped
+        { id: "m", type: "math", tex: "Faster response", x: 50, y: 50 },   // phrase, not LaTeX
+        { id: "f", type: "math", tex: "t = \\frac{1}{2}", x: 50, y: 70 },
+      ],
+      steps: [
+        { caption: "Empty shapes", show: ["c", "b"] },                   // shows nothing readable: dropped
+        { caption: "The database", show: ["db"] },
+        { caption: "Cache wins", show: ["m", "f"], highlight: ["db"] },
+      ],
+    })!;
+    expect(s.elements.map((e) => [e.id, e.type])).toEqual([["db", "box"], ["m", "text"], ["f", "math"]]);
+    expect(s.elements[1]).toMatchObject({ text: "Faster response" });
+    expect(s.steps.map((x) => x.caption)).toEqual(["The database", "Cache wins"]);
+    expect(parseScene({ title: "t", elements: [{ id: "a", type: "box", label: "A", x: 1, y: 1 }, { id: "c", type: "circle", x: 2, y: 2 }],
+      steps: [{ caption: "c", show: ["a", "c"] }] })).toBeNull(); // only 1 labeled element
   });
   it("still null when too little survives or the shape is wrong", () => {
     expect(parseScene({ ...valid, steps: [{ caption: "c", show: ["ghost"] }] })).toBeNull(); // no step shows anything

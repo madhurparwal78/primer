@@ -1,5 +1,5 @@
 // End-to-end smoke test against a RUNNING app + worker (real pipeline, no stubs).
-// Usage: BASE=http://localhost:3000 node e2e/smoke.mjs   (uses the system Chrome; no browser download)
+// Usage: SMOKE_EMAIL=… SMOKE_PASSWORD=… BASE=http://localhost:3000 node e2e/smoke.mjs   (system Chrome; no browser download)
 import { chromium } from "playwright-core";
 
 const BASE = process.env.BASE ?? "http://localhost:3000";
@@ -17,6 +17,16 @@ page.on("pageerror", (e) => errors.push(String(e)));
 page.on("response", (r) => r.status() >= 400 && errors.push(`${r.status()} ${r.url()}`));
 
 try {
+  // 0. Sign in (every page and API needs an account).
+  const { SMOKE_EMAIL, SMOKE_PASSWORD } = process.env;
+  if (!SMOKE_EMAIL || !SMOKE_PASSWORD) throw new Error("Set SMOKE_EMAIL and SMOKE_PASSWORD to an existing account.");
+  await page.goto(`${BASE}/login`);
+  await page.getByTestId("login-email").fill(SMOKE_EMAIL);
+  await page.getByTestId("login-password").fill(SMOKE_PASSWORD);
+  await page.getByTestId("login-submit").click();
+  await page.waitForURL((u) => !u.pathname.startsWith("/login"), { timeout: 30_000 });
+  ok(true, `signed in as ${SMOKE_EMAIL}`);
+
   // 1. One-step create: the home input starts research automatically (autoResearch).
   await page.goto(BASE);
   const title = `Learn Kubernetes networking ${Date.now() % 10000}`;

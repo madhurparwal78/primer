@@ -34,6 +34,11 @@ const Env = z.object({
   MAX_ROUNDS: z.coerce.number().int().default(2),
   TARGET_PER_TOPIC: z.coerce.number().int().default(6),
   MIN_PER_TOPIC: z.coerce.number().int().default(3),
+  PUBLIC_URL: opt,                                          // e.g. https://primer.example.com (named tunnel); empty = localhost + quick tunnels
+  BETTER_AUTH_SECRET: opt,                                  // required in production
+  INVITE_CODE: opt,                                         // set = signup needs this code
+  OWNER_EMAIL: opt,                                         // first signup with this email owns the instance + the old 'local' data
+  MAX_GOALS_PER_USER: z.coerce.number().int().default(20),
   ENRICH_BATCH: opt.pipe(z.coerce.number<string | undefined>().int().positive().optional()), // default: 8 for ollama, else 20
 });
 export type Config = z.infer<typeof Env>;

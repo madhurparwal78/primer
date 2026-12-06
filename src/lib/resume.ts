@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { q, LOCAL_USER } from "@/lib/db";
+import { q } from "@/lib/db";
 import { STOP } from "@/lib/rag";
 import type { Resume, StoredTopic } from "@/lib/types";
 
@@ -22,16 +22,16 @@ export const ResumeSchema: z.ZodType<Resume> = z.object({
   projects: z.array(z.object({ name: str(120), url: z.union([httpUrl, z.literal("")]), bullets: z.array(str(400)).max(8) })).max(20),
 });
 
-export async function getResume(): Promise<{ resume: Resume | null; updatedAt: string | null }> {
-  const [row] = await q<{ data: Resume; updated_at: Date }>(`SELECT data, updated_at FROM resumes WHERE user_id = $1`, [LOCAL_USER]);
+export async function getResume(userId: string): Promise<{ resume: Resume | null; updatedAt: string | null }> {
+  const [row] = await q<{ data: Resume; updated_at: Date }>(`SELECT data, updated_at FROM resumes WHERE user_id = $1`, [userId]);
   return { resume: row?.data ?? null, updatedAt: row ? row.updated_at.toISOString() : null };
 }
 
-export async function saveResume(resume: Resume): Promise<void> {
+export async function saveResume(userId: string, resume: Resume): Promise<void> {
   await q(
     `INSERT INTO resumes (user_id, data, updated_at) VALUES ($1, $2, now())
      ON CONFLICT (user_id) DO UPDATE SET data = EXCLUDED.data, updated_at = now()`,
-    [LOCAL_USER, JSON.stringify(resume)],
+    [userId, JSON.stringify(resume)],
   );
 }
 
@@ -90,14 +90,14 @@ export function resumeText(r: Resume): string {
 
 /** Deterministic keyword match of a resume against a goal (job text, else title + topic names). null = goal/resume missing. */
 /** Keyword match of the resume against a job goal; or why it can't run (unknown goal, no resume, not a job goal). */
-export async function matchResume(goalId: string): Promise<{ score: number; matched: string[]; missing: string[] } | "no_goal" | "no_resume" | "not_job"> {
+export async function matchResume(userId: string, goalId: string): Promise<{ score: number; matched: string[]; missing: string[] } | "no_goal" | "no_resume" | "not_job"> {
   const [goal] = await q<{ title: string; context: string | null; topics: StoredTopic[] }>(
     `SELECT title, context, topics FROM goals WHERE id = $1 AND user_id = $2`,
-    [goalId, LOCAL_USER],
+    [goalId, userId],
   );
   if (!goal) return "no_goal";
   if (!goal.context?.trim()) return "not_job";
-  const { resume } = await getResume();
+  const { resume } = await getResume(userId);
   if (!resume) return "no_resume";
   const wanted = keywords(goal.context);
   const have = ` ${tokens(resumeText(resume)).map((ws) => ws.join(" ")).join(" | ")} `;

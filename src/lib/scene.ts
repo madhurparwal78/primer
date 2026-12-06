@@ -15,6 +15,14 @@ const ElementSchema = z.discriminatedUnion("type", [
   z.object({ id, type: z.literal("bar"), label, value: z.number().finite(), x: coord, y: coord }),
 ]);
 
+/** Visible text: something a learner can read (letters or digits, not just punctuation/emoji). */
+const readable = (t: string | undefined) => !!t && /[\p{L}\p{N}]/u.test(t);
+export const isLabeled = (e: Scene["elements"][number]) =>
+  e.type === "text" ? readable(e.text) : e.type === "math" ? readable(e.tex) : e.type === "arrow" ? readable(e.label) : readable(e.label);
+
+/** A "math" element that is really a phrase ("Faster response") renders badly as LaTeX: plain words with no TeX syntax. */
+export const isPlainPhrase = (tex: string) => !/[\\^_{}$=+*/<>|]/.test(tex) && /\p{L}{3,}\S*\s+(?:\S+\s+)*\p{L}{3,}/u.test(tex);
+
 const StepSchema = z.object({
   caption: z.string().trim().min(1).max(160),
   show: z.array(id),
@@ -34,17 +42,25 @@ export const SceneSchema: z.ZodType<Scene> = z
     for (const e of s.elements) {
       if (e.type === "arrow" && (!ids.has(e.from) || !ids.has(e.to))) ctx.addIssue({ code: "custom", message: `arrow ${e.id} has a dangling endpoint` });
     }
+    const labeled = new Set(s.elements.filter(isLabeled).map((e) => e.id));
+    for (const e of s.elements) {
+      if ((e.type === "box" || e.type === "circle") && !labeled.has(e.id)) ctx.addIssue({ code: "custom", message: `${e.type} ${e.id} has no label` });
+    }
+    if (labeled.size < 2) ctx.addIssue({ code: "custom", message: "fewer than 2 labeled elements" });
     for (const st of s.steps) {
       for (const x of [...st.show, ...(st.hide ?? []), ...(st.highlight ?? [])]) {
         if (!ids.has(x)) ctx.addIssue({ code: "custom", message: `step references unknown id ${x}` });
       }
+      if (!st.show.some((x) => labeled.has(x))) ctx.addIssue({ code: "custom", message: `step "${st.caption}" shows no text` });
     }
   });
 
 /**
  * Small models drift (x: 104, a 200-char caption, a box without its label, null fields). Repair before the strict
  * check: clamp coordinates, clip captions, drop null fields, drop individually invalid elements, then arrows whose
- * endpoints are gone and step ids that no longer exist. Null when < 2 elements or no step with something to show.
+ * endpoints are gone and step ids that no longer exist. Unlabeled boxes/circles are dropped (empty shapes teach
+ * nothing), "math" phrases become "text", and steps that show no readable element are dropped. Null when < 2 labeled
+ * elements or no step is left.
  */
 export function parseScene(raw: unknown): Scene | null {
   if (!raw || typeof raw !== "object") return null;
@@ -57,15 +73,19 @@ export function parseScene(raw: unknown): Scene | null {
     .map((e) => Object.fromEntries(Object.entries({ ...e, x: clamp(e.x), y: clamp(e.y) })
       .filter(([, v]) => v !== undefined && v !== null)
       .map(([k, v]) => [k, typeof v === "string" && (k === "text" || k === "label") ? stripEmoji(v).trim() : v])))
+    .map((e): Record<string, unknown> => (e.type === "math" && typeof e.tex === "string" && isPlainPhrase(e.tex)
+      ? (({ tex, ...rest }) => ({ ...rest, type: "text", text: String(tex).trim() }))(e) : e))
     .filter((e) => {
       const ok = ElementSchema.safeParse(e).success && !seen.has(String(e.id));
       if (ok) seen.add(String(e.id));
       return ok;
     })
+    .filter((e) => (e.type !== "box" && e.type !== "circle") || readable(e.label as string | undefined))
     .slice(0, 20) as Scene["elements"];
   const ids = () => new Set(elements.map((e) => e.id));
   elements = elements.filter((e) => e.type !== "arrow" || (ids().has(e.from) && ids().has(e.to)));
   const have = ids();
+  const labeled = new Set(elements.filter(isLabeled).map((e) => e.id));
   const keep = (xs: unknown) => (Array.isArray(xs) ? xs.filter((x): x is string => typeof x === "string" && have.has(x)) : undefined);
   const steps = r.steps
     .filter((s): s is Record<string, unknown> => !!s && typeof s === "object" && typeof s.caption === "string" && s.caption.trim() !== "")
@@ -73,9 +93,9 @@ export function parseScene(raw: unknown): Scene | null {
       caption: clip(String(s.caption), 160), show: keep(s.show) ?? [],
       ...(keep(s.hide)?.length ? { hide: keep(s.hide) } : {}), ...(keep(s.highlight)?.length ? { highlight: keep(s.highlight) } : {}),
     }))
-    .filter((s) => s.show.length || s.highlight?.length)
+    .filter((s) => s.show.some((x) => labeled.has(x)))
     .slice(0, 8);
-  if (elements.length < 2 || !steps.length) return null;
+  if (labeled.size < 2 || !steps.length) return null;
   const parsed = SceneSchema.safeParse({ title: typeof r.title === "string" ? clip(r.title, 120) : "", elements, steps });
   return parsed.success ? parsed.data : null;
 }

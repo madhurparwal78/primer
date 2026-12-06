@@ -18,6 +18,10 @@ import { GET as getGoal } from "@/app/api/goals/[id]/route";
 import { getFeed } from "@/lib/feed";
 import type { DeepDive, RawItem, ResearchTrace, StoredTopic } from "@/lib/types";
 
+// Route handlers need a session: these tests run as the single-user era's 'local' owner.
+vi.mock("@/lib/session", () => ({ currentUser: async () => ({ id: "local", email: "local@test", name: "Local", role: "owner" }) }));
+
+
 const TAG = "zltest"; // constant: fresh primer_test DB per run; hash embeddings see the same tokens every run
 process.env.MEDIA_DIR = mkdtempSync(path.join(tmpdir(), "primer-media-"));
 // Never hand jobs to a live worker: capture sends instead.
@@ -340,7 +344,7 @@ describe("pre-generated deep dives", () => {
     expect([res.status, await res.json()]).toEqual([202, { status: "queued" }]);
     expect(send).toHaveBeenCalledWith("deepdive", { itemId: ids[7] }, { retryLimit: 0, expireInSeconds: 1800, priority: 10 });
     const other = feedIds.find((id) => !ids.includes(id))!;
-    await q(`DELETE FROM deepdives WHERE NOT pregen`); // only pregen rows exist in the last 24h
+    await q(`DELETE FROM deepdive_requests`); // no on-demand requests in the last 24h
     expect((await withEnv({ DEEPDIVE_DAILY_CAP: "1" }, () => postDeep(new Request("http://t", json()), ctx(other)))).status).toBe(202);
 
     // the worker finishes one ⇒ ready count moves; running a second time is a no-op (claim)

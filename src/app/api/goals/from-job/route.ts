@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { createGoalFromJob } from "@/lib/goals";
-import { readJson, route } from "@/lib/http";
+import { authed, readJson } from "@/lib/http";
+import { goalLimit } from "@/lib/goals";
 import { startResearch } from "@/lib/research/enqueue";
 
 export const runtime = "nodejs";
@@ -13,14 +14,16 @@ const Body = z.object({
   autoResearch: z.boolean().default(true),
 });
 
-export const POST = route(async (req: Request) => {
+export const POST = authed(async (user, req) => {
   const body = await readJson(req, Body, {
     jobText: "Paste the job description (at least 50 characters, at most 20,000).",
     level: "Pick a level: beginner, intermediate or advanced.",
     minutesPerDay: "Pick between 5 and 240 minutes.",
   });
   if ("response" in body) return body.response;
+  const limited = await goalLimit(user.id);
+  if (limited) return limited;
   const { autoResearch, ...input } = body.data;
-  const id = await createGoalFromJob(input);
+  const id = await createGoalFromJob(user.id, input);
   return Response.json({ id, ...(autoResearch ? await startResearch(id) : { runId: null }) }, { status: 201 });
 });

@@ -6,7 +6,9 @@ export default defineConfig({
     // Hermetic: never hit optional live services from a developer .env (config never overrides already-set vars).
     env: { DATABASE_URL: process.env.TEST_DATABASE_URL ?? "postgres://primer:primer@localhost:5433/primer_test", CRAWL4AI_URL: "", YOUTUBE_API_KEY: "", SEARXNG_URL: "", GITHUB_TOKEN: "", LLM_PROVIDER: "mock", EMBED_MODE: "fake",
       // budgets/sidecars a developer .env may tune (config never overrides already-set vars)
-      MAX_LLM_CALLS: "10", MAX_ANIMATIONS: "3", ENRICH_BATCH: "", ANIMATOR_URL: "", MEDIA_DIR: "", DEEPDIVE_PREGEN: "0" },
+      MAX_LLM_CALLS: "10",
+      // auth: never inherit the dev .env invite code / owner
+      BETTER_AUTH_SECRET: "test-secret-test-secret-test-secret-0123", INVITE_CODE: "", OWNER_EMAIL: "", PUBLIC_URL: "", MAX_ANIMATIONS: "3", ENRICH_BATCH: "", ANIMATOR_URL: "", MEDIA_DIR: "", DEEPDIVE_PREGEN: "0" },
     globalSetup: ["./test/global-setup.ts"],
     environment: "node", testTimeout: 60_000, fileParallelism: false },
 });

@@ -15,14 +15,14 @@ export const DEEPDIVE_FAILED = "Couldn't write this article right now. Try again
 
 export type DeepDiveStatus = "none" | "queued" | "running" | "ready" | "failed";
 
-/** POST: idempotent (queued/running/ready are returned as-is; failed may be retried), DEEPDIVE_DAILY_CAP per 24h. */
-export async function requestDeepDive(itemId: string): Promise<{ status: DeepDiveStatus } | { error: string; code: string; status: 404 | 429 }> {
+/** POST: idempotent (queued/running/ready are returned as-is; failed may be retried), DEEPDIVE_DAILY_CAP new articles per user per 24h. */
+export async function requestDeepDive(itemId: string, userId: string): Promise<{ status: DeepDiveStatus } | { error: string; code: string; status: 404 | 429 }> {
   const client = await pool.connect();
   let enqueue = false;
   let status: DeepDiveStatus;
   try {
     await client.query("BEGIN");
-    await client.query("SELECT pg_advisory_xact_lock(hashtext('deepdive'))"); // serializes the cap check
+    await client.query("SELECT pg_advisory_xact_lock(hashtext('deepdive:' || $1))", [userId]); // serializes this user's cap check
     if (!(await client.query(`SELECT 1 FROM content_items WHERE id = $1`, [itemId])).rowCount) {
       await client.query("ROLLBACK");
       return { error: "We couldn't find that card. It may have been removed.", code: "not_found", status: 404 };
@@ -34,7 +34,7 @@ export async function requestDeepDive(itemId: string): Promise<{ status: DeepDiv
       enqueue = row.status === "queued" && row.pregen;
     } else {
       const { n } = (await client.query<{ n: number }>(
-        `SELECT count(*)::int AS n FROM deepdives WHERE created_at > now() - interval '24 hours' AND NOT pregen`,
+        `SELECT count(*)::int AS n FROM deepdive_requests WHERE user_id = $1 AND created_at > now() - interval '24 hours'`, [userId],
       )).rows[0];
       if (n >= config.DEEPDIVE_DAILY_CAP) {
         await client.query("ROLLBACK");
@@ -45,6 +45,7 @@ export async function requestDeepDive(itemId: string): Promise<{ status: DeepDiv
          ON CONFLICT (item_id) DO UPDATE SET status = 'queued', pregen = false, error = NULL, article = NULL, created_at = now(), updated_at = now()`,
         [itemId],
       );
+      await client.query(`INSERT INTO deepdive_requests (user_id, item_id) VALUES ($1, $2)`, [userId, itemId]);
       status = "queued";
       enqueue = true;
     }

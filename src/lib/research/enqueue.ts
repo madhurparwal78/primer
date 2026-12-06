@@ -1,6 +1,6 @@
 import { PgBoss } from "pg-boss";
 import { config } from "@/lib/config";
-import { q, pool, LOCAL_USER } from "@/lib/db";
+import { q, pool } from "@/lib/db";
 import type { ResearchProgress } from "@/lib/types";
 
 const g = globalThis as typeof globalThis & { __primerBoss?: Promise<PgBoss> };
@@ -51,7 +51,9 @@ export async function requestResearch(goalId: string): Promise<{ runId: string }
   try {
     await client.query("BEGIN");
     // Serializes this user's enqueues so the daily cap can't be raced; the partial unique index backs up the 409.
-    await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [LOCAL_USER]);
+    // The daily cap is per goal owner (routes check the caller owns the goal).
+    const owner = (await client.query<{ user_id: string }>(`SELECT user_id FROM goals WHERE id = $1`, [goalId])).rows[0]?.user_id ?? "";
+    await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [owner]);
     await client.query(REAP_STALE_RUNS_SQL);
     const refused = await (async (): Promise<Refused | null> => {
       const busy = await client.query(`SELECT 1 FROM research_runs WHERE goal_id = $1 AND status IN ('queued', 'running')`, [goalId]);
@@ -67,7 +69,7 @@ export async function requestResearch(goalId: string): Promise<{ runId: string }
       const cap = await client.query<{ n: number }>(
         `SELECT count(*)::int AS n FROM research_runs r JOIN goals g ON g.id = r.goal_id
           WHERE g.user_id = $1 AND r.created_at > now() - interval '24 hours'`,
-        [LOCAL_USER],
+        [owner],
       );
       if (cap.rows[0].n >= config.RESEARCH_DAILY_CAP) {
         return { error: "You've reached today's research limit. Try again tomorrow.", code: "daily_limit", status: 429 };
@@ -121,7 +123,7 @@ export async function startResearch(goalId: string): Promise<{ runId: string | n
  * Where a queued/running run stands: runs ahead of it (one worker processes them in creation order), the goal it waits
  * behind, and an ETA from the median of the last 20 finished runs.
  */
-export async function queueInfo(runId: string): Promise<{ queuePosition?: number; queuedBehind?: string; etaSeconds?: number }> {
+export async function queueInfo(runId: string, viewerId?: string): Promise<{ queuePosition?: number; queuedBehind?: string; etaSeconds?: number }> {
   const [r] = await q<{ status: string; created_at: Date; started_at: Date | null }>(
     `SELECT status, created_at, started_at FROM research_runs WHERE id = $1`, [runId]);
   if (!r) return {};
@@ -134,17 +136,18 @@ export async function queueInfo(runId: string): Promise<{ queuePosition?: number
   if (r.status === "running") {
     return { queuePosition: 0, etaSeconds: Math.max(30, Math.round(typical - (Date.now() - (r.started_at ?? r.created_at).getTime()) / 1000)) };
   }
-  const ahead = await q<{ title: string; status: string; started_at: Date | null }>(
-    `SELECT g.title, r.status, r.started_at FROM research_runs r JOIN goals g ON g.id = r.goal_id
+  // Other learners' goal titles are private: only the viewer's own goals are named.
+  const ahead = await q<{ title: string | null; status: string; started_at: Date | null }>(
+    `SELECT CASE WHEN g.user_id = $2 THEN g.title END AS title, r.status, r.started_at FROM research_runs r JOIN goals g ON g.id = r.goal_id
       WHERE r.status IN ('queued', 'running') AND r.created_at < $1 ORDER BY r.created_at`,
-    [r.created_at],
+    [r.created_at, viewerId ?? null],
   );
   const runningLeft = ahead.filter((a) => a.status === "running")
     .reduce((t, a) => t + Math.max(30, typical - (Date.now() - (a.started_at?.getTime() ?? Date.now())) / 1000), 0);
   const waitingAhead = ahead.filter((a) => a.status === "queued").length;
   return {
     queuePosition: ahead.length + 1,
-    ...(ahead.length ? { queuedBehind: ahead.at(-1)!.title } : {}),
+    ...(ahead.at(-1)?.title ? { queuedBehind: ahead.at(-1)!.title! } : {}),
     etaSeconds: Math.round(runningLeft + (waitingAhead + 1) * typical),
   };
 }

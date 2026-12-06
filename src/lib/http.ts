@@ -1,4 +1,6 @@
 import type { z } from "zod";
+import { q } from "@/lib/db";
+import { currentUser, type SessionUser } from "@/lib/session";
 
 /**
  * API errors are for learners: {error: one plain sentence, code: stable snake_case for the UI}. Technical detail
@@ -43,3 +45,20 @@ export function route<A extends unknown[]>(fn: (...args: A) => Promise<Response>
     }
   };
 }
+
+/** route() + a signed-in user: no session → 401 {error: "Please sign in.", code: "unauthenticated"}. */
+export function authed<C = unknown>(
+  fn: (user: SessionUser, req: Request, ctx: C) => Promise<Response>,
+): (req: Request, ...ctx: unknown extends C ? [ctx?: C] : [ctx: C]) => Promise<Response> {
+  return route(async (req: Request, ...rest: unknown[]) => {
+    const user = await currentUser(req);
+    if (!user) return apiError("unauthenticated", 401, "Please sign in.");
+    return fn(user, req, rest[0] as C);
+  });
+}
+
+export const ownerOnly = () => apiError("owner_only", 403, "Only the owner of this Primer can do that.");
+
+/** The goal exists and belongs to this user. */
+export const ownsGoal = async (userId: string, goalId: string) =>
+  (await q(`SELECT 1 FROM goals WHERE id = $1 AND user_id = $2`, [goalId, userId])).length > 0;

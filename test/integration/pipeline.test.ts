@@ -203,7 +203,7 @@ describe("agentic research pipeline", () => {
   it("job goals: createGoalFromJob stores context; the PLAN prompt includes it and asks for an interview topic", async () => {
     const firstLine = `${TAG}job Senior Backend Engineer, Payments Platform team at ACME Corporation, remote within Europe, full time`;
     const jobText = `\n   \n  ${firstLine}\nWe need strong Rust and PostgreSQL, Kafka streaming, gRPC services and Kubernetes ops.`;
-    const goalId = await createGoalFromJob({ jobText, level: "advanced" });
+    const goalId = await createGoalFromJob(LOCAL_USER, { jobText, level: "advanced" });
     const [goal] = await q<{ title: string; context: string; level: string; has_emb: boolean }>(
       `SELECT title, context, level, embedding IS NOT NULL AS has_emb FROM goals WHERE id = $1`,
       [goalId],

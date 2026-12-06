@@ -1,4 +1,4 @@
-import { q, LOCAL_USER } from "@/lib/db";
+import { q } from "@/lib/db";
 import { REL, mmr } from "@/lib/rag";
 import type { Animation, FeedCandidate, FeedCard, Scene, StoredTopic } from "@/lib/types";
 
@@ -228,9 +228,9 @@ async function topicActivity(goalId: string) {
        FROM interactions i
        LEFT JOIN quiz_questions qq ON qq.id = i.quiz_id
        JOIN goal_items gi ON gi.goal_id = i.goal_id AND gi.item_id = coalesce(i.item_id, qq.item_id)
-      WHERE i.user_id = $1 AND i.goal_id = $2 AND gi.topic IS NOT NULL
+      WHERE i.user_id = (SELECT user_id FROM goals WHERE id = $1) AND i.goal_id = $1 AND gi.topic IS NOT NULL
       GROUP BY gi.topic`,
-    [LOCAL_USER, goalId],
+    [goalId],
   );
 }
 
@@ -256,6 +256,8 @@ export type FeedFilter = { topic?: string; fresh?: boolean; review?: boolean };
  * weakest topics first, with their quizzes. topic / fresh narrow either.
  */
 export async function getFeed(goalId: string, rng = Math.random, filter: FeedFilter = {}): Promise<FeedCard[]> {
+  // A goal's progress is its owner's (routes check the caller owns the goal).
+  const [{ owner } = { owner: "" }] = await q<{ owner: string }>(`SELECT user_id AS owner FROM goals WHERE id = $1`, [goalId]);
   // One pass over this goal's interactions (seen flags + latest like/unlike, save/unsave) instead of per-row subqueries;
   // embeddings are serialized only for the ≤300 picked rows, after the sort (vector → text before a sort was ~6x slower).
   const latest = (a: string, b: string) => `(array_agg(kind ORDER BY created_at DESC, id DESC) FILTER (WHERE kind IN ('${a}', '${b}')))[1] = '${a}'`;
@@ -277,13 +279,13 @@ export async function getFeed(goalId: string, rng = Math.random, filter: FeedFil
        SELECT ${ITEM_COLS}, p.topic, p.relevance, p.liked, p.saved, ci.embedding::text AS emb
          FROM picked p JOIN content_items ci ON ci.id = p.item_id
         ORDER BY p.relevance DESC, p.canonical_url`,
-      [goalId, LOCAL_USER, filter.topic ?? null, filter.fresh ?? false],
+      [goalId, owner, filter.topic ?? null, filter.fresh ?? false],
     ),
     q<{ type: string; s: number }>(
       `SELECT ci.type, sum(CASE WHEN i.kind IN ('like','save','complete') THEN 1 WHEN i.kind IN ('skip','unlike','unsave') THEN -1 ELSE 0 END)::float8 AS s
          FROM interactions i JOIN content_items ci ON ci.id = i.item_id
         WHERE i.user_id = $1 AND i.goal_id = $2 GROUP BY ci.type`,
-      [LOCAL_USER, goalId],
+      [owner, goalId],
     ),
     topicActivity(goalId),
     q<{ topics: StoredTopic[] }>(`SELECT topics FROM goals WHERE id = $1`, [goalId]),
@@ -314,7 +316,7 @@ export async function getFeed(goalId: string, rng = Math.random, filter: FeedFil
       WHERE (v.item_id IS NOT NULL OR qq.item_id = ANY($3::uuid[]))
         AND ($4 OR NOT EXISTS (SELECT 1 FROM interactions a WHERE a.user_id = $1 AND a.quiz_id = qq.id AND a.kind = 'quiz_correct'))
       ORDER BY qq.item_id, qq.id`,
-    [LOCAL_USER, goalId, items.map((c) => c.item.id), filter.review ?? false],
+    [owner, goalId, items.map((c) => c.item.id), filter.review ?? false],
   );
   quizzes.sort((a, b) => Number(b.seen != null) - Number(a.seen != null)); // older reviews ahead of new recall
   return interleave(
@@ -343,7 +345,7 @@ export async function goalAnimations(goalId: string): Promise<Animation[]> {
  * Why a session has no item cards, for the UI's empty state: "empty" (nothing linked yet / nothing seen to review),
  * "none_fresh" (fresh=1 but nothing published in 30 days), "all_seen" (everything already viewed). "no_goal" → 404.
  */
-export async function feedReason(goalId: string, filter: FeedFilter = {}): Promise<"empty" | "all_seen" | "none_fresh" | "no_goal"> {
+export async function feedReason(userId: string, goalId: string, filter: FeedFilter = {}): Promise<"empty" | "all_seen" | "none_fresh" | "no_goal"> {
   const [g] = await q<{ items: number; fresh: number; seen: number }>(
     `SELECT (SELECT count(*)::int FROM goal_items gi JOIN content_items ci ON ci.id = gi.item_id
               WHERE gi.goal_id = g.id AND ($2::text IS NULL OR coalesce(gi.topic, ci.topic) = $2)) AS items,
@@ -352,7 +354,7 @@ export async function feedReason(goalId: string, filter: FeedFilter = {}): Promi
                 AND ci.published_at > now() - interval '30 days') AS fresh,
             (SELECT count(DISTINCT item_id)::int FROM interactions WHERE user_id = $3 AND goal_id = g.id AND kind = 'view') AS seen
        FROM goals g WHERE g.id = $1 AND g.user_id = $3`,
-    [goalId, filter.topic ?? null, LOCAL_USER],
+    [goalId, filter.topic ?? null, userId],
   );
   if (!g) return "no_goal";
   if (!g.items) return "empty";

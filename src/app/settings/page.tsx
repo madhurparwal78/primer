@@ -1,10 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Check, Database, Loader2, Sparkles, TriangleAlert } from "lucide-react";
+import { Check, Database, Loader2, Sparkles, TriangleAlert, UserRound } from "lucide-react";
 import { THEMES, THEME_KEY, type ThemeId } from "@/components/theme";
 import { applyTheme } from "@/components/theme-switcher";
 import { bytes, friendlyError, plural } from "@/components/format";
+import { getMe, type Me } from "@/components/account-menu";
 
 interface Storage { goals?: unknown; items?: unknown; curatedItems?: unknown; deepdives?: unknown; animations?: unknown; mediaBytes?: unknown; dbBytes?: unknown }
 interface Freed { items?: unknown; deepdives?: unknown; animations?: unknown; cacheRows?: unknown; runs?: unknown; bytes?: unknown }
@@ -40,6 +41,8 @@ export default function SettingsPage() {
   const [wiping, setWiping] = useState(false);
   const [wipeMsg, setWipeMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [theme, setTheme] = useState<ThemeId>("system");
+  const [me, setMe] = useState<Me | null | undefined>(undefined);
+  const owner = me?.role === "owner";
 
   const load = useCallback(() => {
     setLoadError(false);
@@ -48,7 +51,9 @@ export default function SettingsPage() {
       .then((d: Storage) => setStorage(d))
       .catch(() => setLoadError(true));
   }, []);
-  useEffect(load, [load]);
+  useEffect(() => { getMe().then(setMe); }, []);
+  // Storage figures and clean up cover the whole instance, so only the owner loads them.
+  useEffect(() => { if (owner) load(); }, [owner, load]);
   useEffect(() => {
     const stored = localStorage.getItem(THEME_KEY);
     if (THEMES.some((t) => t.id === stored)) setTheme(stored as ThemeId);
@@ -81,8 +86,8 @@ export default function SettingsPage() {
     try {
       await postJson("/api/data/wipe", { confirm: CONFIRM });
       setWipeText("");
-      setWipeMsg({ ok: true, text: "All your goals, progress and generated content are deleted." });
-      load();
+      setWipeMsg({ ok: true, text: "Your goals, progress and resume match are deleted." });
+      if (owner) load();
     } catch (err) {
       setWipeMsg({ ok: false, text: (err as Error).message || "Nothing was deleted. Try again." });
     }
@@ -105,7 +110,18 @@ export default function SettingsPage() {
       <title>Settings · Primer</title>
       <h1 className="page-title">Settings</h1>
 
-      <section className="panel" aria-labelledby="storage-h" data-testid="storage-panel">
+      <section className="panel" aria-labelledby="account-h" data-testid="account-panel">
+        <h2 id="account-h"><UserRound size={18} aria-hidden="true" /> Account</h2>
+        {me === undefined ? <div className="skeleton list-skel" aria-busy="true" /> : me ? (
+          <dl className="account-grid">
+            {me.name && <><dt>Name</dt><dd>{me.name}</dd></>}
+            <dt>Email</dt><dd data-testid="account-email">{me.email}</dd>
+            <dt>Role</dt><dd data-testid="account-role">{me.role === "owner" ? "Owner" : "Member"}</dd>
+          </dl>
+        ) : <p className="muted">Not signed in.</p>}
+      </section>
+
+      {owner && <section className="panel" aria-labelledby="storage-h" data-testid="storage-panel">
         <div className="panel-head">
           <h2 id="storage-h"><Database size={18} aria-hidden="true" /> Storage</h2>
           {s && <span className="meta">{bytes(n0(s.mediaBytes) + n0(s.dbBytes))} total</span>}
@@ -132,7 +148,7 @@ export default function SettingsPage() {
           </button>
         </div>
         <p className={cleanMsg?.ok === false ? "error" : "notice"} role="status" data-testid="cleanup-result" hidden={!cleanMsg}>{cleanMsg?.text}</p>
-      </section>
+      </section>}
 
       <section className="panel" aria-labelledby="theme-h">
         <fieldset className="theme-choices">
@@ -150,12 +166,12 @@ export default function SettingsPage() {
 
       <section className="panel danger-zone" aria-labelledby="wipe-h">
         <h2 id="wipe-h"><TriangleAlert size={18} aria-hidden="true" /> Delete all my data</h2>
-        <p>Deletes every goal, your progress, likes, quiz answers, the resume match, and every card, article and explainer Primer generated. The curated library is indexed again on the next start. This cannot be undone.</p>
+        <p>Deletes only your data: your goals, progress, likes, quiz answers and resume match. Cards and articles that no one else uses are removed with them. Other people&apos;s accounts and data are not touched, and your account stays so you can start again. This cannot be undone.</p>
         <form onSubmit={wipe} className="wipe-form">
           <label htmlFor="wipe-input">Type <strong className="mono">{CONFIRM}</strong> to confirm</label>
           <input id="wipe-input" data-testid="wipe-input" value={wipeText} onChange={(e) => setWipeText(e.target.value)} autoComplete="off" spellCheck={false} />
           <button className="btn danger" type="submit" data-testid="wipe-btn" disabled={wipeText !== CONFIRM || wiping}>
-            {wiping ? "Deleting…" : "Delete everything"}
+            {wiping ? "Deleting…" : "Delete my data"}
           </button>
         </form>
         <p className={wipeMsg?.ok === false ? "error" : "notice"} role="status" hidden={!wipeMsg}>{wipeMsg?.text}</p>

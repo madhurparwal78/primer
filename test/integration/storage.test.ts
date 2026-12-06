@@ -14,6 +14,10 @@ import { GET as storageRoute } from "@/app/api/storage/route";
 import { POST as cleanupRoute } from "@/app/api/storage/cleanup/route";
 import { POST as wipeRoute } from "@/app/api/data/wipe/route";
 
+// Route handlers need a session: these tests run as the single-user era's 'local' owner.
+vi.mock("@/lib/session", () => ({ currentUser: async () => ({ id: "local", email: "local@test", name: "Local", role: "owner" }) }));
+
+
 const send = vi.spyOn(PgBoss.prototype, "send").mockResolvedValue("job");
 const TAG = "zstoragetest";
 const ctx = (id: string) => ({ params: Promise.resolve({ id }) });
@@ -119,7 +123,7 @@ describe("POST /api/goals/[id]/reset", () => {
 
 describe("storage", () => {
   it("GET /api/storage reports counts and sizes", async () => {
-    const s = await (await storageRoute()).json();
+    const s = await (await storageRoute(new Request("http://t"))).json();
     for (const k of ["goals", "items", "curatedItems", "deepdives", "animations", "mediaBytes", "dbBytes"]) expect(typeof s[k]).toBe("number");
     expect(s.dbBytes).toBeGreaterThan(0);
     expect(s.items).toBeGreaterThanOrEqual(s.curatedItems);
@@ -183,7 +187,7 @@ describe("read-only media (the app's Docker mount)", () => {
 });
 
 describe("POST /api/data/wipe (test DB only)", () => {
-  it("needs the exact confirmation; removes user data and media, keeps the curated library", async () => {
+  it("needs the exact confirmation; removes the caller's data and media, keeps the curated library", async () => {
     const g = await goal("wipe");
     const i = await item("wipe-item");
     const c = await item("wipe-curated", true);
@@ -200,11 +204,12 @@ describe("POST /api/data/wipe (test DB only)", () => {
     expect((await wipeRoute(new Request("http://t", { method: "POST", body: JSON.stringify({ confirm: "DELETE MY DATA" }) }))).status).toBe(415);
 
     expect(await (await wipeRoute(new Request("http://t", json({ confirm: "DELETE MY DATA" })))).json()).toEqual({ ok: true });
-    expect(await count(`goals`)).toBe(0);
-    expect(await count(`interactions`)).toBe(0);
-    expect(await count(`resumes`)).toBe(0);
-    expect(await count(`research_runs`)).toBe(0);
-    expect(await count(`content_items WHERE NOT curated`)).toBe(0);
+    // only the caller's data: other users' goals (other test files) stay
+    expect(await count(`goals WHERE user_id = $1`, [LOCAL_USER])).toBe(0);
+    expect(await count(`interactions WHERE user_id = $1`, [LOCAL_USER])).toBe(0);
+    expect(await count(`resumes WHERE user_id = $1`, [LOCAL_USER])).toBe(0);
+    expect(await count(`research_runs r WHERE NOT EXISTS (SELECT 1 FROM goals g WHERE g.id = r.goal_id)`)).toBe(0);
+    expect(await count(`content_items WHERE id = $1`, [i])).toBe(0); // only this goal used it: GC'd
     expect(await count(`content_items WHERE curated`)).toBe(curatedBefore);
     expect(await count(`content_items WHERE id = $1`, [c])).toBe(1);
     expect(existsSync(videoFile(anim))).toBe(false);

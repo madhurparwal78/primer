@@ -1,6 +1,6 @@
 import { readdir, stat, unlink } from "node:fs/promises";
 import path from "node:path";
-import { q, pool, LOCAL_USER } from "@/lib/db";
+import { q, pool } from "@/lib/db";
 import { mediaDir } from "@/lib/media";
 import { getBoss } from "@/lib/research/enqueue";
 
@@ -48,12 +48,12 @@ export async function collectGarbage(): Promise<Freed> {
 }
 
 /** Delete a goal (its links, runs, interactions and topic animations cascade), then GC what only it used. null = no such goal. */
-export async function deleteGoal(goalId: string): Promise<Pick<Freed, "items" | "deepdives" | "animations" | "bytes"> | null> {
+export async function deleteGoal(userId: string, goalId: string): Promise<Pick<Freed, "items" | "deepdives" | "animations" | "bytes"> | null> {
   const [g] = await q<{ animations: number; bytes: string }>(
     `WITH a AS (SELECT count(*)::int AS n, coalesce(sum(pg_column_size(a.*)), 0)::bigint AS sz FROM animations a WHERE a.goal_id = $1),
           d AS (DELETE FROM goals g WHERE g.id = $1 AND g.user_id = $2 RETURNING pg_column_size(g.*)::bigint AS sz)
      SELECT (SELECT n FROM a) AS animations, (SELECT sz FROM a) + d.sz AS bytes FROM d`,
-    [goalId, LOCAL_USER],
+    [goalId, userId],
   );
   if (!g) return null;
   const gc = await collectGarbage();
@@ -61,10 +61,10 @@ export async function deleteGoal(goalId: string): Promise<Pick<Freed, "items" | 
 }
 
 /** Forget progress on a goal (views, likes, quiz answers → mastery 0); its content stays. false = no such goal. */
-export async function resetGoal(goalId: string): Promise<boolean> {
-  const [g] = await q(`SELECT 1 FROM goals WHERE id = $1 AND user_id = $2`, [goalId, LOCAL_USER]);
+export async function resetGoal(userId: string, goalId: string): Promise<boolean> {
+  const [g] = await q(`SELECT 1 FROM goals WHERE id = $1 AND user_id = $2`, [goalId, userId]);
   if (!g) return false;
-  await q(`DELETE FROM interactions WHERE goal_id = $1 AND user_id = $2`, [goalId, LOCAL_USER]);
+  await q(`DELETE FROM interactions WHERE goal_id = $1 AND user_id = $2`, [goalId, userId]);
   return true;
 }
 
@@ -74,35 +74,35 @@ export async function mediaBytes(): Promise<number> {
   return sizes.reduce((a, b) => a + b, 0);
 }
 
-export async function storageStats() {
-  const [r] = await q<{ goals: number; items: number; curatedItems: number; deepdives: number; animations: number; dbBytes: string }>(
-    `SELECT (SELECT count(*)::int FROM goals WHERE user_id = $1) AS goals,
-            (SELECT count(*)::int FROM content_items) AS items,
+/** The caller's own counts (items/deep dives/animations reachable from their goals); disk usage only for the owner. */
+export async function storageStats(user: { id: string; role: string }) {
+  const [r] = await q<{ goals: number; items: number; curatedItems: number; deepdives: number; animations: number }>(
+    `WITH mine AS (SELECT DISTINCT gi.item_id FROM goal_items gi JOIN goals g ON g.id = gi.goal_id WHERE g.user_id = $1)
+     SELECT (SELECT count(*)::int FROM goals WHERE user_id = $1) AS goals,
+            (SELECT count(*)::int FROM mine) AS items,
             (SELECT count(*)::int FROM content_items WHERE curated) AS "curatedItems",
-            (SELECT count(*)::int FROM deepdives) AS deepdives,
-            (SELECT count(*)::int FROM animations) AS animations,
-            pg_database_size(current_database()) AS "dbBytes"`,
-    [LOCAL_USER],
+            (SELECT count(*)::int FROM deepdives d JOIN mine m ON m.item_id = d.item_id) AS deepdives,
+            (SELECT count(*)::int FROM animations a
+              WHERE a.goal_id IN (SELECT id FROM goals WHERE user_id = $1) OR a.item_id IN (SELECT item_id FROM mine)) AS animations`,
+    [user.id],
   );
-  return { ...r, mediaBytes: await mediaBytes(), dbBytes: Number(r.dbBytes) };
+  if (user.role !== "owner") return r;
+  const [{ dbBytes }] = await q<{ dbBytes: string }>(`SELECT pg_database_size(current_database()) AS "dbBytes"`);
+  return { ...r, mediaBytes: await mediaBytes(), dbBytes: Number(dbBytes) };
 }
 
 /**
- * Remove everything the learner created: goals (runs, links, topic animations cascade), interactions, resume, every
- * non-curated item (deep dives, quizzes, article animations cascade), all deep dives/animations, the search cache and
- * media files. The curated library stays.
+ * Remove everything this user created: goals (runs, links, topic animations cascade), interactions, resume, deep-dive
+ * requests; then GC drops content no remaining goal uses. Other users' data and the curated library stay.
  */
-export async function wipeAll(): Promise<void> {
+export async function wipeUser(userId: string): Promise<void> {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    await client.query(`DELETE FROM interactions WHERE user_id = $1`, [LOCAL_USER]);
-    await client.query(`DELETE FROM goals WHERE user_id = $1`, [LOCAL_USER]);
-    await client.query(`DELETE FROM resumes WHERE user_id = $1`, [LOCAL_USER]);
-    await client.query(`DELETE FROM content_items WHERE NOT curated`);
-    await client.query(`DELETE FROM deepdives`);
-    await client.query(`DELETE FROM animations`);
-    await client.query(`DELETE FROM query_cache`);
+    await client.query(`DELETE FROM interactions WHERE user_id = $1`, [userId]);
+    await client.query(`DELETE FROM goals WHERE user_id = $1`, [userId]);
+    await client.query(`DELETE FROM resumes WHERE user_id = $1`, [userId]);
+    await client.query(`DELETE FROM deepdive_requests WHERE user_id = $1`, [userId]);
     await client.query("COMMIT");
   } catch (e) {
     await client.query("ROLLBACK");
@@ -110,5 +110,5 @@ export async function wipeAll(): Promise<void> {
   } finally {
     client.release();
   }
-  await sweepMedia();
+  await collectGarbage();
 }
