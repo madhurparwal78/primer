@@ -1,5 +1,6 @@
 "use client";
 
+import { QaThrow, ErrorView } from "@/components/error-view";
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
@@ -15,11 +16,13 @@ export default function QuestionsPage() {
   const [title, setTitle] = useState("");
   const [questions, setQuestions] = useState<InterviewQuestion[] | null>(null);
   const [failed, setFailed] = useState(false);
+  const [forbidden, setForbidden] = useState(false);
   const [cat, setCat] = useState<QuestionCategory | "all">("all");
 
   const load = useCallback(async () => {
     try {
       const r = await fetch(`/api/goals/${id}/questions`);
+      if (r.status === 403 || r.status === 404) { setForbidden(true); return; }
       if (!r.ok) throw new Error(String(r.status));
       setQuestions(readQuestions(((await r.json()) as { questions?: unknown }).questions));
       setFailed(false);
@@ -42,8 +45,10 @@ export default function QuestionsPage() {
   for (const q of questions ?? []) counts.set(q.category, (counts.get(q.category) ?? 0) + 1);
   const shown = (questions ?? []).filter((q) => cat === "all" || q.category === cat);
 
+  if (forbidden) return <ErrorView kind="forbidden" title="These questions are not yours to see" body="Practice questions are private to the account that asked for them." homeLabel="My goals" />;
   return (
     <div className="questions-page">
+      <QaThrow />
       <title>{`Practice questions${title ? ` · ${title}` : ""} · Primer`}</title>
       <Link href={`/goals/${id}`} className="back-link"><ArrowLeft size={16} aria-hidden="true" /> {title || "Back to goal"}</Link>
       <h1 className="page-title">Practice questions</h1>

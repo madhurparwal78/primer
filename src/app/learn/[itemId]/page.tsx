@@ -12,6 +12,7 @@ import { MermaidDiagram } from "@/components/mermaid-diagram";
 import { sourceLabel } from "@/components/source-label";
 import type { PlayerSlide } from "@/components/slide-player";
 import { clean, cleanAll } from "@/components/text";
+import { QaThrow } from "@/components/error-view";
 
 // The player and scene engine (KaTeX) are split out of the first load; the stage-sized skeleton avoids a layout jump.
 const SlidePlayer = dynamic(() => import("@/components/slide-player").then((m) => m.SlidePlayer), {
@@ -93,6 +94,7 @@ export default function ArticlePage() {
 
   return (
     <article className="article">
+      <QaThrow />
       <Link href={backHref} className="back-link"><ArrowLeft size={16} aria-hidden="true" /> {goalId ? "Back to feed" : "Home"}</Link>
 
       {problem === "missing" ? (

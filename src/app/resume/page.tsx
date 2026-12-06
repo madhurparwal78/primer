@@ -1,9 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useId, useState } from "react";
+import { QaThrow } from "@/components/error-view";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import Link from "next/link";
 import { ArrowDown, ArrowUp, Download, Plus, X } from "lucide-react";
 import { ResumeTailor, type Version } from "@/components/resume-tailor";
+import { ResumeImport } from "@/components/resume-import";
 
 interface Entry { company: string; title: string; location: string; start: string; end: string; bullets: string[] }
 interface Edu { school: string; degree: string; start: string; end: string; details: string }
@@ -12,6 +14,7 @@ interface LinkItem { label: string; url: string }
 interface Resume {
   name: string; headline: string; email: string; phone: string; location: string;
   links: LinkItem[]; summary: string; experience: Entry[]; education: Edu[]; skills: string[]; projects: Project[];
+  skillGroups?: { functional: string[]; technical: string[] };
 }
 interface GoalRow { id: string; title: string; isJob?: unknown }
 
@@ -51,6 +54,8 @@ function normalize(v: unknown): Resume {
     education: arr(o.education).map((e) => ({ school: s(e.school), degree: s(e.degree), start: s(e.start), end: s(e.end), details: s(e.details) })),
     skills: strs(o.skills),
     projects: arr(o.projects).map((p) => ({ name: s(p.name), url: s(p.url), bullets: strs(p.bullets) })),
+    ...(o.skillGroups && typeof o.skillGroups === "object"
+      ? { skillGroups: { functional: strs((o.skillGroups as Record<string, unknown>).functional), technical: strs((o.skillGroups as Record<string, unknown>).technical) } } : {}),
   };
 }
 
@@ -143,7 +148,13 @@ function Preview({ r }: { r: Resume }) {
               ))}
             </>
           )}
-          {r.skills.length > 0 && (<><h3>Skills</h3><p>{r.skills.join(", ")}</p></>)}
+          {r.skillGroups && (r.skillGroups.functional.length > 0 || r.skillGroups.technical.length > 0) ? (
+            <>
+              <h3>Skills</h3>
+              {r.skillGroups.functional.length > 0 && <p><strong>Functional competencies:</strong> {r.skillGroups.functional.join(" | ")}</p>}
+              {r.skillGroups.technical.length > 0 && <p><strong>Technical tools:</strong> {r.skillGroups.technical.join(" | ")}</p>}
+            </>
+          ) : r.skills.length > 0 && (<><h3>Skills</h3><p>{r.skills.join(", ")}</p></>)}
           {proj.length > 0 && (
             <>
               <h3>Projects</h3>
@@ -226,6 +237,22 @@ export default function ResumePage() {
     if (vid) openVersion({ id: vid, name: "Tailored version", goalId: null, createdAt: "" });
   }, [openVersion]);
 
+  // Import review: the draft sits in the editor unsaved (autosave paused) until "Save as my resume" or "Discard".
+  const [review, setReview] = useState<{ prev: Resume; prevSkills: string; replaces: boolean; warnings: string[] } | null>(null);
+  const [scratch, setScratch] = useState(false);
+  const cur = useRef({ r, skillsText });
+  cur.current = { r, skillsText };
+  const hasContent = (x: Resume) => !!(x.name || x.summary || x.experience.length || x.education.length || x.skills.length || x.projects.length);
+  const onDraft = useCallback((draft: unknown, warnings: string[]) => {
+    const { r: prev, skillsText: prevSkills } = cur.current;
+    const n = normalize(draft);
+    setReview({ prev, prevSkills, replaces: hasContent(prev), warnings });
+    setR(n);
+    setSkillsText(n.skills.join(", "));
+    setStatus("idle");
+    window.scrollTo({ top: 0 });
+  }, []);
+
   const update = (patch: Partial<Resume>) => { setStatus("dirty"); setR((x) => ({ ...x, ...patch })); };
   // Removing an entry is instant but reversible: a toast offers Undo for 8 seconds (autosave picks up either state).
   const [undo, setUndo] = useState<{ label: string; prev: Resume } | null>(null);
@@ -250,10 +277,10 @@ export default function ResumePage() {
 
   // Debounced autosave: 800ms after the last edit.
   useEffect(() => {
-    if (status !== "dirty") return;
+    if (status !== "dirty" || review) return;
     const t = setTimeout(() => save(r), 800);
     return () => clearTimeout(t);
-  }, [r, status, save]);
+  }, [r, status, save, review]);
 
   async function checkMatch() {
     if (!goalId) return;
@@ -279,6 +306,7 @@ export default function ResumePage() {
 
   return (
     <div className="resume-page">
+      <QaThrow />
       <div className="no-print">
         <h1>Resume</h1>
         <p className="lede">
@@ -295,7 +323,31 @@ export default function ResumePage() {
         </div>
       )}
 
-      {loaded === "ok" && (
+      {loaded === "ok" && review && (
+        <div className="import-review no-print" role="region" aria-label="Imported resume" data-testid="import-review">
+          <strong>Check everything before saving</strong>
+          <p>We filled the editor from your file. Read each section, fix anything we got wrong, then save.{review.replaces ? " Saving replaces your current resume; tailored versions are not touched." : ""}</p>
+          {review.warnings.length > 0 && <ul>{review.warnings.slice(0, 6).map((w, i) => <li key={i}>{w}</li>)}</ul>}
+          <div className="row">
+            <button type="button" className="btn primary" data-testid="resume-import-save" onClick={async () => { await save(r); setReview(null); }}>Save as my resume</button>
+            <button type="button" className="btn" data-testid="resume-import-discard" onClick={() => { setR(review.prev); setSkillsText(review.prevSkills); setReview(null); setStatus("idle"); }}>Discard</button>
+          </div>
+        </div>
+      )}
+      {loaded === "ok" && !review && !hasContent(r) && !scratch ? (
+        <section className="panel start-resume no-print" aria-labelledby="start-h">
+          <h2 id="start-h">Start with the resume you already have</h2>
+          <ResumeImport onDraft={onDraft} big />
+          <button type="button" className="btn ghost" onClick={() => setScratch(true)} data-testid="resume-scratch">Start from scratch</button>
+        </section>
+      ) : loaded === "ok" && !review && (
+        <details className="more import-more no-print">
+          <summary>Import from a file</summary>
+          <ResumeImport onDraft={onDraft} />
+        </details>
+      )}
+
+      {loaded === "ok" && !review && (
         <ResumeTailor preselectGoal={params.goal} appId={params.app}
           beforeStart={async () => { if (status === "dirty" || status === "error") await save(r); }}
           onOpen={(v) => openVersion(v)} onPrint={(v) => openVersion(v, true)} />
@@ -427,7 +479,7 @@ export default function ResumePage() {
 
           <aside className="resume-side" aria-label="Preview and tools">
             <div className="resume-toolbar no-print">
-              <span className="save-status" data-state={status} data-testid="resume-save-status" role="status">{statusText}</span>
+              <span className="save-status" data-state={status} data-testid="resume-save-status" role="status">{review ? "Imported, not saved yet" : statusText}</span>
               {status === "error" && <button type="button" className="btn" onClick={() => save(r)}>Retry</button>}
               <button type="button" className="btn primary" data-testid="resume-print" onClick={() => window.print()}><Download size={16} aria-hidden="true" /> {viewing ? "Download this version" : "Download PDF"}</button>
             </div>

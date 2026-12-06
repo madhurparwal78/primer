@@ -8,6 +8,8 @@ import { NavLink } from "@/components/nav-link";
 import { ThemeSwitcher } from "@/components/theme-switcher";
 import { AccountMenu } from "@/components/account-menu";
 import { themeBootScript } from "@/components/theme";
+import { NetStatus } from "@/components/net-status";
+import { QaThrow } from "@/components/error-view";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -47,6 +49,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             <AccountMenu />
           </nav>
         </header>
+        <NetStatus />
+        <QaThrow at="root" />
         <main className="container">{children}</main>
         <footer className="site-footer">
           <p>Primer · self-hosted · AGPL-3.0</p>

@@ -37,7 +37,11 @@ export function readQuestion(v: unknown): InterviewQuestion | null {
 }
 export const readQuestions = (v: unknown) => (Array.isArray(v) ? v.map(readQuestion).filter((q): q is InterviewQuestion => !!q) : []);
 
-export function readTailor(v: unknown): TailorResult | null {
+export type Keyword = { term: string; priority: number; inResume: boolean };
+export type TailorV2 = TailorResult & { keywords: Keyword[]; skillsSection: { functional: string[]; technical: string[] } | null };
+export const PLACEHOLDER = "[add metric]";
+
+export function readTailor(v: unknown): TailorV2 | null {
   const o = obj(v);
   if (!("scoreBefore" in o)) return null;
   const sum = obj(o.summary);
@@ -52,6 +56,11 @@ export function readTailor(v: unknown): TailorResult | null {
     })),
     skillsToAdd: strs(o.skillsToAdd, 30),
     gaps: strs(o.gaps, 20),
+    keywords: (Array.isArray(o.keywords) ? o.keywords : []).map(obj).filter((k) => s(k.term))
+      .map((k, i) => ({ term: s(k.term), priority: num(k.priority) || i + 1, inResume: k.inResume === true }))
+      .sort((a, b) => a.priority - b.priority).slice(0, 15),
+    skillsSection: o.skillsSection && typeof o.skillsSection === "object"
+      ? { functional: strs(obj(o.skillsSection).functional, 20), technical: strs(obj(o.skillsSection).technical, 30) } : null,
   };
 }
 

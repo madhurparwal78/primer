@@ -29,6 +29,8 @@ function installUnauthorizedRedirect() {
   const orig = window.fetch.bind(window);
   window.fetch = async (input, init) => {
     const res = await orig(input, init);
+    // 429 anywhere: one shared "Slow down" notice (components/net-status.tsx) instead of a check in every caller.
+    if (res.status === 429) window.dispatchEvent(new CustomEvent("primer:rate-limited", { detail: Number(res.headers.get("retry-after")) || 30 }));
     if (res.status === 401) {
       const url = new URL(typeof input === "string" || input instanceof URL ? input.toString() : input.url, location.href);
       if (url.origin === location.origin && url.pathname.startsWith("/api/") && !/^\/api\/(auth\/|me$)/.test(url.pathname)

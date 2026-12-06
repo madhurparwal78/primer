@@ -1,5 +1,6 @@
 "use client";
 
+import { QaThrow } from "@/components/error-view";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
@@ -218,6 +219,7 @@ export default function FeedPage() {
           {filterChip}
           <span className="meta" aria-label={`Card ${current + 1} of ${total}`}>{current + 1} / {total}</span>
         </nav>
+        <QaThrow />
         <title>{`${goalTitle || "Feed"} · Feed`}</title>
         <h1 className="sr-only">Learning feed{topic ? `: ${topic}` : fresh ? ": new this month" : review ? ": review" : ""}</h1>
       </header>

@@ -1,5 +1,6 @@
 "use client";
 
+import { QaThrow, ErrorView } from "@/components/error-view";
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
@@ -191,7 +192,7 @@ export default function GoalPage() {
   const { id } = useParams<{ id: string }>();
   const router = useRouter();
   const [data, setData] = useState<GoalData | null>(null);
-  const [loadState, setLoadState] = useState<"loading" | "ok" | "missing" | "error">("loading");
+  const [loadState, setLoadState] = useState<"loading" | "ok" | "missing" | "error" | "forbidden">("loading");
   const [run, setRun] = useState<Run | null>(null);
   const [msg, setMsg] = useState("");
   const [notice, setNotice] = useState("");
@@ -204,6 +205,7 @@ export default function GoalPage() {
     try {
       const r = await fetch(`/api/goals/${id}`);
       if (r.status === 404) { setLoadState("missing"); return; }
+      if (r.status === 403) { setLoadState("forbidden"); return; }
       if (!r.ok) throw new Error(String(r.status));
       const d = (await r.json()) as GoalData;
       setData(d);
@@ -268,6 +270,9 @@ export default function GoalPage() {
   if (loadState === "loading") {
     return <div className="goal-page" aria-busy="true"><div className="skeleton hero-skel" /><div className="skeleton list-skel" /></div>;
   }
+  if (loadState === "forbidden") {
+    return <ErrorView kind="forbidden" title="This belongs to another account" body="Goals are private to the account that made them. Sign in with that account, or open one of yours." homeLabel="My goals" />;
+  }
   if (loadState === "missing" || loadState === "error" || !data) {
     return (
       <div className="error-box" role="alert">
@@ -294,6 +299,7 @@ export default function GoalPage() {
 
   return (
     <div className="goal-page">
+      <QaThrow />
       <title>{`${clean(goal.title)} · Primer`}</title>
       <div className="goal-top">
         <Link href="/" className="back-link"><ArrowLeft size={16} aria-hidden="true" /> All goals</Link>

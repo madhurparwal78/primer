@@ -1,5 +1,6 @@
 "use client";
 
+import { QaThrow } from "@/components/error-view";
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { ExternalLink, FileText, Loader2, MessagesSquare, Pencil, Plus, Trash2 } from "lucide-react";
@@ -61,6 +62,7 @@ export default function JobsPage() {
 
   return (
     <div className="jobs-page">
+      <QaThrow />
       <title>Jobs · Primer</title>
       <div className="jobs-head">
         <div>

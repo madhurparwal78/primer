@@ -2,21 +2,23 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { BookOpen, Check, ExternalLink, Loader2, Printer, Trash2, X } from "lucide-react";
+import { BookOpen, Check, CircleDashed, ExternalLink, Loader2, Printer, Trash2, X } from "lucide-react";
 import type { TailorResult } from "@/lib/types";
-import { goalKind, learnGoal, readTailor, send } from "@/components/careers";
+import type { TailorV2 } from "@/components/careers";
+import { PLACEHOLDER, goalKind, learnGoal, readTailor, send } from "@/components/careers";
 import { friendlyError } from "@/components/format";
 import { clean } from "@/components/text";
 
 interface GoalRow { id: string; title: string; kind?: unknown; isJob?: unknown }
 export interface Version { id: string; name: string; goalId: string | null; createdAt: string }
 type Job = { id: string; goalId: string; title: string };
-type Phase = { s: "idle" } | { s: "running"; job: Job; since: number } | { s: "done"; job: Job; r: TailorResult } | { s: "failed"; msg: string };
+type Phase = { s: "idle" } | { s: "running"; job: Job; since: number } | { s: "done"; job: Job; r: TailorV2 } | { s: "failed"; msg: string };
 
 const JOB_KEY = "primer:tailor-job";
 const digits = (t: string) => new Set(t.match(/\d+(?:[.,]\d+)?/g) ?? []);
 /** "Safe" = rewording only: no number appears that the original bullet did not have, and it is not much longer. */
 const isSafe = (b: TailorResult["bullets"][number]) => {
+  if (b.after.includes(PLACEHOLDER)) return false;
   const had = digits(b.before);
   return [...digits(b.after)].every((d) => had.has(d)) && b.after.length <= b.before.length * 1.6 + 20;
 };
@@ -163,7 +165,7 @@ function Running({ since, title, onCancel }: { since: number; title: string; onC
 }
 
 function TailorView({ jobId, title, r, appId, onSaved, onReset }: {
-  jobId: string; title: string; r: TailorResult; appId?: string | null; onSaved: () => void; onReset: () => void;
+  jobId: string; title: string; r: TailorV2; appId?: string | null; onSaved: () => void; onReset: () => void;
 }) {
   const [accept, setAccept] = useState<Set<number>>(() => new Set());
   const [summary, setSummary] = useState(false);
@@ -171,15 +173,22 @@ function TailorView({ jobId, title, r, appId, onSaved, onReset }: {
   const [name, setName] = useState(() => `${title} · ${new Date().toLocaleDateString("en-US", { month: "short", day: "numeric" })}`.slice(0, 80));
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [fills, setFills] = useState<Record<number, string>>({});
+  const needsFill = (i: number) => r.bullets[i].after.includes(PLACEHOLDER) && !(fills[i] ?? "").trim();
+  const finalText = (i: number) => r.bullets[i].after.split(PLACEHOLDER).join((fills[i] ?? "").trim());
   const [learn, setLearn] = useState<Record<string, string | "busy" | "error">>({});
 
   const set = (i: number, on: boolean) => setAccept((s) => { const n = new Set(s); if (on) n.add(i); else n.delete(i); return n; });
   const safe = r.bullets.map((b, i) => (isSafe(b) ? i : -1)).filter((i) => i >= 0);
 
   async function save() {
+    if ([...accept].some(needsFill)) { setMsg({ ok: false, text: "Fill in every [add metric] you accepted, or reject that suggestion." }); return; }
     setSaving(true);
     setMsg(null);
-    const { ok, data } = await send<{ versionId?: string }>(`/api/resume/tailor/${jobId}/apply`, "POST", { accept: [...accept].sort((a, b) => a - b), summary, skills, name: name.trim() || undefined });
+    const { ok, data } = await send<{ versionId?: string }>(`/api/resume/tailor/${jobId}/apply`, "POST", {
+      accept: [...accept].sort((a, b) => a - b), summary, skills, name: name.trim() || undefined,
+      edits: Object.fromEntries([...accept].filter((i) => r.bullets[i].after.includes(PLACEHOLDER)).map((i) => [String(i), finalText(i)])),
+    });
     setSaving(false);
     if (!ok || !data.versionId) { setMsg({ ok: false, text: friendlyError(data.error, "Could not save this version. Try again.") }); return; }
     if (appId) await send(`/api/applications/${appId}`, "PATCH", { resumeVersionId: data.versionId });
@@ -204,7 +213,19 @@ function TailorView({ jobId, title, r, appId, onSaved, onReset }: {
         <p className="meta">{gain > 0 ? `Up to +${gain} if you accept every suggestion.` : "Your resume already covers what this job asks for."}</p>
       </div>
 
-      {r.missingKeywords.length > 0 && (
+      {r.keywords.length > 0 ? (
+        <div>
+          <h3>What this job asks for <span className="meta">most important first</span></h3>
+          <ol className="kw-rank" data-testid="tailor-keywords">
+            {r.keywords.map((k) => (
+              <li key={k.term} data-in={k.inResume || undefined}>
+                {k.inResume ? <Check size={16} aria-hidden="true" /> : <CircleDashed size={16} aria-hidden="true" />}
+                <span>{k.term}</span><small>{k.inResume ? "on your resume" : "missing"}</small>
+              </li>
+            ))}
+          </ol>
+        </div>
+      ) : r.missingKeywords.length > 0 && (
         <div><h3>Missing keywords</h3><ul className="kw kw-miss">{r.missingKeywords.map((k) => <li key={k}>{k}</li>)}</ul></div>
       )}
 
@@ -235,10 +256,19 @@ function TailorView({ jobId, title, r, appId, onSaved, onReset }: {
       {r.summary && (
         <div className="diff-block">
           <label className="toggle"><input type="checkbox" checked={summary} onChange={(e) => setSummary(e.target.checked)} data-testid="tailor-summary" /><span>Use the reworded summary</span></label>
-          <p className="diff"><del>{r.summary.before || "(no summary)"}</del><ins>{r.summary.after}</ins></p>
+          <p className="diff lines"><del>{r.summary.before || "(no summary)"}</del><ins data-testid="tailor-summary-after">{r.summary.after}</ins></p>
         </div>
       )}
-      {r.skillsToAdd.length > 0 && (
+      {r.skillsSection && (r.skillsSection.functional.length > 0 || r.skillsSection.technical.length > 0) ? (
+        <div className="diff-block">
+          <label className="toggle"><input type="checkbox" checked={skills} onChange={(e) => setSkills(e.target.checked)} data-testid="tailor-skills" /><span>Use this skills section</span></label>
+          <dl className="skill-groups" data-testid="tailor-skill-groups">
+            {r.skillsSection.functional.length > 0 && <div><dt>Functional competencies</dt><dd>{r.skillsSection.functional.join(" | ")}</dd></div>}
+            {r.skillsSection.technical.length > 0 && <div><dt>Technical tools</dt><dd>{r.skillsSection.technical.join(" | ")}</dd></div>}
+          </dl>
+          <p className="meta">Only skills your resume already shows, in the order this job cares about.</p>
+        </div>
+      ) : r.skillsToAdd.length > 0 && (
         <div className="diff-block">
           <label className="toggle"><input type="checkbox" checked={skills} onChange={(e) => setSkills(e.target.checked)} data-testid="tailor-skills" /><span>Add skills your resume already shows</span></label>
           <ul className="kw">{r.skillsToAdd.map((k) => <li key={k}>{k}</li>)}</ul>
@@ -258,11 +288,20 @@ function TailorView({ jobId, title, r, appId, onSaved, onReset }: {
               return (
                 <li key={i} data-accepted={on || undefined}>
                   <p className="meta">{b.section === "projects" ? "Project" : "Experience"} {b.entry + 1}, bullet {b.index + 1}{!isSafe(b) && <span className="warn"> · adds a number, check it is true</span>}</p>
-                  <p className="diff"><del>{b.before}</del><ins>{b.after}</ins></p>
+                  <p className="diff"><del>{b.before}</del>
+                    <ins>{b.after.includes(PLACEHOLDER) ? b.after.split(PLACEHOLDER).map((part, k, all) => (
+                      <span key={k}>{part}{k < all.length - 1 && (
+                        <input className="fill" value={fills[i] ?? ""} placeholder="add metric" size={Math.max(10, (fills[i] ?? "").length + 1)}
+                          aria-label={`Metric for suggestion ${i + 1}, only if true`} data-testid={`tailor-fill-${i}`}
+                          onChange={(e) => { const v = e.target.value; setFills((f) => ({ ...f, [i]: v })); if (!v.trim()) set(i, false); }} />
+                      )}</span>
+                    )) : b.after}</ins>
+                  </p>
+                  {b.after.includes(PLACEHOLDER) && <p className="meta">Type a real number you can back up, or reject this one. Primer will not guess it.</p>}
                   {b.reason && <p className="reason">{b.reason}</p>}
                   {b.keywordsAdded.length > 0 && <ul className="kw">{b.keywordsAdded.map((k) => <li key={k}>{k}</li>)}</ul>}
                   <div className="seg" role="group" aria-label={`Suggestion ${i + 1}`}>
-                    <button type="button" aria-pressed={on} data-testid={`tailor-accept-${i}`} onClick={() => set(i, true)}><Check size={16} aria-hidden="true" /> Accept</button>
+                    <button type="button" aria-pressed={on} data-testid={`tailor-accept-${i}`} disabled={needsFill(i)} title={needsFill(i) ? "Fill in the metric first" : undefined} onClick={() => set(i, true)}><Check size={16} aria-hidden="true" /> Accept</button>
                     <button type="button" aria-pressed={!on} data-testid={`tailor-reject-${i}`} onClick={() => set(i, false)}><X size={16} aria-hidden="true" /> Reject</button>
                   </div>
                 </li>
