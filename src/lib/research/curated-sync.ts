@@ -2,6 +2,7 @@ import { q, toVec } from "@/lib/db";
 import { embed } from "@/lib/embed";
 import { canonicalUrl } from "@/lib/url";
 import { CURATED_SOURCES, fetchCurated } from "@/lib/connectors/curated";
+import { fetch3b1bVideos } from "@/lib/connectors/threeb1b";
 
 /** Pull curated GitHub lists into content_items. No LLM. */
 export async function syncCurated(): Promise<number> {
@@ -38,5 +39,30 @@ export async function syncCurated(): Promise<number> {
       added += rows.length;
     }
   }
-  return added;
+  return added + (await sync3b1b());
+}
+
+/**
+ * 3Blue1Brown videos (official YouTube embeds). The transcript only shapes the embedding; the stored summary is our
+ * own one-liner, so no unlicensed caption text is kept.
+ */
+export async function sync3b1b(): Promise<number> {
+  let videos;
+  try {
+    const known = await q<{ canonical_url: string }>(`SELECT canonical_url FROM content_items WHERE source = 'youtube:3b1b'`);
+    videos = await fetch3b1bVideos(new Set(known.map((r) => r.canonical_url)));
+  } catch (e) {
+    console.warn("[curated-sync] 3b1b failed:", e);
+    return 0;
+  }
+  if (!videos.length) return 0;
+  const vecs = await embed(videos.map((v) => `${v.title} ${v.text}`));
+  const rows = await q(
+    `INSERT INTO content_items (type, canonical_url, external_id, title, summary, source, topic, quality, curated, attribution, embedding)
+     SELECT 'video', t.url, t.id, t.title, '3Blue1Brown animated explainer: ' || t.title, 'youtube:3b1b', t.topic, 0.9, true, '3Blue1Brown', t.emb::vector
+       FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[]) AS t(url, id, title, topic, emb)
+     ON CONFLICT (canonical_url) DO NOTHING RETURNING id`,
+    [videos.map((v) => v.url), videos.map((v) => v.externalId!), videos.map((v) => v.title), videos.map((v) => v.topicHint ?? null), vecs.map(toVec)],
+  );
+  return rows.length;
 }

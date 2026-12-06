@@ -24,6 +24,8 @@ On first start the worker indexes resource links from these lists and checks the
 
 free-programming-books (subjects, courses), build-your-own-x, coding-interview-university, system-design-primer, awesome-python, the-book-of-secret-knowledge, ossu/computer-science, awesome-llm-apps, tech-interview-handbook, free-for-dev, papers-we-love, every-programmer-should-know.
 
+**3Blue1Brown videos (no API key):** every video listed in [3b1b/captions](https://github.com/3b1b/captions) is indexed for matching. The transcript only shapes the search vector and is never stored or shown; the feed plays the official YouTube embed.
+
 ## Run it
 
 Requirements: Docker, plus either [Ollama](https://ollama.com) or an API key.
@@ -53,7 +55,7 @@ npm run dev                     # terminal 2
 ## Sources and compliance
 
 - **arXiv:** one request at a time, at least 3 seconds apart, per worker. Metadata (CC0) only. Items link to the arXiv abstract page; PDFs are never downloaded or stored. Thank you to arXiv for use of its open access interoperability. Primer is not endorsed by arXiv.
-- **YouTube** (optional, your own key): official embeds only (`youtube-nocookie.com`, no autoplay). A daily job deletes YouTube items older than 30 days and search-cache entries older than 7 days.
+- **YouTube** (optional, your own key): official embeds only (`youtube-nocookie.com`, no autoplay). A daily job deletes YouTube API items older than 30 days and search-cache entries older than 7 days.
 - **Web pages** (optional crawl4ai): robots.txt is honoured, and only public `http(s)` hosts are fetched.
 - **Curated lists:** see above. Nothing is copied from lists without a license.
 - **Single-user local mode:** there is no authentication. Compose binds every port to `127.0.0.1`; don't expose the app to the internet as is.

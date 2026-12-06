@@ -12,7 +12,7 @@ await boss.work<{ runId: string }>("research", async ([job]) => runResearch(job.
 await boss.work("curated-sync", async () => syncCurated());
 // YouTube ToS: drop rows not refreshed within 30 days, and raw API responses past the 7-day cache TTL.
 await boss.work("youtube-purge", async () => {
-  await q(`DELETE FROM content_items WHERE source = 'youtube' AND fetched_at < now() - interval '30 days'`);
+  await q(`DELETE FROM content_items WHERE source IN ('youtube', 'youtube:explainer') AND fetched_at < now() - interval '30 days'`);
   await q(`DELETE FROM query_cache WHERE fetched_at < now() - interval '7 days'`);
   await q(REAP_STALE_RUNS_SQL);
 });

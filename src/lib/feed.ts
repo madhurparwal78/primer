@@ -15,7 +15,7 @@ export function score(c: FeedCandidate, affinity: Record<string, number>, now = 
     : 0.3;
   const weakTopic = mastery && c.topic ? 1 - clamp01(mastery[c.topic] ?? 0) : 0;
   return 0.45 * c.relevance + 0.15 * fresh + 0.15 * c.quality + 0.15 * clamp01(affinity[c.type] ?? 0.5) + 0.1 * (c.curated ? 1 : 0) +
-    0.1 * weakTopic + (c.keyPoints?.length ? 0.05 : 0) + (c.source === "youtube:explainer" ? 0.05 : 0);
+    0.1 * weakTopic + (c.keyPoints?.length ? 0.05 : 0) + (c.source === "youtube:explainer" || c.source === "youtube:3b1b" ? 0.05 : 0);
 }
 
 /** Exposure × Laplace-smoothed recall accuracy, 0..1. Unseen topic = 0. Reveal-card got_it/not_yet weigh like quiz right/wrong. */
