@@ -38,6 +38,7 @@ const Env = z.object({
   BETTER_AUTH_SECRET: opt,                                  // required in production
   INVITE_CODE: opt,                                         // set = signup needs this code
   OWNER_EMAIL: opt,                                         // first signup with this email owns the instance + the old 'local' data
+  IMPORT_DAILY_CAP: z.coerce.number().int().default(10),   // resume file imports per user per 24h (1 LLM call each)
   TAILOR_DAILY_CAP: z.coerce.number().int().default(10),   // resume tailoring jobs per user per 24h (1 LLM call each)
   MAX_GOALS_PER_USER: z.coerce.number().int().default(20),
   ENRICH_BATCH: opt.pipe(z.coerce.number<string | undefined>().int().positive().optional()), // default: 8 for ollama, else 20

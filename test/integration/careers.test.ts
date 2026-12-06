@@ -155,6 +155,9 @@ describe("resume tailoring", () => {
     result = body.result;
     const afters = result.bullets.map((b) => b.after).join("\n") + (result.summary?.after ?? "");
     expect(afters).not.toMatch(/Kubernetes|40/);
+    expect(result.skillsSection!.technical).not.toContain("Kubernetes");
+    expect(result.skillsSection!.functional).toEqual(["data pipelines"]);
+    expect(result.keywords!.length).toBeGreaterThan(0);
     expect(result.bullets.length).toBe(2);
     expect(result.gaps).toContain("kubernetes");
     expect(typeof result.scoreBefore).toBe("number");
@@ -164,12 +167,19 @@ describe("resume tailoring", () => {
   it("apply saves a COPY; master untouched; versions are private", async () => {
     expect((await applyRoute(send(A.cookie, { accept: [9], summary: false, skills: false }), ctx(tailorId))).status).toBe(400);
     expect((await applyRoute(send(B.cookie, { accept: [0], summary: true, skills: true }), ctx(tailorId))).status).toBe(404);
-    const res = await applyRoute(send(A.cookie, { accept: [0], summary: true, skills: true }), ctx(tailorId));
+    // The mock's B1 rewrite carries "[add metric]": saving it unfilled is refused; the user's filled-in edit is used.
+    expect(result.bullets[0].after).toContain("[add metric]");
+    const unfilled = await applyRoute(send(A.cookie, { accept: [0], summary: true, skills: true }), ctx(tailorId));
+    expect((await unfilled.json()).code).toBe("unfilled_placeholder");
+    const filled = result.bullets[0].after.replace("[add metric]", "20%");
+    const res = await applyRoute(send(A.cookie, { accept: [0], summary: true, skills: true, edits: { 0: `  ${filled} ` } }), ctx(tailorId));
     expect(res.status).toBe(201);
     const { versionId } = await res.json();
     const copy = (await (await versionGet(get(A.cookie), ctx(versionId))).json()).resume;
     expect(copy.summary).toBe(result.summary!.after);
-    expect(copy.experience[0].bullets[1]).toBe(result.bullets[0].after);
+    expect(copy.summary.split("\n")).toHaveLength(3);
+    expect(copy.experience[0].bullets[1]).toBe(filled);
+    expect(copy.skillGroups).toEqual(result.skillsSection);
     const [{ data }] = await q<{ data: typeof RESUME }>(`SELECT data FROM resumes WHERE user_id = $1`, [A.id]);
     expect(data).toEqual(RESUME);
     const { versions } = await (await versionsRoute(get(A.cookie))).json();

@@ -131,6 +131,7 @@ export interface Resume {
   education: { school: string; degree: string; start: string; end: string; details: string }[];
   skills: string[];
   projects: { name: string; url: string; bullets: string[] }[];
+  skillGroups?: { functional: string[]; technical: string[] };   // tailored copies: skills grouped for the print view
 }
 
 export type FeedCard =
@@ -216,10 +217,13 @@ export interface TailorResult {
   scoreBefore: number;                                  // 0-100 keyword match
   scoreAfter: number;                                   // if every suggestion is accepted
   missingKeywords: string[];                            // in the job, absent from the resume
-  summary: { before: string; after: string } | null;
+  summary: { before: string; after: string } | null;  // after: exactly 3 lines ('\n'), each grounded in a resume fact
   bullets: { section: "experience" | "projects"; entry: number; index: number; before: string; after: string; reason: string; keywordsAdded: string[] }[];
   skillsToAdd: string[];                                // evidenced in the resume text but missing from the skills list
   gaps: string[];                                       // required by the job and NOT evidenced: suggest learning, never add
+  // v2 (absent on results made before it):
+  keywords?: { term: string; priority: number; inResume: boolean }[];   // top 15 job keywords, priority 1 = most important
+  skillsSection?: { functional: string[]; technical: string[] } | null; // only skills the resume evidences, job priority order
 }
 
 export type ApplicationStatus = "saved" | "applied" | "interviewing" | "offer" | "rejected";

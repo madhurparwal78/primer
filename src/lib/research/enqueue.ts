@@ -18,6 +18,8 @@ export const REAP_STALE_JOBS_SQL = [
     WHERE status = 'running' AND updated_at < now() - interval '40 minutes'`,
   `UPDATE tailor_jobs SET status = 'failed', error = 'Couldn''t tailor your resume right now. Try again in a few minutes.', error_detail = 'worker lost', updated_at = now()
     WHERE status IN ('queued', 'running') AND updated_at < now() - interval '40 minutes'`,
+  `UPDATE resume_imports SET status = 'failed', text = NULL, error = 'Couldn''t read your resume right now. Try again in a few minutes.', error_detail = 'worker lost', updated_at = now()
+    WHERE status IN ('queued', 'running') AND updated_at < now() - interval '40 minutes'`,
   `UPDATE animations SET render_status = 'failed', render_error = 'worker lost'
     WHERE render_status = 'rendering' AND claimed_at < now() - interval '40 minutes'`,
 ];
@@ -29,7 +31,7 @@ export function getBoss(): Promise<PgBoss> {
     const boss = new PgBoss({ connectionString: config.DATABASE_URL, connectionTimeoutMillis: 30_000, useListenNotify: true });
     boss.on("error", (e) => console.error("[pg-boss]", e));
     await boss.start();
-    for (const name of ["research", "animate", "deepdive", "media-gc", "tailor"]) { // pg-boss v10+: queues must exist
+    for (const name of ["research", "animate", "deepdive", "media-gc", "tailor", "resume-import"]) { // pg-boss v10+: queues must exist
       await boss.createQueue(name, { notify: true });
       await boss.updateQueue(name, { notify: true }); // queues created before notify existed
     }

@@ -20,6 +20,7 @@ export const ResumeSchema: z.ZodType<Resume> = z.object({
   education: z.array(z.object({ school: str(160), degree: str(160), start: str(30), end: str(30), details: str(600) })).max(10),
   skills: z.array(str(60)).max(100),
   projects: z.array(z.object({ name: str(120), url: z.union([httpUrl, z.literal("")]), bullets: z.array(str(400)).max(8) })).max(20),
+  skillGroups: z.object({ functional: z.array(str(60)).max(50), technical: z.array(str(60)).max(50) }).optional(),
 });
 
 export async function getResume(userId: string): Promise<{ resume: Resume | null; updatedAt: string | null }> {

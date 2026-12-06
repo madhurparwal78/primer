@@ -21,7 +21,7 @@ describe("fabrication guard", () => {
 
 describe("tailoring result", () => {
   const out = {
-    summary: "Builds data pipelines with Python and PostgreSQL; ships Kafka-backed machine learning features.",
+    summaryLines: ["Engineer at Acme since 2020", "Builds data pipelines with Python and PostgreSQL", "Runs Kafka for machine learning features"],
     bullets: [
       { id: 0, after: "Shipped machine learning features, cutting latency 40% with Kubernetes", reason: "x" },
       { id: 1, after: "Operated Kafka for Python data pipelines", reason: "y" },
@@ -34,7 +34,7 @@ describe("tailoring result", () => {
     expect(result.bullets.map((b) => b.after)).toEqual(["Operated Kafka for Python data pipelines"]);
     expect(result.bullets[0]).toMatchObject({ section: "experience", entry: 0, index: 1, before: "Ran Kafka" });
     expect(result.bullets[0].keywordsAdded).toContain("python");
-    expect(result.summary?.after).toContain("Kafka");
+    expect(result.summary?.after.split("\n")).toHaveLength(3);
   });
   it("gaps = required job keywords not evidenced (nice-to-haves excluded); skillsToAdd evidenced but not in skills", () => {
     expect(result.gaps).toEqual(expect.arrayContaining(["kubernetes", "go"]));
@@ -108,5 +108,39 @@ describe("skillTerms", () => {
       "- Tune queries on PostgreSQL, operate gRPC and AWS\nNice to have: Terraform. Handles tracking events.";
     expect(skillTerms(jd, keywords(jd)).sort()).toEqual(["aws", "docker", "go", "grpc", "kubernetes", "postgresql", "terraform"]);
     expect(skillTerms("all lowercase job about kafka and python stuff", ["kafka", "python"])).toEqual(["kafka", "python"]);
+  });
+});
+
+describe("tailoring v2", () => {
+  const base = { summaryLines: ["Engineer at Acme since 2020", "Builds data pipelines with Python and PostgreSQL", "Runs Kafka for machine learning features"] };
+  const run = (out: Parameters<typeof buildTailorResult>[2]) => buildTailorResult(RESUME, JOB, { ...base, ...out });
+  it("[add metric] is allowed only on a bullet without a number; invented numbers/variants still rejected", () => {
+    const ok = run({ bullets: [{ id: 1, after: "Operated Kafka for Python pipelines, cutting incidents by [add metric]" }] });
+    expect(ok.result.bullets).toHaveLength(1);
+    for (const after of ["Operated Kafka, cutting incidents by 30%", "Operated Kafka, cutting incidents by [add metric: 30%]", "Operated Kafka on Kubernetes by [add metric]"]) {
+      expect(run({ bullets: [{ id: 1, after }] }).result.bullets).toEqual([]);
+    }
+    const r = { ...RESUME, experience: [{ ...RESUME.experience[0], bullets: ["Shipped 3 machine learning features"] }] };
+    expect(buildTailorResult(r, JOB, { bullets: [{ id: 0, after: "Shipped 3 machine learning features in Python, lifting usage by [add metric]" }] }).result.bullets).toEqual([]);
+    expect(run({ bullets: [{ id: 1, after: `Operated Kafka ${"for Python data pipelines ".repeat(10)}` }] }).result.bullets).toEqual([]); // > 220 chars
+  });
+  it("summary must be exactly 3 lines, each naming a resume fact", () => {
+    expect(run({}).result.summary?.after).toBe(base.summaryLines.join("\n"));
+    expect(run({ summaryLines: base.summaryLines.slice(0, 2) }).result.summary).toBeNull();
+    expect(run({ summaryLines: [...base.summaryLines.slice(0, 2), "Passionate team player"] }).result.summary).toBeNull();
+  });
+  it("keywords: top 15 ranked, inResume flags; skillsSection only evidenced, job priority first", () => {
+    const { result } = run({ skills: { functional: ["data pipelines", "on-call leadership"], technical: ["Kubernetes", "Docker", "Kafka"] } });
+    expect(result.keywords!.length).toBeLessThanOrEqual(15);
+    expect(result.keywords!.map((k) => k.priority)).toEqual(result.keywords!.map((_, i) => i + 1));
+    expect(result.keywords!.find((k) => k.term === "kubernetes")).toMatchObject({ inResume: false });
+    expect(result.keywords!.find((k) => k.term === "python")).toMatchObject({ inResume: true });
+    expect(result.skillsSection!.functional).toEqual(["data pipelines"]);
+    expect(result.skillsSection!.technical).toEqual(expect.arrayContaining(["Python", "Kafka", "Docker"]));
+    expect(result.skillsSection!.technical).not.toContain("Kubernetes");
+    expect(result.skillsSection!.technical.indexOf("Python")).toBeLessThan(result.skillsSection!.technical.indexOf("Docker"));
+    const copy = applyTailor(RESUME, result, [], false, true);
+    expect(copy.skillGroups).toEqual(result.skillsSection);
+    expect(copy.skills.slice(0, 2)).toEqual(result.skillsSection!.technical.slice(0, 2));
   });
 });

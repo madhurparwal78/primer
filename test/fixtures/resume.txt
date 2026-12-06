@@ -1,0 +1,16 @@
+Sam Rivera
+Backend Developer
+sam@example.com | Lisbon
+
+Summary
+Backend developer with 4 years of experience building APIs in Go and PostgreSQL.
+
+Experience
+Backend Developer at Parcelly, 2022 - Present
+- Built REST APIs in Go for parcel booking used by 300 merchants
+- Designed PostgreSQL schemas and indexes that cut a report query from 9s to 400ms
+
+Education
+University of Porto, BSc Computer Science, 2016 - 2020
+
+Skills: Go, PostgreSQL, Docker, Python

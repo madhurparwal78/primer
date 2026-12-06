@@ -104,19 +104,40 @@ function mockJson(prompt: string): unknown {
       }),
     };
   }
-  // [[TAILOR]]: B0 gets a fabricated rewrite (Kubernetes, 40%: must be dropped); other bullets a grounded one that
-  // mentions the first supported keyword; the summary gains the supported keywords.
+  // [[TAILOR]]: B0 gets a fabricated rewrite (Kubernetes, 40%: must be dropped); B1 a grounded one with the metric
+  // placeholder; others a grounded one with the first supported keyword. Summary: one line per "Skills:" entry (grounded).
+  // Skills: one evidenced + one invented of each kind (the invented ones must be dropped).
   if (prompt.startsWith("[[TAILOR]]")) {
-    const kws = (prompt.match(/^Job keywords the resume already supports: (.*)$/m)?.[1] ?? "").split(", ").filter((k) => k && k !== "(none)");
+    const kws = (prompt.match(/^Job keywords the resume already supports, most important first: (.*)$/m)?.[1] ?? "").split(", ").filter((k) => k && k !== "(none)");
     const bullets = [...prompt.matchAll(/^B(\d+): (.+)$/gm)].map((m) => ({ id: Number(m[1]), text: m[2] }));
-    const summary = prompt.match(/^Summary: (.*)$/m)?.[1] ?? "";
+    const skills = (prompt.match(/^Skills: (.*)$/m)?.[1] ?? "").split(", ").filter(Boolean);
+    const lc = (t: string) => `${t.charAt(0).toLowerCase()}${t.slice(1)}`;
     return {
-      summary: kws.length ? `${summary} Focus on ${kws.slice(0, 2).join(" and ")}.` : null,
+      summaryLines: skills.slice(0, 3).map((s) => `Hands-on with ${s}`),
       bullets: bullets.map((b) => ({
         id: b.id,
-        after: b.id === 0 ? `${b.text}, cutting latency 40% with Kubernetes` : `Delivered ${b.text.charAt(0).toLowerCase()}${b.text.slice(1)}${kws[0] ? ` with ${kws[0]}` : ""}`,
+        after: b.id === 0 ? `${b.text}, cutting latency 40% with Kubernetes`
+          : b.id === 1 ? `Delivered ${lc(b.text)}${kws[0] ? ` with ${kws[0]}` : ""}, improving reliability by [add metric]`
+          : `Delivered ${lc(b.text)}${kws[0] ? ` with ${kws[0]}` : ""}`,
         reason: "Surfaces a job keyword",
       })),
+      skills: { functional: ["data pipelines", "on-call leadership"], technical: [...kws.slice(0, 2), "Kubernetes"] },
+    };
+  }
+  // [[IMPORT]]: echoes the text (first line = name, "- " lines = bullets, "Skills" line) plus one fabricated bullet
+  // and a fabricated company the server must drop.
+  if (prompt.startsWith("[[IMPORT]]")) {
+    const text = prompt.match(/Resume text:\n"""\n([\s\S]*)\n"""/)?.[1] ?? "";
+    const lines = text.split("\n").map((l) => l.trim()).filter(Boolean);
+    const skills = lines.find((l) => /^skills:/i.test(l))?.replace(/^skills:\s*/i, "").split(/,\s*/) ?? [];
+    return {
+      name: lines[0] ?? null,
+      email: text.match(/[\w.+-]+@[\w-]+\.[\w.]+/)?.[0] ?? null,
+      experience: [
+        { title: lines[1] ?? null, company: null, bullets: [...lines.filter((l) => l.startsWith("- ")).map((l) => l.slice(2)), "Grew revenue 300% at Google"] },
+        { title: "Staff Engineer", company: "Initech", bullets: [] },
+      ],
+      skills,
     };
   }
   // [[REFLECT]]: one "Topic: <name> | failed: ..." line per thin topic → two new phrases each.

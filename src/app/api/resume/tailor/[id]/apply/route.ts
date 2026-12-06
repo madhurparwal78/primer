@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { q } from "@/lib/db";
 import { apiError, authed, notFound, readJson } from "@/lib/http";
-import { applyTailor } from "@/lib/tailor";
+import { applyTailor, METRIC_PLACEHOLDER } from "@/lib/tailor";
 import type { Resume, TailorResult } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -12,6 +12,8 @@ const Body = z.object({
   summary: z.boolean(),
   skills: z.boolean(),
   name: z.string().trim().min(1).max(120).optional(),
+  // The user's final text for an accepted bullet (e.g. with "[add metric]" filled in), keyed by bullet index.
+  edits: z.record(z.string().regex(/^\d{1,3}$/), z.string().transform((s) => s.replace(/\s+/g, " ").trim().slice(0, 300))).optional(),
 });
 
 /** Save a tailored COPY (resume_versions) with the accepted suggestions; the master resume is never touched. */
@@ -26,7 +28,11 @@ export const POST = authed(async (user, req, { params }: { params: Promise<{ id:
   if (!job) return notFound();
   if (job.status !== "ready" || !job.result) return apiError("not_ready", 409, "These suggestions aren't ready yet.");
   if (body.data.accept.some((i) => i >= job.result!.bullets.length)) return apiError("invalid_accept", 400, "Pick which suggestions to keep.");
-  const data = applyTailor(job.resume, job.result, body.data.accept, body.data.summary, body.data.skills);
+  const bullets = job.result.bullets.map((b, i) => ({ ...b, after: body.data.edits?.[String(i)] || b.after }));
+  if (body.data.accept.some((i) => bullets[i].after.includes(METRIC_PLACEHOLDER))) {
+    return apiError("unfilled_placeholder", 400, `Replace "${METRIC_PLACEHOLDER}" with your real number, or leave that suggestion out.`);
+  }
+  const data = applyTailor(job.resume, { ...job.result, bullets }, body.data.accept, body.data.summary, body.data.skills);
   const firstLine = job.job_text.split("\n").map((l) => l.trim()).find(Boolean) ?? "a job";
   const name = body.data.name ?? `Tailored for ${(job.title ?? firstLine).replace(/^(Prepare for|Interview prep): /, "").slice(0, 100)}`;
   const [row] = await q<{ id: string }>(
