@@ -34,7 +34,7 @@ services:
     profiles: ["app"]
     command: sh -c "npm run migrate && npm run start"
     restart: unless-stopped
-    volumes: [hfcache:/app/.cache]
+    volumes: [hfcache:/app/.cache, media:/app/media:ro]
     env_file: .env
     environment:
       DATABASE_URL: postgres://primer:primer@db:5432/primer
@@ -43,7 +43,9 @@ services:
       CRAWL4AI_URL: ${CRAWL4AI_URL_DOCKER:-}
     extra_hosts: ["host.docker.internal:host-gateway"]   # Linux: reach Ollama on the host
     ports: ["127.0.0.1:3000:3000"]   # no auth yet: keep it on this machine
-    depends_on: { db: { condition: service_healthy } }
+    depends_on:
+      db: { condition: service_healthy }
+      media-init: { condition: service_completed_successfully }
 
   worker:
     build: .
@@ -56,9 +58,37 @@ services:
       OLLAMA_BASE_URL: http://host.docker.internal:11434/api
       SEARXNG_URL: ${SEARXNG_URL_DOCKER:-}
       CRAWL4AI_URL: ${CRAWL4AI_URL_DOCKER:-}
+      ANIMATOR_URL: ${ANIMATOR_URL_DOCKER:-}
     extra_hosts: ["host.docker.internal:host-gateway"]   # Linux: reach Ollama on the host
-    volumes: [hfcache:/app/.cache]
-    depends_on: { db: { condition: service_healthy } }
+    volumes: [hfcache:/app/.cache, media:/app/media]
+    networks: [default, sandbox]
+    depends_on:
+      db: { condition: service_healthy }
+      media-init: { condition: service_completed_successfully }
+
+  # Named volumes start root-owned; hand /app/media to the image's `node` user (uid 1000).
+  media-init:
+    image: busybox:stable
+    profiles: ["app"]
+    command: chown 1000:1000 /app/media
+    volumes: [media:/app/media]
+    network_mode: none
+
+  # Optional Manim renderer for LLM-written code. Untrusted code: no ports, no internet,
+  # read-only rootfs, no capabilities. Reached only by the worker on the internal `sandbox` net.
+  animator:
+    build: ./animator
+    profiles: ["animate"]
+    restart: unless-stopped
+    user: "1000:1000"
+    read_only: true
+    tmpfs: ["/tmp:size=512m,mode=1777"]
+    mem_limit: 1g
+    cpus: 1.0
+    pids_limit: 128
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [sandbox]
 
   test:
     build: { context: ., target: deps }
@@ -75,3 +105,8 @@ services:
 volumes:
   dbdata:
   hfcache:
+  media:
+
+networks:
+  sandbox:
+    internal: true   # no route to the internet or the host

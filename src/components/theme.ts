@@ -1,8 +1,7 @@
 export const THEMES = [
-  { id: "system", label: "Match device", note: "Paper by day, Ink at night" },
-  { id: "paper", label: "Paper", note: "Warm light" },
-  { id: "ink", label: "Ink", note: "Dark" },
-  { id: "sepia", label: "Sepia", note: "Low-glare light" },
+  { id: "system", label: "Match device", note: "Graphite at night, Daylight by day" },
+  { id: "graphite", label: "Graphite", note: "Dark" },
+  { id: "daylight", label: "Daylight", note: "Light" },
   { id: "contrast", label: "High contrast", note: "Black and white, AAA" },
 ] as const;
 export type ThemeId = (typeof THEMES)[number]["id"];

@@ -1,9 +1,20 @@
 import { q, LOCAL_USER } from "@/lib/db";
 import { REL, mmr } from "@/lib/rag";
-import type { FeedCandidate, FeedCard, StoredTopic } from "@/lib/types";
+import type { Animation, FeedCandidate, FeedCard, Scene, StoredTopic } from "@/lib/types";
 
 type ItemCard = Extract<FeedCard, { kind: "item" }>;
 type QuizCard = Extract<FeedCard, { kind: "quiz" }>;
+type AnimationCard = Extract<FeedCard, { kind: "animation" }>;
+
+/**
+ * Lesson slot of an item: 0 concept → 1 visual (video, or anything with a step flow) → 2 example → 3 deep → 4 news.
+ * Items stored before roles existed fall back on type.
+ */
+export function lessonSlot(c: FeedCandidate): number {
+  if (c.role === "visual" || c.type === "video" || (c.flow?.length ?? 0) > 0) return 1;
+  const role = c.role ?? (c.type === "news" ? "news" : c.type === "paper" ? "deep" : "concept");
+  return { concept: 0, visual: 1, example: 2, deep: 3, news: 4 }[role];
+}
 
 const DAY_MS = 86_400_000;
 const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
@@ -29,8 +40,9 @@ export const masteryOf = (s: { views: number; correct: number; wrong: number; go
 const curatedRoom = (sel: FeedCandidate[]) => sel.filter((c) => c.curated).length < Math.ceil((sel.length + 1) / 4);
 
 /**
- * Pure session builder: score → MMR pick (topic quota keeps topics balanced, curated ≤ 1 in 4) → ~exploreRate random
- * picks from the rest → round-robin topics in curriculum order → no 3 consecutive cards of one type and no two curated
+ * Pure session builder: score → MMR pick (topic quota keeps topics balanced, curated ≤ 1 in 4, weak topics boosted) →
+ * ~exploreRate random picks from the rest → one lesson block per topic in curriculum order, each ordered by lessonSlot
+ * (concept → visual → example/deep → news) → within that order, no 3 consecutive cards of one type and no two curated
  * cards within 4 positions, when avoidable.
  */
 export function rankAndArrange(
@@ -73,47 +85,85 @@ export function rankAndArrange(
   const groups = new Map<string | null, FeedCandidate[]>();
   for (const c of picked) groups.set(c.topic, [...(groups.get(c.topic) ?? []), c]);
   const keys = [...groups.keys()].sort((a, b) => rank(a) - rank(b));
-  const balanced: FeedCandidate[] = [];
-  while (balanced.length < picked.length) {
-    for (const key of keys) {
-      const g = groups.get(key)!;
-      if (g.length) balanced.push(g.shift()!);
-    }
-  }
 
   const out: FeedCandidate[] = [];
-  while (balanced.length) {
-    const n = out.length;
-    const blocked = n >= 2 && out[n - 1].type === out[n - 2].type ? out[n - 1].type : null;
-    const spaced = (c: FeedCandidate) => !c.curated || !out.slice(-3).some((o) => o.curated);
-    const prefs = [(c: FeedCandidate) => c.type !== blocked && spaced(c), spaced, (c: FeedCandidate) => c.type !== blocked];
-    const i = prefs.map((f) => balanced.findIndex(f)).find((x) => x >= 0) ?? 0;
-    out.push(balanced.splice(i, 1)[0]);
+  for (const key of keys) {
+    // Stable sort: within a slot, cards keep their pick (score) order.
+    const block = groups.get(key)!.map((c, i) => ({ c, i })).sort((a, b) => lessonSlot(a.c) - lessonSlot(b.c) || a.i - b.i).map((x) => x.c);
+    while (block.length) {
+      const n = out.length;
+      const blocked = n >= 2 && out[n - 1].type === out[n - 2].type ? out[n - 1].type : null;
+      const spaced = (c: FeedCandidate) => !c.curated || !out.slice(-3).some((o) => o.curated);
+      // A type with more than 2x the other cards left must be placed whenever allowed, or 3-in-a-row becomes unavoidable.
+      const counts = new Map<string, number>();
+      for (const c of block) counts.set(c.type, (counts.get(c.type) ?? 0) + 1);
+      const critical = [...counts].find(([, m]) => m > 2 * (block.length - m))?.[0];
+      const ok = (c: FeedCandidate) => c.type !== blocked && spaced(c);
+      const prefs = [(c: FeedCandidate) => ok(c) && (!critical || c.type === critical), ok, spaced, (c: FeedCandidate) => c.type !== blocked];
+      const i = prefs.map((f) => block.findIndex(f)).find((x) => x >= 0) ?? 0;
+      out.push(block.splice(i, 1)[0]);
+    }
   }
   return out;
 }
 
-export function interleave(items: ItemCard[], quizzes: QuizCard[], every = 5, sessionSize = 20): FeedCard[] {
+/** Put each topic's animation in its lesson's visual slot: after the block's leading concept cards. Pure. */
+export function withAnimations(items: ItemCard[], animations: Animation[]): (ItemCard | AnimationCard)[] {
+  const out: (ItemCard | AnimationCard)[] = [];
+  const pending = new Map(animations.map((a) => [a.topic, a]));
+  items.forEach((it, i) => {
+    const topic = it.item.topic;
+    const anim = topic === null ? undefined : pending.get(topic);
+    const nextSameTopic = items[i + 1]?.item.topic === topic;
+    if (anim && lessonSlot(it.item) >= 1) {
+      out.push({ kind: "animation", animation: anim });
+      pending.delete(topic!);
+    }
+    out.push(it);
+    if (anim && pending.has(topic!) && !nextSameTopic) {
+      out.push({ kind: "animation", animation: anim }); // block was all concept cards
+      pending.delete(topic!);
+    }
+  });
+  return out;
+}
+
+/**
+ * Quiz (retrieval practice) at the end of each topic block that had ≥2 cards since the last quiz, or after every
+ * `every` item cards. Stops after `sessionSize` item cards (animation cards don't count) and appends session_end.
+ */
+export function interleave(cards: (ItemCard | AnimationCard)[], quizzes: QuizCard[], every = 5, sessionSize = 20): FeedCard[] {
   const out: FeedCard[] = [];
-  const shown = items.slice(0, sessionSize);
-  const upcoming = new Set(shown.map((c) => c.item.id));
+  const items = cards.filter((c): c is ItemCard => c.kind === "item").slice(0, sessionSize);
+  const lastShown = cards.indexOf(items.at(-1)!);
+  const shown = lastShown < 0 ? [] : cards.slice(0, lastShown + 1);
+  const upcoming = new Set(items.map((c) => c.item.id));
   const pool = [...quizzes];
   let viewed = 0;
   let quizzed = 0;
-  for (const it of shown) {
-    out.push(it);
+  let since = 0;
+  for (let k = 0; k < shown.length; k++) {
+    const card = shown[k];
+    out.push(card);
+    if (card.kind !== "item") continue;
+    // A topic's trailing animation belongs to its lesson: show it before that lesson's quiz.
+    while (shown[k + 1]?.kind === "animation" && (shown[k + 1] as AnimationCard).animation.topic === card.item.topic) out.push(shown[++k]);
     viewed++;
-    upcoming.delete(it.item.id);
-    if (viewed % every !== 0) continue;
+    since++;
+    upcoming.delete(card.item.id);
+    const next = shown.slice(k + 1).find((c): c is ItemCard => c.kind === "item");
+    const blockEnd = !next || next.item.topic !== card.item.topic;
+    if (!(since >= every || (blockEnd && since >= 2))) continue;
     // 1) due review from an earlier session (spaced repetition), 2) recall of what was just seen (so a first
     // session still quizzes), 3) anything already passed. Never quiz an item the user hasn't reached yet.
-    const inSession = (id: string) => shown.some((c) => c.item.id === id);
-    const recent = new Set(shown.slice(viewed - every, viewed).map((c) => c.item.id));
+    const inSession = (id: string) => items.some((c) => c.item.id === id);
+    const recent = new Set(items.slice(Math.max(0, viewed - since), viewed).map((c) => c.item.id));
     const picks = [(q: QuizCard) => !inSession(q.itemId), (q: QuizCard) => recent.has(q.itemId), (q: QuizCard) => !upcoming.has(q.itemId)];
     const j = picks.map((f) => pool.findIndex(f)).find((x) => x >= 0) ?? -1;
     if (j < 0) continue;
     out.push(pool.splice(j, 1)[0]);
     quizzed++;
+    since = 0;
   }
   out.push({ kind: "session_end", viewed, quizzed });
   return out;
@@ -121,7 +171,7 @@ export function interleave(items: ItemCard[], quizzes: QuizCard[], every = 5, se
 
 /** FeedCandidate columns except `topic` and `relevance` (callers choose those). */
 export const ITEM_COLS = `ci.id, ci.type, ci.title, ci.summary, ci.canonical_url AS url, ci.external_id AS "externalId",
-  ci.source, ci.difficulty, ci.quality, ci.curated, ci.license, ci.about, ci.learn, ci.key_points AS "keyPoints", ci.flow,
+  ci.source, ci.difficulty, ci.quality, ci.curated, ci.license, ci.about, ci.learn, ci.key_points AS "keyPoints", ci.flow, ci.role,
   to_char(ci.published_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "publishedAt"`;
 
 /** Per goal topic: interaction counts behind masteryOf (+ distinct items viewed). */
@@ -206,10 +256,25 @@ export async function getFeed(goalId: string, rng = Math.random, filter: { topic
     [LOCAL_USER, goalId, items.map((c) => c.item.id)],
   );
   quizzes.sort((a, b) => Number(b.seen != null) - Number(a.seen != null)); // older reviews ahead of new recall
+  const animations = filter.fresh ? [] : (await goalAnimations(goalId)).filter((a) => !filter.topic || a.topic === filter.topic);
   return interleave(
-    items,
+    withAnimations(items, animations),
     quizzes.map((x): QuizCard => ({ kind: "quiz", quizId: x.id, itemId: x.item_id, question: x.question, choices: x.choices })),
     5,
     size,
   );
+}
+
+type AnimRow = { id: string; topic: string; title: string; scene: Scene; render_status: string };
+const toAnimation = (r: AnimRow): Animation => ({
+  id: r.id, topic: r.topic, title: r.title, scene: r.scene, videoUrl: r.render_status === "ready" ? `/api/animations/${r.id}/video` : null,
+});
+
+/** Latest animation per topic for a goal. */
+export async function goalAnimations(goalId: string): Promise<Animation[]> {
+  const rows = await q<AnimRow>(
+    `SELECT DISTINCT ON (topic) id, topic, title, scene, render_status FROM animations WHERE goal_id = $1 ORDER BY topic, created_at DESC`,
+    [goalId],
+  );
+  return rows.map(toAnimation);
 }

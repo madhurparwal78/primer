@@ -3,7 +3,7 @@ import { config } from "@/lib/config";
 import { fetchPageText } from "@/lib/connectors/crawl";
 import { q, pool, toVec } from "@/lib/db";
 import { embed, cosine } from "@/lib/embed";
-import { llmObject } from "@/lib/llm";
+import { llmObject, llmText } from "@/lib/llm";
 import { canonicalUrl } from "@/lib/url";
 import { cached } from "@/lib/cache";
 import { fetchArxiv } from "@/lib/connectors/arxiv";
@@ -13,9 +13,11 @@ import { fetchSearxng } from "@/lib/connectors/searxng";
 import { fetchWikipedia } from "@/lib/connectors/wikipedia";
 import {
   REL, terms, topicText, lexicalMatch, isRelevant, normalizeQuality, normalizeLevel, extractiveSummary, groundedQuiz, groundedSummary, groundedPoints, groundedFlow, fallbackCard, oneLine, fanOut, mmr, cleanTopicName,
+  normalizeRole, cleanObjectives, isResearchyTopic, sourceBoost, cleanSourceText, gateCard,
   type Quiz,
 } from "@/lib/rag";
-import type { ConnectorName, Level, LlmUsage, RawItem, ResearchPlan, ResearchProgress, ResearchTrace, StoredTopic } from "@/lib/types";
+import { createTopicAnimations } from "@/lib/animate";
+import type { CardRole, ConnectorName, Level, LlmUsage, RawItem, ResearchPlan, ResearchProgress, ResearchTrace, StoredTopic } from "@/lib/types";
 
 /** `fresh`: only recent results ("new this month"); connectors without a notion of recency ignore it. */
 type Fetcher = (q: string, opts?: { fresh?: boolean }) => Promise<RawItem[]>;
@@ -27,7 +29,7 @@ const bySim = (a: Candidate, b: Candidate) => b.sim - a.sim || a.url.localeCompa
 
 // Lenient on purpose: small local models drift from the schema; code normalizes instead of failing the run.
 export const PlanSchema = z.object({
-  topics: z.array(z.object({ name: z.string(), phrases: z.array(z.string()).optional() })),
+  topics: z.array(z.object({ name: z.string(), phrases: z.array(z.string()).optional(), objectives: z.array(z.string()).optional() })),
   academic: z.boolean().optional(),
 });
 export const EnrichSchema = z.object({
@@ -42,6 +44,7 @@ export const EnrichSchema = z.object({
       learn: z.string().optional(),
       keyPoints: z.array(z.string()).optional(),
       flow: z.array(z.string()).nullable().optional(),
+      role: z.string().optional(),
       quiz: z
         .object({ question: z.string(), choices: z.array(z.string()), answerIndex: z.number(), explanation: z.string().optional() })
         .nullable()
@@ -54,14 +57,14 @@ export const CuratedSchema = z.object({
   items: z.array(z.object({ index: z.number(), about: z.string().optional(), learn: z.string().optional() })),
 });
 
-const SYSTEM =
-  "You are a research assistant building a learning feed. Respond only with JSON matching the schema. " +
+export const SYSTEM =
+  "You are an expert teacher and research assistant building a learning feed. Respond only with JSON matching the schema. " +
   "Summaries and quiz questions must be grounded ONLY in the provided text; never invent facts. " +
   // ponytail: terse-output rule (idea from JuliusBrussee/caveman) — output tokens are the expensive ones.
   "Be terse: no preamble, no filler words, no restating the input. Short plain sentences. Omit optional fields rather than padding them.";
 
 type Candidate = { url: string; it: RawItem; vec: number[]; topic: string; sim: number };
-type Card = { about: string | null; learn: string | null; keyPoints: string[]; flow: string[] | null };
+type Card = { about: string | null; learn: string | null; keyPoints: string[]; flow: string[] | null; role: CardRole | null };
 type Row = Card & { c: Candidate; summary: string; topic: string; difficulty: Level; quality: number; quiz: Quiz | null };
 
 export function cleanTopics(raw: z.infer<typeof PlanSchema>["topics"]): ResearchPlan["topics"] {
@@ -72,18 +75,46 @@ export function cleanTopics(raw: z.infer<typeof PlanSchema>["topics"]): Research
     if (!name || seen.has(name.toLowerCase())) continue;
     seen.add(name.toLowerCase());
     const phrases = [...new Set((t.phrases ?? []).map((p) => p.trim()).filter(Boolean))].slice(0, 2);
-    out.push({ name, phrases: phrases.length ? phrases : [name] });
+    const objectives = cleanObjectives(t.objectives);
+    out.push({ name, phrases: phrases.length ? phrases : [name], ...(objectives.length ? { objectives } : {}) });
   }
   return out.slice(0, 6);
+}
+
+/** ENRICH prompt for one batch (exported for diagnostics/tests). */
+export function enrichPrompt(goal: { title: string; level: string }, topics: Pick<StoredTopic, "name" | "objectives">[], items: Pick<RawItem, "title" | "text">[]): string {
+  return (
+    `[[ENRICH n=${items.length}]]\nGoal: ${goal.title} (${goal.level})\nTopics and learning objectives:\n` +
+      topics.map((t) => `- ${t.name}${t.objectives?.length ? `: ${t.objectives.join("; ")}` : ""}`).join("\n") + "\n" +
+      `Act as the learner's teacher. For EVERY item give: index, summary (<=60 words, only from its text), topic (one of ` +
+      `the topics), difficulty (beginner|intermediate|advanced), quality 0..1 for this goal, about (one line: what it is ` +
+      `about), learn (one line starting with a verb, aligned to the topic's objectives: what the learner can do/know ` +
+      `after it), keyPoints (2-4 short standalone facts or ideas from its text that serve the objectives, each <=160 ` +
+      `chars), flow (the item's process as 3-6 ordered short steps in its own words, each <=90 chars, whenever it describes ` +
+      `HOW something happens or is done: a mechanism, cycle, sequence of stages, procedure, recipe, life cycle or chain of ` +
+      `events — most science, engineering, cooking and history items do; null only if it has no sequence at all), role (concept = explains an idea; visual = mostly a diagram/video/animation; ` +
+      `example = worked example or hands-on how-to; deep = long/advanced/reference; news = recent event or announcement), ` +
+      `and a multiple-choice quiz (2-5 choices) answerable from the text, or null. Ignore site navigation, login/account, ` +
+      `cookie, newsletter, ads and marketing text; use only the learning content. If an item has no learning content, ` +
+      `set its quality to 0.\n\n` +
+      items.map((it, i) => `#${i} ${it.title}\n${it.text.replace(/\s+/g, " ")}`).join("\n\n")
+  );
 }
 
 export async function runResearch(runId: string, opts?: { fetchers?: Partial<Record<ConnectorName, Fetcher>> }): Promise<void> {
   const usage: LlmUsage = { calls: 0, inputTokens: 0, outputTokens: 0 };
   const trace: ResearchTrace = {
-    rounds: 0, coverageBefore: {}, coverageAfter: {}, fetched: {}, academic: true, skipped: [], reflected: [], enriched: 0, fallback: 0,
-    curatedEnriched: 0, llmCalls: 0, budgetExhausted: false,
+    animations: 0, manimQueued: 0, rounds: 0, coverageBefore: {}, coverageAfter: {}, fetched: {}, academic: true, skipped: [], reflected: [], enriched: 0, fallback: 0,
+    curatedEnriched: 0, llmCalls: 0, budgetExhausted: false, junkDropped: 0,
   };
   const budgetLeft = () => usage.calls < config.MAX_LLM_CALLS;
+  const llmTextCounted = async (system: string, messages: Parameters<typeof llmText>[1]): Promise<string> => {
+    usage.calls++;
+    const r = await llmText(system, messages);
+    usage.inputTokens += r.usage.inputTokens;
+    usage.outputTokens += r.usage.outputTokens;
+    return r.text;
+  };
   const llm = async <T>(schema: z.ZodType<T>, prompt: string): Promise<T> => {
     usage.calls++; // a failed call still spends budget
     const r = await llmObject(schema, SYSTEM, prompt);
@@ -132,9 +163,11 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
       const plan = await llm(
         PlanSchema,
         `[[PLAN]]\nGoal: ${goal.title}\nLevel: ${goal.level}\nPreferred formats: ${goal.formats.join(", ") || "any"}\n` +
-          `The goal can be any subject (a craft, sport, language, hobby, history, science, a job skill…). Return up to 6 topics ` +
-          `in curriculum order (what to learn first → last). For each topic give 1-2 short keyword search phrases (2-5 words, ` +
-          `no quotes or operators) that would find good explanations, guides, articles or videos about it. Set academic to ` +
+          `The goal can be any subject (a craft, sport, language, hobby, history, science, a job skill…). Plan like a teacher: ` +
+          `return up to 6 topics in prerequisite order (a topic never depends on a later one), sized for this level. For each ` +
+          `topic give 2-3 measurable learning objectives that start with an action verb (Explain, Compute, Compare, Apply, ` +
+          `Identify, Build…), and 1-2 short keyword search phrases (2-5 words, no quotes or operators) that would find good ` +
+          `explanations, guides, articles or videos about it. Set academic to ` +
           `true only if research papers would genuinely help this learner (e.g. machine learning, physics), else false.` +
           (goal.context
             ? `\n\nThe learner is preparing for this job. Job description:\n"""\n${goal.context.slice(0, 4000)}\n"""\n` +
@@ -238,6 +271,12 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
     trace.academic = academic;
     if (!academic) trace.skipped.push("arxiv");
     const enabled = CONNECTORS.filter((c) => fetchers[c] && (academic || c !== "arxiv"));
+    // Level-aware mix: beginners get arXiv only for research-y topics.
+    const arxivOk = (topic: string) => {
+      const t = topics.find((x) => x.name === topic);
+      return goal.level !== "beginner" || isResearchyTopic(`${topic} ${(t?.objectives ?? []).join(" ")}`);
+    };
+    if (academic && goal.level === "beginner" && topics.some((t) => !arxivOk(t.name))) trace.skipped.push("arxiv:beginner");
     const tried = new Map(topics.map((t) => [t.name, new Set(t.phrases.map((p) => p.toLowerCase()))]));
     const pending = new Map<string, Candidate>();
     const seen = new Set<string>();
@@ -248,13 +287,15 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
       // ACT: every phrase of every under-covered topic → every enabled connector; one failure never fails the run.
       const tasks: { label: string; q: string; ttlDays: number; run: () => Promise<RawItem[]> }[] = fanOut(
         active, enabled, REL.FETCH_PER_CONNECTOR,
-      ).map((pq) => ({ label: pq.source, q: pq.q, ttlDays: 7, run: () => fetchers[pq.source]!(pq.q) }));
+      )
+        .filter((pq) => pq.source !== "arxiv" || arxivOk(pq.topic))
+        .map((pq) => ({ label: pq.source, q: pq.q, ttlDays: 7, run: () => fetchers[pq.source]!(pq.q) }));
       // Round 1 extras per topic: "new this month" (HN; arXiv by date when academic) and trusted explainer videos.
       if (trace.rounds === 1) {
         for (const t of active) {
           const q0 = t.phrases[0];
           if (fetchers.hn) tasks.push({ label: "hn:fresh", q: q0, ttlDays: 1, run: () => fetchers.hn!(q0, { fresh: true }) });
-          if (academic && fetchers.arxiv) tasks.push({ label: "arxiv:fresh", q: q0, ttlDays: 1, run: () => fetchers.arxiv!(q0, { fresh: true }) });
+          if (academic && fetchers.arxiv && arxivOk(t.name)) tasks.push({ label: "arxiv:fresh", q: q0, ttlDays: 1, run: () => fetchers.arxiv!(q0, { fresh: true }) });
           if (config.YOUTUBE_API_KEY) {
             const topicTerms = terms(topicText(t));
             tasks.push({
@@ -288,7 +329,8 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
         } catch {
           continue;
         }
-        if (!seen.has(url)) fresh.set(url, it);
+        // Every connector's text goes through the same cleaner before embedding/enrichment/fallback (site chrome out).
+        if (!seen.has(url)) fresh.set(url, { ...it, text: cleanSourceText(it.text) || it.title });
         seen.add(url);
       }
 
@@ -314,7 +356,9 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
         const best = bestTopic(vecs[i], `${it.title} ${it.text}`);
         if (best) byTopic.set(best.topic, [...(byTopic.get(best.topic) ?? []), { url, it, vec: vecs[i], ...best }]);
       });
-      const mmrOpts = { score: (c: Candidate) => c.sim, vec: (c: Candidate) => c.vec, lambda: REL.MMR_RESEARCH, dup: REL.DUP };
+      const mmrOpts = {
+        score: (c: Candidate) => c.sim + sourceBoost(goal.level, c.it), vec: (c: Candidate) => c.vec, lambda: REL.MMR_RESEARCH, dup: REL.DUP,
+      };
       for (const [topic, cands] of byTopic) {
         // ponytail: MMR only within this round's candidates; cross-round near-dups are rare (round 2 = thin topics only).
         const already = [...pending.values()].filter((p) => p.topic === topic);
@@ -377,26 +421,90 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
     // ENRICH within budget; items the LLM skips (or that budget can't cover) keep an extractive summary.
     const batchSize = config.ENRICH_BATCH ?? (config.LLM_PROVIDER === "ollama" ? 8 : 20);
     const todo = [...pending.values()].sort(bySim);
-    const rows: Row[] = [];
+    // SAVE per batch: items, goal links and quizzes become visible (and "ready" can flip) while research continues.
+    // The card gate drops leftover site chrome; an item with no learning content left is not stored.
+    const save = async (batchRows: Row[]): Promise<number> => {
+      const rows = batchRows.flatMap((r) => {
+        const g = gateCard(r);
+        if (!g) trace.junkDropped++;
+        return g ? [g] : [];
+      });
+      const inserted = rows.length
+        ? await q<{ id: string; canonical_url: string }>(
+            `INSERT INTO content_items (type, canonical_url, external_id, title, summary, source, topic, difficulty, quality,
+                                        curated, license, attribution, published_at, embedding, about, learn, key_points, flow, role)
+             SELECT u.type, u.url, u.ext, u.title, u.summary, u.source, u.topic, u.difficulty, u.quality,
+                    u.curated, u.license, u.attribution, u.pub, u.emb::vector, u.about, u.learn,
+                    ARRAY(SELECT jsonb_array_elements_text(u.kp::jsonb)),
+                    CASE WHEN u.fl IS NULL THEN NULL ELSE ARRAY(SELECT jsonb_array_elements_text(u.fl::jsonb)) END, u.role
+               FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::real[],
+                           $10::bool[], $11::text[], $12::text[], $13::timestamptz[], $14::text[], $15::text[], $16::text[], $17::text[],
+                           $18::text[], $19::text[])
+                    AS u(type, url, ext, title, summary, source, topic, difficulty, quality, curated, license, attribution, pub, emb,
+                         about, learn, kp, fl, role)
+             ON CONFLICT (canonical_url) DO NOTHING RETURNING id, canonical_url`,
+            [
+              rows.map((r) => r.c.it.type),
+              rows.map((r) => r.c.url),
+              rows.map((r) => r.c.it.externalId ?? null),
+              rows.map((r) => r.c.it.title),
+              rows.map((r) => r.summary),
+              rows.map((r) => r.c.it.source),
+              rows.map((r) => r.topic),
+              rows.map((r) => r.difficulty),
+              rows.map((r) => r.quality),
+              rows.map((r) => r.c.it.curated ?? false),
+              rows.map((r) => r.c.it.license ?? null),
+              rows.map((r) => r.c.it.attribution ?? null),
+              rows.map((r) => (r.c.it.publishedAt && !Number.isNaN(Date.parse(r.c.it.publishedAt)) ? r.c.it.publishedAt : null)),
+              rows.map((r) => toVec(r.c.vec)),
+              rows.map((r) => r.about),
+              rows.map((r) => r.learn),
+              rows.map((r) => JSON.stringify(r.keyPoints)),
+              rows.map((r) => (r.flow ? JSON.stringify(r.flow) : null)),
+              rows.map((r) => r.role),
+            ],
+          )
+        : [];
+      const rowByUrl = new Map(rows.map((r) => [r.c.url, r]));
+      await link(inserted.map((x) => ({ id: x.id, topic: rowByUrl.get(x.canonical_url)!.c.topic, sim: rowByUrl.get(x.canonical_url)!.c.sim })));
+      const quizzes = inserted.flatMap((x) => {
+        const quiz = rowByUrl.get(x.canonical_url)!.quiz;
+        return quiz ? [{ id: x.id, ...quiz }] : [];
+      });
+      if (quizzes.length) {
+        await q(
+          `INSERT INTO quiz_questions (item_id, question, choices, answer_index, explanation)
+           SELECT u.id, u.question, ARRAY(SELECT jsonb_array_elements_text(u.choices::jsonb)), u.ai, u.expl
+             FROM unnest($1::uuid[], $2::text[], $3::text[], $4::int[], $5::text[]) AS u(id, question, choices, ai, expl)`,
+          [
+            quizzes.map((x) => x.id),
+            quizzes.map((x) => x.question),
+            quizzes.map((x) => JSON.stringify(x.choices)),
+            quizzes.map((x) => x.answerIndex),
+            quizzes.map((x) => x.explanation ?? ""),
+          ],
+        );
+      }
+      return inserted.length;
+    };
+    let added = 0;
     await report("summarizing", `Summarizing ${todo.length} items`, 0, todo.length);
     for (let s = 0; s < todo.length; s += batchSize) {
       const batch = todo.slice(s, s + batchSize);
+      const rows: Row[] = [];
       let enriched: z.infer<typeof EnrichSchema>["items"] = [];
-      if (!budgetLeft()) trace.budgetExhausted = true;
+      // Enrichment stops short of the budget so animations always get their calls (scenes, + Manim + 2 fixes when the
+      // animator is configured); the reserve never takes the first 4 calls (plan, reflect, 2 batches) from research.
+      const reserve = Math.min(
+        Math.min(config.MAX_ANIMATIONS, topics.length) + (config.ANIMATOR_URL ? 3 : 0),
+        Math.max(0, config.MAX_LLM_CALLS - 4),
+      );
+      if (usage.calls >= config.MAX_LLM_CALLS - reserve) trace.budgetExhausted = true;
       else {
         try {
           enriched = (
-            await llm(
-              EnrichSchema,
-              `[[ENRICH n=${batch.length}]]\nGoal: ${goal.title} (${goal.level})\nTopics: ${topics.map((t) => t.name).join(", ")}\n` +
-                `For EVERY item give: index, summary (<=60 words, only from its text), topic (one of the topics), difficulty ` +
-                `(beginner|intermediate|advanced), quality 0..1 for this goal, about (one line: what it is about), learn (one ` +
-                `line starting with a verb: what the learner can do/know after it), keyPoints (2-4 short standalone facts or ideas ` +
-                `from its text, each <=160 chars), flow (ONLY if the item explains a process, how-to or mechanism: 3-6 ordered ` +
-                `short steps from its text, each <=90 chars; otherwise null), and a multiple-choice quiz (2-5 choices) answerable ` +
-                `from the text, or null.\n\n` +
-                batch.map((c, i) => `#${i} ${c.it.title}\n${c.it.text.replace(/\s+/g, " ")}`).join("\n\n"),
-            )
+            await llm(EnrichSchema, enrichPrompt(goal, topics, batch.map((c) => c.it)))
           ).items;
         } catch (e) {
           console.warn("[research] enrich batch failed, using extractive fallback:", e);
@@ -410,7 +518,7 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
         if (!e || (e.summary?.trim() && !groundedSummary(e.summary, `${c.it.title} ${c.it.text}`))) {
           trace.fallback++;
           rows.push({
-            c, summary: fallbackSummary, topic: c.topic, difficulty: goal.level, quality: c.sim, quiz: null, flow: null,
+            c, summary: fallbackSummary, topic: c.topic, difficulty: goal.level, quality: c.sim, quiz: null, flow: null, role: null,
             ...fallbackCard(c.it.text || c.it.title),
           });
           return;
@@ -430,10 +538,18 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
           learn: oneLine(e.learn),
           keyPoints: groundedPoints(e.keyPoints, `${c.it.title} ${c.it.text}`),
           flow: groundedFlow(e.flow, `${c.it.title} ${c.it.text}`),
+          role: normalizeRole(e.role),
         });
       });
+      added += await save(rows);
       await report("summarizing", `Summarized ${Math.min(s + batchSize, todo.length)}/${todo.length} items`, Math.min(s + batchSize, todo.length), todo.length);
     }
+    await report("saving", `Saved ${added} items`);
+
+    // ANIMATE: one Scene per topic (best objective first), grounded in the topic's stored key points; within budget.
+    await createTopicAnimations({
+      goal, topics, runId, llm, llmText: llmTextCounted, callsLeft: () => config.MAX_LLM_CALLS - usage.calls, trace, report,
+    });
 
     // Curated library items are bare titles: with budget left, give up to ENRICH_BATCH per topic an about/learn line.
     if (budgetLeft()) {
@@ -478,73 +594,14 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
       }
     }
 
-    await report("saving", `Saving ${rows.length} items`);
-
-    const inserted = rows.length
-      ? await q<{ id: string; canonical_url: string }>(
-          `INSERT INTO content_items (type, canonical_url, external_id, title, summary, source, topic, difficulty, quality,
-                                      curated, license, attribution, published_at, embedding, about, learn, key_points, flow)
-           SELECT u.type, u.url, u.ext, u.title, u.summary, u.source, u.topic, u.difficulty, u.quality,
-                  u.curated, u.license, u.attribution, u.pub, u.emb::vector, u.about, u.learn,
-                  ARRAY(SELECT jsonb_array_elements_text(u.kp::jsonb)),
-                  CASE WHEN u.fl IS NULL THEN NULL ELSE ARRAY(SELECT jsonb_array_elements_text(u.fl::jsonb)) END
-             FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::real[],
-                         $10::bool[], $11::text[], $12::text[], $13::timestamptz[], $14::text[], $15::text[], $16::text[], $17::text[],
-                         $18::text[])
-                  AS u(type, url, ext, title, summary, source, topic, difficulty, quality, curated, license, attribution, pub, emb,
-                       about, learn, kp, fl)
-           ON CONFLICT (canonical_url) DO NOTHING RETURNING id, canonical_url`,
-          [
-            rows.map((r) => r.c.it.type),
-            rows.map((r) => r.c.url),
-            rows.map((r) => r.c.it.externalId ?? null),
-            rows.map((r) => r.c.it.title),
-            rows.map((r) => r.summary),
-            rows.map((r) => r.c.it.source),
-            rows.map((r) => r.topic),
-            rows.map((r) => r.difficulty),
-            rows.map((r) => r.quality),
-            rows.map((r) => r.c.it.curated ?? false),
-            rows.map((r) => r.c.it.license ?? null),
-            rows.map((r) => r.c.it.attribution ?? null),
-            rows.map((r) => (r.c.it.publishedAt && !Number.isNaN(Date.parse(r.c.it.publishedAt)) ? r.c.it.publishedAt : null)),
-            rows.map((r) => toVec(r.c.vec)),
-            rows.map((r) => r.about),
-            rows.map((r) => r.learn),
-            rows.map((r) => JSON.stringify(r.keyPoints)),
-            rows.map((r) => (r.flow ? JSON.stringify(r.flow) : null)),
-          ],
-        )
-      : [];
-    const rowByUrl = new Map(rows.map((r) => [r.c.url, r]));
-    await link(inserted.map((x) => ({ id: x.id, topic: rowByUrl.get(x.canonical_url)!.c.topic, sim: rowByUrl.get(x.canonical_url)!.c.sim })));
-    const quizzes = inserted.flatMap((x) => {
-      const quiz = rowByUrl.get(x.canonical_url)!.quiz;
-      return quiz ? [{ id: x.id, ...quiz }] : [];
-    });
-    if (quizzes.length) {
-      await q(
-        `INSERT INTO quiz_questions (item_id, question, choices, answer_index, explanation)
-         SELECT u.id, u.question, ARRAY(SELECT jsonb_array_elements_text(u.choices::jsonb)), u.ai, u.expl
-           FROM unnest($1::uuid[], $2::text[], $3::text[], $4::int[], $5::text[]) AS u(id, question, choices, ai, expl)`,
-        [
-          quizzes.map((x) => x.id),
-          quizzes.map((x) => x.question),
-          quizzes.map((x) => JSON.stringify(x.choices)),
-          quizzes.map((x) => x.answerIndex),
-          quizzes.map((x) => x.explanation ?? ""),
-        ],
-      );
-    }
-
     await saveTopics();
     trace.coverageAfter = await coverage();
     trace.llmCalls = usage.calls;
-    await report("done", `Added ${inserted.length} items, linked ${linked}`);
+    await report("done", `Added ${added} items, linked ${linked}`);
     await q(
       `UPDATE research_runs SET status = 'succeeded', mode = 'full', items_added = $2, items_linked = $3, llm_calls = $4,
               input_tokens = $5, output_tokens = $6, trace = $7, finished_at = now() WHERE id = $1`,
-      [runId, inserted.length, linked, usage.calls, usage.inputTokens, usage.outputTokens, JSON.stringify(trace)],
+      [runId, added, linked, usage.calls, usage.inputTokens, usage.outputTokens, JSON.stringify(trace)],
     );
   } catch (e) {
     trace.llmCalls = usage.calls;

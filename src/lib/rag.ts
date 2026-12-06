@@ -178,3 +178,89 @@ export function groundedFlow(steps: unknown, source: string): string[] | null {
 /** Small models emit "K:ubernetes", stray spaces and punctuation: fix before using a topic name. */
 export const cleanTopicName = (s: string) =>
   s.replace(/(\p{L}):(\p{L})/gu, "$1$2").replace(/\s+/g, " ").replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}+#)]+$/gu, "").trim();
+
+const ROLES = ["concept", "visual", "example", "deep", "news"] as const;
+export const normalizeRole = (r: unknown): (typeof ROLES)[number] | null => {
+  const s = typeof r === "string" ? r.trim().toLowerCase() : "";
+  return (ROLES as readonly string[]).includes(s) ? (s as (typeof ROLES)[number]) : null;
+};
+
+/** Objectives: 2-3 one-line, verb-first, measurable statements. */
+export const cleanObjectives = (xs: unknown): string[] =>
+  (Array.isArray(xs) ? xs : []).map((x) => clip(String(x), 120).replace(/^[-*\d.)\s]+/, "")).filter((x) => /^\p{L}/u.test(x)).slice(0, 3);
+
+// ponytail: keyword heuristics; a plan-level flag per topic would cost prompt tokens on every run.
+/** Topics where a diagram/math animation clearly helps (Manim is only requested for these). */
+export const isVisualTopic = (text: string) =>
+  /\b(math\w*|algebra|calculus|geometr\w*|trigonometr\w*|probabilit\w*|statistic\w*|linear|vectors?|matri(x|ces)|graphs?|functions?|derivatives?|integrals?|equations?|fourier|transforms?|gradients?|neural|backprop\w*|physics|wave\w*|orbit\w*|circuits?|signals?|algorithms?|sorting|recursion|convolution\w*|attention|embeddings?|regression|optimi[sz]\w*)\b/i.test(text);
+/** Research-y topics justify arXiv even for beginners. */
+export const isResearchyTopic = (text: string) =>
+  /\b(research|papers?|theor(y|ies|etical)|proofs?|state[- ]of[- ]the[- ]art|sota|frontier|novel|advances|benchmarks?)\b/i.test(text);
+/** Beginners get more accessible sources: encyclopedia intros, videos/explainers and curated guides rank higher. */
+export const sourceBoost = (level: string, it: { source: string; type: string; curated?: boolean }) =>
+  level === "beginner" && (it.source === "wikipedia" || it.type === "video" || it.source.startsWith("youtube") || it.curated) ? 0.05 : 0;
+
+// Site chrome that is never learning content. Phrases, not single words: "register", "cookie", "account" and "menu"
+// are legitimate in CPU, baking, accounting or restaurant topics, so only their navigation/marketing forms match.
+const BOILERPLATE = [
+  /\b(log ?in|log ?out|sign[ -]?(in|up|out)|forgot (your )?password|remember (me|password)|reset (your )?password|account login|my ?account)\b/i,
+  /\bcreat(e|ing) (an |your |a free |a )?(\w+ )?account\b|\bregister (now|for|today|here|free)\b|\bregistration (is )?(open|required)\b/i,
+  /\bmanage your (professional )?(profile|account|credentials?|subscriptions?|preferences)\b/i,
+  /\b(we use cookies|cookies? (policy|settings|preferences|consent)|accept (all )?cookies|cookies to (improve|enhance|personali[sz]e))\b/i,
+  /\b(subscribe (to|now|for|today)|newsletter|unsubscribe|join our (mailing list|community))\b/i,
+  /\b(privacy policy|terms (of (use|service))|terms (&|and) conditions|all rights reserved|cookie notice)\b|©|\(c\) ?\d{4}/i,
+  /\b(share (on|this|via|article)|follow us|advertisement|sponsored content|skip to (main )?content|main menu|toggle (navigation|menu)|back to top|click here|start your journey|book a (demo|call)|free trial|contact us|download (now|the app)|related (articles|posts)|you may also like|leave a (comment|reply))\b/i,
+  /(^|\s)[×✕✖](\s|$)/,
+];
+export const isBoilerplate = (s: string) => BOILERPLATE.some((re) => re.test(s));
+
+/** A sentence that is site chrome: boilerplate phrase, mostly symbols/numbers, or a nav-style Title Case run. */
+export function isChromeSentence(s: string): boolean {
+  const words = s.split(/\s+/).filter(Boolean);
+  const letters = (s.match(/\p{L}/gu) ?? []).length;
+  const caps = words.filter((w) => /^\p{Lu}/u.test(w)).length;
+  return isBoilerplate(s) ||
+    letters / Math.max(1, s.replace(/\s/g, "").length) < 0.6 || // urls, tables, numbers
+    (words.length >= 4 && caps / words.length >= 0.8 && !/[.!?]$/.test(s.trim())); // "Home About Programs Contact"
+}
+
+/**
+ * Keep only learning content from any source text (connector snippets, crawled pages, Wikipedia): strip markdown
+ * syntax, then drop boilerplate sentences, symbol/number-heavy lines, nav-style Title Case runs, tiny fragments and
+ * repeats. Line breaks are kept between surviving lines.
+ */
+export function cleanSourceText(text: string): string {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const rawLine of text.split(/\n+/)) {
+    const line = rawLine
+      .replace(/!\[[^\]]*\]\([^)]*\)/g, " ").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/<[^>]+>/g, " ")
+      .replace(/^[\s#>*+\-|]+/, "").replace(/[*`]/g, "").replace(/\|/g, " ").replace(/\s+/g, " ").trim();
+    if (!line) continue;
+    const kept = line.split(/(?<=[.!?])\s+/).filter((s) => {
+      const key = s.toLowerCase();
+      if (seen.has(key) || isChromeSentence(s)) return false;
+      seen.add(key);
+      return true;
+    });
+    const joined = kept.join(" ");
+    // Very short fragments (a lone "Menu", "Share") only survive when they are all there is (e.g. a bare HN title).
+    if (joined.split(" ").length >= 3 || (out.length === 0 && text.split(/\n+/).filter((l) => l.trim()).length === 1 && joined)) out.push(joined);
+  }
+  return out.join("\n");
+}
+
+type CardText = { summary: string; about: string | null; learn: string | null; keyPoints: string[]; flow: string[] | null };
+/**
+ * Final gate before storing a card: drop summary sentences, about/learn lines, key points and flows that are still
+ * site chrome. null when no learning content is left (the item is not stored).
+ */
+export function gateCard<T extends CardText>(c: T): T | null {
+  const summary = c.summary.split(/(?<=[.!?])\s+/).filter((x) => x.trim() && !isChromeSentence(x)).join(" ").trim();
+  const keyPoints = c.keyPoints.filter((p) => !isChromeSentence(p));
+  const about = c.about && !isBoilerplate(c.about) ? c.about : null;
+  const learn = c.learn && !isBoilerplate(c.learn) ? c.learn : null;
+  const flow = c.flow?.some(isBoilerplate) ? null : c.flow;
+  if (!summary && !keyPoints.length && !about) return null;
+  return { ...c, summary, keyPoints, about, learn, flow };
+}

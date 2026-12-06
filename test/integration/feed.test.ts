@@ -44,7 +44,7 @@ const interact = (itemId: string, kind: string) =>
 beforeAll(async () => {
   execSync("npx tsx scripts/migrate.ts", { stdio: "inherit" });
   [{ id: goalId }] = await q<{ id: string }>(
-    `INSERT INTO goals (user_id, title, level) VALUES ($1, $2, 'beginner') RETURNING id`,
+    `INSERT INTO goals (user_id, title, level) VALUES ($1, $2, 'intermediate') RETURNING id`,
     [LOCAL_USER, TOPICS.join(" ")],
   );
   const [run] = await q<{ id: string }>(`INSERT INTO research_runs (goal_id) VALUES ($1) RETURNING id`, [goalId]);
@@ -75,20 +75,30 @@ describe("feed", () => {
     expect(await getFeed(goalId, Math.random, { topic: "nope" })).toEqual([{ kind: "session_end", viewed: 0, quizzed: 0 }]);
   });
 
-  it("returns a topic-balanced session; a first session already quizzes on cards just seen", async () => {
+  it("returns one lesson block per topic in curriculum order: animation in the visual slot, recall quiz in the block", async () => {
     const cards = await getFeed(goalId);
     const items = itemCards(cards);
     expect(items).toHaveLength(20);
-    for (const t of TOPICS) expect(items.slice(0, 6).some((c) => c.topic === t)).toBe(true);
-    expect(cards[5].kind).toBe("quiz");
-    const recall = cards[5];
-    if (recall.kind === "quiz") expect(items.slice(0, 5).map((c) => c.id)).toContain(recall.itemId);
-    expect(cards.at(-1)).toMatchObject({ kind: "session_end", viewed: 20, quizzed: 4 });
+    const order = items.map((c) => TOPICS.indexOf(c.topic!));
+    expect(order).toEqual([...order].sort((x, y) => x - y));
+    expect(new Set(order).size).toBe(3);
+    const firstQuiz = cards.findIndex((c) => c.kind === "quiz");
+    const lesson = cards.slice(0, firstQuiz);
+    expect(lesson.every((c) => (c.kind === "item" ? c.item.topic === TOPICS[0] : c.kind === "animation" && c.animation.topic === TOPICS[0]))).toBe(true);
+    expect(lesson.filter((c) => c.kind === "animation")).toHaveLength(1);
+    const anim = lesson.find((c) => c.kind === "animation");
+    if (anim?.kind === "animation") expect(anim.animation).toMatchObject({ topic: TOPICS[0], videoUrl: null, scene: { steps: expect.any(Array) } });
+    const recall = cards[firstQuiz];
+    if (recall.kind === "quiz") expect(itemCards(lesson).map((c) => c.id)).toContain(recall.itemId);
+    expect(cards.filter((c) => c.kind === "animation")).toHaveLength(3);
+    expect(cards.at(-1)).toMatchObject({ kind: "session_end", viewed: 20 });
+    expect((cards.at(-1) as { quizzed: number }).quizzed).toBeGreaterThanOrEqual(3);
     expect(Object.keys(items[0])).not.toContain("emb"); // embeddings never leave the server
     expect(items.every((c) => Array.isArray(c.keyPoints) && c.keyPoints.length > 0 && c.about && c.learn?.startsWith("Explain"))).toBe(true);
+    expect(items.every((c) => ["concept", "visual", "example", "deep"].includes(c.role!))).toBe(true);
   });
 
-  it("after 5 viewed: viewed/skipped/reported items are excluded and a quiz follows the 5th card", async () => {
+  it("after 5 viewed: viewed/skipped/reported items are excluded and the first quiz reviews a viewed item", async () => {
     const first = itemCards(await getFeed(goalId)).map((c) => c.id);
     for (const id of first.slice(0, 5)) await interact(id, "view");
     await interact(first[5], "skip");
@@ -99,10 +109,10 @@ describe("feed", () => {
     const ids = itemCards(cards).map((c) => c.id);
     expect(ids.some((id) => excluded.has(id))).toBe(false);
     expect(ids).toHaveLength(20);
-    expect(cards[5].kind).toBe("quiz");
-    const quiz = cards[5];
-    if (quiz.kind === "quiz") expect(first.slice(0, 5)).toContain(quiz.itemId);
-    expect(cards.at(-1)).toMatchObject({ kind: "session_end", viewed: 20, quizzed: 4 });
+    const quiz = cards.find((c) => c.kind === "quiz");
+    if (quiz?.kind === "quiz") expect(first.slice(0, 5)).toContain(quiz.itemId);
+    else throw new Error("expected a review quiz");
+    expect(cards.at(-1)).toMatchObject({ kind: "session_end", viewed: 20 });
   });
 
   it("hybridSearch finds by keyword and drops weak vector-only hits", async () => {

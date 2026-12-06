@@ -1,11 +1,11 @@
 import { describe, it, expect } from "vitest";
-import { rankAndArrange, interleave, masteryOf } from "@/lib/feed";
-import type { ContentType, FeedCandidate, FeedCard } from "@/lib/types";
+import { rankAndArrange, interleave, masteryOf, lessonSlot, withAnimations } from "@/lib/feed";
+import type { Animation, ContentType, FeedCandidate, FeedCard } from "@/lib/types";
 
 const cand = (id: string, type: ContentType, relevance: number, extra: Partial<FeedCandidate> = {}): FeedCandidate => ({
   id, type, title: id, summary: "", url: `https://x.test/${id}`, externalId: null, source: "t",
   topic: null, difficulty: null, quality: 0.5, curated: false, relevance, publishedAt: null,
-  about: null, learn: null, keyPoints: [], flow: null, ...extra,
+  about: null, learn: null, keyPoints: [], flow: null, role: null, ...extra,
 });
 
 function seeded(seed: number) {
@@ -59,7 +59,7 @@ describe("rankAndArrange", () => {
   });
 
   it("uses type affinity", () => {
-    const out = rankAndArrange([cand("a", "article", 0.6), cand("v", "video", 0.6)], { video: 1, article: 0 }, { rng: seeded(1), size: 2 });
+    const out = rankAndArrange([cand("a", "article", 0.6), cand("v", "video", 0.6)], { video: 1, article: 0 }, { rng: seeded(1), size: 1, exploreRate: 0 });
     expect(out[0].id).toBe("v");
   });
 });
@@ -77,13 +77,13 @@ describe("rankAndArrange RAG features", () => {
     expect(masteryOf({ views: 20, correct: 0, wrong: 8 })).toBeCloseTo(0.1);
   });
 
-  it("balances topics round-robin in curriculum order", () => {
+  it("balances topics and groups them into lesson blocks in curriculum order", () => {
     const cs = [
       ...Array.from({ length: 6 }, (_, i) => cand(`b${i}`, "article", 0.9, { topic: "B" })),
       ...Array.from({ length: 6 }, (_, i) => cand(`a${i}`, "video", 0.5, { topic: "A" })),
     ];
     const out = rankAndArrange(cs, {}, { rng: seeded(1), size: 6, exploreRate: 0, topicOrder: ["A", "B"] });
-    expect(out.map((c) => c.topic)).toEqual(["A", "B", "A", "B", "A", "B"]);
+    expect(out.map((c) => c.topic)).toEqual(["A", "A", "A", "B", "B", "B"]);
   });
 
   it("MMR over embeddings avoids near-duplicate cards", () => {
@@ -146,5 +146,56 @@ describe("interleave", () => {
     const out = interleave(items(12), [], 5, 20);
     expect(out.some((c) => c.kind === "quiz")).toBe(false);
     expect(out.at(-1)).toEqual({ kind: "session_end", viewed: 12, quizzed: 0 });
+  });
+});
+
+describe("lesson-shaped sessions", () => {
+  const T = (id: string, extra: Partial<FeedCandidate>) => cand(id, "article", 0.5, { topic: "T", ...extra });
+  it("lessonSlot: concept → visual (video / flow) → example → deep → news, with type fallbacks", () => {
+    expect([
+      T("c", { role: "concept" }), T("f", { role: "concept", flow: ["a", "b", "c"] }), cand("v", "video", 0.5), T("e", { role: "example" }),
+      T("d", { role: "deep" }), cand("n", "news", 0.5), cand("p", "paper", 0.5), T("x", {}),
+    ].map(lessonSlot)).toEqual([0, 1, 1, 2, 3, 4, 3, 0]);
+  });
+
+  it("orders each topic block concept → visual → example → deep → news, blocks in curriculum order", () => {
+    const cs = [
+      cand("n1", "news", 0.9, { topic: "B" }), T("e1", { role: "example", relevance: 0.9 }), cand("v1", "video", 0.9, { topic: "T" }),
+      T("d1", { role: "deep", relevance: 0.9 }), T("c1", { role: "concept", relevance: 0.1 }), cand("c2", "paper", 0.2, { topic: "B", role: "concept" }),
+    ];
+    const out = rankAndArrange(cs, {}, { rng: seeded(1), size: 6, exploreRate: 0, topicOrder: ["T", "B"] });
+    expect(out.map((c) => c.id)).toEqual(["c1", "v1", "e1", "d1", "c2", "n1"]);
+  });
+
+  it("keeps the curated 1-in-4 cap and type diversity inside lesson blocks", () => {
+    const cs = [
+      ...Array.from({ length: 6 }, (_, i) => cand(`p${i}`, "paper", 0.9, { topic: "T", role: "deep" })),
+      ...Array.from({ length: 3 }, (_, i) => cand(`v${i}`, "video", 0.1, { topic: "T" })),
+      ...Array.from({ length: 4 }, (_, i) => cand(`r${i}`, "resource", 0.95, { topic: "T", curated: true, role: "concept" })),
+    ];
+    const out = rankAndArrange(cs, {}, { rng: seeded(2), size: 12, exploreRate: 0 });
+    for (let i = 2; i < out.length; i++) expect(out[i].type === out[i - 1].type && out[i].type === out[i - 2].type).toBe(false);
+    for (let i = 0; i < out.length; i++) expect(out.slice(Math.max(0, i - 3), i + 1).filter((c) => c.curated).length).toBeLessThanOrEqual(1);
+  });
+
+  const scene = { title: "s", elements: [{ id: "a", type: "text" as const, text: "t", x: 1, y: 1 }], steps: [{ caption: "c", show: ["a"] }] };
+  const anim = (topic: string): Animation => ({ id: `anim-${topic}`, topic, title: topic, scene, videoUrl: null });
+  const card = (c: FeedCandidate): Extract<FeedCard, { kind: "item" }> => ({ kind: "item", item: c, score: 0 });
+
+  it("puts a topic's animation in its visual slot (after the concept cards), or after an all-concept block", () => {
+    const items = [T("c1", { role: "concept" }), T("c2", { role: "concept" }), cand("v", "video", 0.5, { topic: "T" }),
+      cand("b1", "article", 0.5, { topic: "B", role: "concept" }), cand("b2", "article", 0.5, { topic: "B", role: "concept" })].map(card);
+    const out = withAnimations(items, [anim("T"), anim("B"), anim("Z")]);
+    expect(out.map((c) => (c.kind === "item" ? c.item.id : c.animation.id))).toEqual(["c1", "c2", "anim-T", "v", "b1", "b2", "anim-B"]);
+  });
+
+  it("quizzes at the end of each topic block (retrieval practice), animations don't count as viewed", () => {
+    const items = [...["a1", "a2", "a3"].map((id) => T(id, { topic: "A" })), ...["b1", "b2"].map((id) => T(id, { topic: "B" }))].map(card);
+    const quizzes = ["a1", "b1"].map((itemId) => ({ kind: "quiz" as const, quizId: `q-${itemId}`, itemId, question: "?", choices: ["x", "y"] }));
+    const out = interleave(withAnimations(items, [anim("A")]), quizzes, 5, 20);
+    expect(out.map((c) => (c.kind === "item" ? c.item.id : c.kind === "quiz" ? c.quizId : c.kind))).toEqual(
+      ["a1", "a2", "a3", "animation", "q-a1", "b1", "b2", "q-b1", "session_end"],
+    );
+    expect(out.at(-1)).toEqual({ kind: "session_end", viewed: 5, quizzed: 2 });
   });
 });

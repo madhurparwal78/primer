@@ -14,7 +14,7 @@ export function getBoss(): Promise<PgBoss> {
     const boss = new PgBoss(config.DATABASE_URL);
     boss.on("error", (e) => console.error("[pg-boss]", e));
     await boss.start();
-    await boss.createQueue("research");
+    for (const name of ["research", "animate", "deepdive"]) await boss.createQueue(name); // pg-boss v10+: queues must exist
     return boss;
   })();
   return g.__primerBoss;

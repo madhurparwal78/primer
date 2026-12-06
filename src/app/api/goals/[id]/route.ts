@@ -21,11 +21,12 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
     `SELECT * FROM research_runs WHERE goal_id = $1 ORDER BY created_at DESC LIMIT 5`,
     [id],
   );
-  const [counts] = await q(
+  const [counts] = await q<{ items: number; quizzes: number; viewed: number }>(
     `SELECT (SELECT count(*)::int FROM goal_items WHERE goal_id = $1) AS items,
             (SELECT count(*)::int FROM quiz_questions qq JOIN goal_items gi ON gi.item_id = qq.item_id WHERE gi.goal_id = $1) AS quizzes,
             (SELECT count(DISTINCT item_id)::int FROM interactions WHERE goal_id = $1 AND user_id = $2 AND kind = 'view') AS viewed`,
     [id, LOCAL_USER],
   );
-  return Response.json({ goal, runs, counts, topicStats: await topicStats(id, goal.topics ?? []) });
+  // ready: enough linked items to start learning now, even while research is still running (library links commit first).
+  return Response.json({ goal, runs, counts, ready: counts.items >= 5, topicStats: await topicStats(id, goal.topics ?? []) });
 }

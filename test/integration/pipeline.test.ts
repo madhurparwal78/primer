@@ -52,7 +52,7 @@ const fixtures = (ignore: string | null, seen: Record<string, string[]> = { arxi
 
 async function newGoal(title: string, topics: StoredTopic[] = []) {
   const [g] = await q<{ id: string }>(
-    `INSERT INTO goals (user_id, title, level, topics) VALUES ($1, $2, 'beginner', $3) RETURNING id`,
+    `INSERT INTO goals (user_id, title, level, topics) VALUES ($1, $2, 'intermediate', $3) RETURNING id`,
     [LOCAL_USER, title, JSON.stringify(topics)],
   );
   return g.id;
@@ -103,14 +103,16 @@ describe("agentic research pipeline", () => {
     };
     const run = await research(firstGoal, { fetchers: { ...f, arxiv } });
     expect(run.error).toBeNull();
-    // plan + reflect + ceil(30 new items / 20 per batch) + 1 curated batch (the linked handbook)
-    expect(run).toMatchObject({ status: "succeeded", mode: "full", items_added: 30, llm_calls: 1 + 1 + 2 + 1 });
-    expect(run.trace).toMatchObject({ rounds: 2, reflected: [C], llmCalls: 5, budgetExhausted: false, fallback: 0, curatedEnriched: 1 });
+    // plan + reflect + ceil(30 new items / 20 per batch) + 3 topic scenes + 1 curated batch (the linked handbook)
+    expect(run).toMatchObject({ status: "succeeded", mode: "full", items_added: 30, llm_calls: 1 + 1 + 2 + 3 + 1 });
+    expect(run.trace).toMatchObject({
+      rounds: 2, reflected: [C], llmCalls: 8, budgetExhausted: false, fallback: 0, curatedEnriched: 1, animations: 3, manimQueued: 0,
+    });
 
     expect(mid.length).toBeGreaterThan(0);
-    expect(mid.every((p) => p.stage === "fetching" && p.total! > 0 && p.llmBudget === 6)).toBe(true);
+    expect(mid.every((p) => p.stage === "fetching" && p.total! > 0 && p.llmBudget === 10)).toBe(true);
     expect(mid.some((p) => p.round === 2)).toBe(true);
-    expect(run.progress).toMatchObject({ stage: "done", llmCalls: run.llm_calls, llmBudget: 6, round: 2 });
+    expect(run.progress).toMatchObject({ stage: "done", llmCalls: run.llm_calls, llmBudget: 10, round: 2 });
     expect(run.progress.fetched.arxiv).toBeGreaterThan(0);
     expect(Date.parse(run.progress.updatedAt)).toBeGreaterThanOrEqual(Date.parse(mid.at(-1)!.updatedAt));
 
@@ -233,12 +235,59 @@ describe("agentic research pipeline", () => {
     expect(g.academic).toBe(false);
   });
 
+  it("progressive: each enrichment batch is saved and linked before the next one starts (ready flips early)", async () => {
+    const goalId = await newGoal(`${TAG}p1 ${TAG}p2`);
+    const linkedAtEnrich: number[] = [];
+    const orig = vi.mocked(llmObject).getMockImplementation()!;
+    vi.mocked(llmObject).mockImplementation(async (schema, system, prompt) => {
+      if (prompt.startsWith("[[ENRICH")) {
+        linkedAtEnrich.push((await q<{ n: number }>(`SELECT count(*)::int AS n FROM goal_items WHERE goal_id = $1`, [goalId]))[0].n);
+      }
+      return orig(schema, system, prompt);
+    });
+    try {
+      process.env.ENRICH_BATCH = "5";
+      const run = await research(goalId, { fetchers: fixtures(null) });
+      expect(run.status).toBe("succeeded");
+    } finally {
+      delete process.env.ENRICH_BATCH;
+      vi.mocked(llmObject).mockImplementation(orig);
+    }
+    expect(linkedAtEnrich.length).toBeGreaterThanOrEqual(3);
+    expect(linkedAtEnrich.slice(0, 3)).toEqual([0, 5, 10]); // batch k's items are stored before batch k+1 is summarized
+  });
+
+  it("site chrome never reaches stored cards; an item with nothing else left is not stored", async () => {
+    const goalId = await newGoal(`${TAG}k1 ${TAG}k2`);
+    const junk = "× Start Your Journey With DASCA By Creating An Account Today. Register for your DASCA Credential. Manage your credentials anytime. Account Login Remember Password Forgot Password?";
+    const items = (topic: string): RawItem[] => [
+      ...Array.from({ length: 5 }, (_, i) => ({
+        type: "article" as const, source: "fixture", url: `${PREFIX}junk/${topic}/${i}`, title: `${topic} metric${i}`,
+        text: `${junk}\n${topic} ${topic} lesson about metric${i}x metric${i}y. We use cookies to improve your experience.`,
+      })),
+      { type: "article" as const, source: "fixture", url: `${PREFIX}junk/${topic}/login`, title: `${topic} ${topic} ${topic} Sign in`, text: junk },
+    ];
+    const f = async (q0: string) => items(q0.split(" ")[0]);
+    const none = async (): Promise<RawItem[]> => [];
+    const run = await research(goalId, { fetchers: { arxiv: f, hn: none, youtube: none, searxng: none, wikipedia: none } });
+    expect(run.status).toBe("succeeded");
+    expect(run.trace.junkDropped).toBe(2); // the two login-only items
+    const rows = await q<{ title: string; summary: string; about: string | null; key_points: string[] }>(
+      `SELECT ci.title, ci.summary, ci.about, ci.key_points FROM goal_items gi JOIN content_items ci ON ci.id = gi.item_id WHERE gi.goal_id = $1`,
+      [goalId],
+    );
+    expect(rows).toHaveLength(10);
+    const all = rows.map((r) => [r.summary, r.about, ...r.key_points].join(" ")).join(" ");
+    expect(all).not.toMatch(/DASCA|password|account|cookies|×/i);
+    expect(rows.every((r) => /lesson about metric/.test(r.summary))).toBe(true);
+  });
+
   it("same corpus for a new goal: library items are linked, nothing duplicated, no fetch needed", async () => {
     const before = await countItems();
     const goalId = await newGoal(`${A} ${B} ${C}`);
     const boom = async (): Promise<RawItem[]> => { throw new Error("must not fetch"); };
     const run = await research(goalId, { fetchers: { arxiv: boom, hn: boom, youtube: boom, searxng: boom, wikipedia: boom } });
-    expect(run).toMatchObject({ status: "succeeded", mode: "full", items_added: 0, llm_calls: 1 });
+    expect(run).toMatchObject({ status: "succeeded", mode: "full", items_added: 0, llm_calls: 1 + 3 }); // plan + 3 scenes
     expect(run.items_linked).toBeGreaterThanOrEqual(30);
     expect(run.trace.rounds).toBe(0);
     expect(await countItems()).toBe(before);

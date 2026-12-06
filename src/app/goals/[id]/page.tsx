@@ -3,152 +3,121 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
+import { ArrowLeft, Check, ChevronRight, Loader2, Play, RefreshCw, Search, Sparkles, X } from "lucide-react";
 import type { FeedCandidate } from "@/lib/types";
+import { ProgressRing } from "@/components/progress-ring";
 
+interface Progress {
+  stage: string; message?: string; done?: number; total?: number;
+  fetched?: Record<string, number>; llmCalls?: number; llmBudget?: number; round?: number;
+}
 interface Run {
   id: string; status: string; mode: string | null; items_added: number; items_linked: number;
   llm_calls: number; input_tokens: number; output_tokens: number; error: string | null;
-  trace?: unknown;
-  progress?: Progress | null;
+  trace?: unknown; progress?: Progress | null;
   created_at?: string; started_at?: string | null; finished_at?: string | null;
 }
-interface Progress {
-  stage: string; message?: string; done?: number; total?: number;
-  fetched?: Record<string, number>; llmCalls?: number; llmBudget?: number; round?: number; updatedAt?: string;
+interface GoalData {
+  goal: { id: string; title: string; level: string; minutesPerDay: number; formats: string[]; topics: { name: string; order?: number }[] };
+  runs: Run[];
+  counts: { items: number; quizzes: number; viewed: number };
+  topicStats?: unknown;
+  ready?: unknown;
+}
+interface TopicStat { name: string; order: number; items: number; viewed: number; mastery: number }
+
+const active = (s?: string) => s === "queued" || s === "running";
+const n0 = (x: unknown) => (typeof x === "number" && Number.isFinite(x) ? x : 0);
+const fmt = (n: number) => n.toLocaleString("en-US");
+const clock = (ms: number) => { const s = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
+
+function readTopicStats(v: unknown): TopicStat[] {
+  if (!Array.isArray(v)) return [];
+  return v
+    .filter((t): t is Record<string, unknown> => !!t && typeof t === "object" && typeof (t as { name?: unknown }).name === "string")
+    .map((t) => ({ name: t.name as string, order: n0(t.order), items: n0(t.items), viewed: n0(t.viewed), mastery: Math.min(1, Math.max(0, n0(t.mastery))) }))
+    .sort((a, b) => a.order - b.order);
 }
 
-const STAGES: [string, string][] = [
-  ["planning", "Planning"], ["library", "Checking library"], ["fetching", "Searching sources"],
-  ["reading", "Reading pages"], ["summarizing", "Summarizing"], ["reflecting", "Reflecting"],
-  ["saving", "Saving"], ["done", "Done"],
+const STAGES: { id: string; title: string; note: string }[] = [
+  { id: "planning", title: "Mapping the topic", note: "Breaking it into a short syllabus" },
+  { id: "library", title: "Checking your library", note: "Reusing what Primer already has" },
+  { id: "fetching", title: "Finding sources", note: "Articles, videos, papers and guides" },
+  { id: "reading", title: "Reading", note: "Pulling the useful parts out of each page" },
+  { id: "summarizing", title: "Writing your cards", note: "Key ideas, diagrams and quiz questions" },
+  { id: "reflecting", title: "Filling gaps", note: "Looking again where coverage is thin" },
+  { id: "saving", title: "Saving", note: "Putting it all in order" },
+  { id: "done", title: "Ready", note: "Your first session is waiting" },
 ];
-const SOURCE_LABEL: Record<string, string> = { arxiv: "arXiv", hn: "HN", searxng: "SearXNG", youtube: "YouTube", curated: "Curated" };
-const clock = (ms: number) => {
-  const s = Math.max(0, Math.floor(ms / 1000));
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+const SOURCE: Record<string, string> = {
+  arxiv: "papers", "arxiv:fresh": "new papers", hn: "discussions", "hn:fresh": "new discussions", searxng: "web pages",
+  youtube: "videos", "youtube:explainer": "explainer videos", curated: "curated links", wikipedia: "Wikipedia",
 };
 
-function ResearchProgress({ run }: { run: Run }) {
+function ResearchTimeline({ run }: { run: Run }) {
   const p = run.progress;
   const busy = active(run.status);
   const stage = p?.stage ?? (run.status === "queued" ? "queued" : run.status === "failed" ? "failed" : busy ? "planning" : "done");
   const [now, setNow] = useState(() => Date.now());
-  const [seen, setSeen] = useState<Set<string>>(() => new Set());
+  const [seen, setSeen] = useState<string[]>([]);
   useEffect(() => {
     if (!busy) return;
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
   }, [busy]);
-  useEffect(() => { setSeen((s) => (s.has(stage) ? s : new Set(s).add(stage))); }, [stage]);
+  useEffect(() => { setSeen((s) => (s.includes(stage) ? s : [...s, stage])); }, [stage]);
 
-  const showReflect = (p?.round ?? 1) > 1 || seen.has("reflecting");
-  const steps = STAGES.filter(([k]) => k !== "reflecting" || showReflect);
-  const cur = steps.findIndex(([k]) => k === stage);
-  const failedAt = stage === "failed" ? Math.max(0, ...[...seen].map((k) => steps.findIndex(([s]) => s === k))) : -1;
-  const libraryOnly = run.mode === "library" && stage === "done";
+  const steps = STAGES.filter((s) => s.id !== "reflecting" || n0(p?.round) > 1 || seen.includes("reflecting"));
+  const cur = steps.findIndex((s) => s.id === stage);
+  const failedAt = stage === "failed" ? Math.max(0, ...seen.map((k) => steps.findIndex((s) => s.id === k))) : -1;
   const start = Date.parse(run.started_at ?? run.created_at ?? "");
   const end = run.finished_at ? Date.parse(run.finished_at) : busy ? now : NaN;
   const elapsed = Number.isFinite(start) && Number.isFinite(end) ? clock(end - start) : null;
   const determinate = typeof p?.done === "number" && typeof p?.total === "number" && p.total > 0;
-  const pct = determinate ? Math.min(100, Math.round(((p!.done as number) / (p!.total as number)) * 100)) : 0;
-  const fetched = Object.entries(p?.fetched ?? {}).filter(([, n]) => typeof n === "number");
-  const label = stage === "queued" ? "Queued" : stage === "failed" ? "Failed" : STAGES.find(([k]) => k === stage)?.[1] ?? stage;
+  const pct = determinate ? Math.min(100, Math.round((n0(p?.done) / n0(p?.total)) * 100)) : 0;
+  const fetched = Object.entries(p?.fetched ?? {}).filter(([, v]) => typeof v === "number" && v > 0);
+  const label = stage === "queued" ? "Getting started" : stage === "failed" ? "Research stopped" : STAGES.find((s) => s.id === stage)?.title ?? stage;
 
   return (
-    <div className="progress" data-testid="research-progress" data-stage={stage}>
-      <p className="sr-only" aria-live="polite">Research stage: {label}</p>
-      <div className="progress-top">
-        <span className="progress-stage">{label}</span>
-        {elapsed && <span className="folio" aria-label={`Elapsed ${elapsed}`}>{elapsed}</span>}
+    <div className="timeline" data-testid="research-progress" data-stage={stage}>
+      <p className="sr-only" aria-live="polite">Research: {label}</p>
+      <div className="timeline-head">
+        <span className="timeline-title">{busy ? <Loader2 size={18} className="spin" aria-hidden="true" /> : stage === "failed" ? <X size={18} aria-hidden="true" /> : <Check size={18} aria-hidden="true" />} {label}</span>
+        {elapsed && <span className="meta">{elapsed}</span>}
       </div>
       {busy && (
-        <div className={determinate ? "bar-track" : "bar-track indeterminate"} role="progressbar" aria-label="Research progress"
-          aria-valuemin={0} aria-valuemax={100} aria-valuenow={determinate ? pct : undefined}
-          aria-valuetext={determinate ? `${p!.done} of ${p!.total}` : "Working"}>
+        <div className={determinate ? "bar" : "bar indeterminate"} role="progressbar" aria-label="Research progress"
+          aria-valuemin={0} aria-valuemax={100} aria-valuenow={determinate ? pct : undefined} aria-valuetext={determinate ? `${p?.done} of ${p?.total}` : "Working"}>
           <i style={determinate ? { width: `${pct}%` } : undefined} />
         </div>
       )}
-      {(p?.message || stage === "queued") && (
-        <p className="progress-msg">
-          {p?.message || "Waiting for the worker to pick this up."}
-          {determinate && <span className="folio"> ({p!.done} / {p!.total})</span>}
-        </p>
-      )}
-      <ol className="stepper">
-        {steps.map(([k, name], i) => {
+      <ol className="tl">
+        {steps.map((s, i) => {
           const state = stage === "failed"
             ? (i < failedAt ? "complete" : i === failedAt ? "failed" : "pending")
-            : libraryOnly && i > 1 && i < steps.length - 1 ? "skipped"
+            : run.mode === "library" && stage === "done" && i > 1 && i < steps.length - 1 ? "skipped"
             : i < cur || (stage === "done" && i === cur) ? "complete"
             : i === cur ? "current" : "pending";
           return (
-            <li key={k} data-state={state} aria-current={state === "current" ? "step" : undefined}>
-              <span className="step-mark" aria-hidden="true">{state === "complete" ? "✓" : state === "failed" ? "✗" : state === "skipped" ? "–" : ""}</span>
-              <span>{name}</span>
-              <span className="sr-only">{state === "current" ? " (in progress)" : state === "complete" ? " (complete)" : state === "skipped" ? " (skipped)" : state === "failed" ? " (failed)" : ""}</span>
+            <li key={`${s.id}-${state}`} data-state={state} aria-current={state === "current" ? "step" : undefined}>
+              <span className="tl-dot" aria-hidden="true">{state === "complete" ? <Check size={12} strokeWidth={3} /> : state === "failed" ? <X size={12} strokeWidth={3} /> : null}</span>
+              <span className="tl-text">
+                <strong>{s.title}</strong>
+                {(state === "current" || state === "failed") && <small>{(state === "current" && p?.message) || s.note}{determinate && state === "current" ? ` · ${p?.done} of ${p?.total}` : ""}</small>}
+              </span>
+              <span className="sr-only">{state === "complete" ? "done" : state === "current" ? "in progress" : state}</span>
             </li>
           );
         })}
       </ol>
       {(fetched.length > 0 || typeof p?.llmCalls === "number") && (
-        <p className="cite progress-counts">
-          {fetched.map(([k, n]) => <span key={k}>{SOURCE_LABEL[k] ?? k} {n}</span>)}
-          {typeof p?.llmCalls === "number" && (
-            <span>AI calls used {p.llmCalls}{typeof p.llmBudget === "number" ? ` / ${p.llmBudget}` : ""}</span>
-          )}
+        <p className="meta tl-counts">
+          {fetched.map(([k, v]) => <span key={k}>{v} {SOURCE[k] ?? SOURCE[k.split(":")[0]] ?? k}</span>)}
+          {typeof p?.llmCalls === "number" && <span>AI calls {p.llmCalls}{typeof p.llmBudget === "number" ? ` / ${p.llmBudget}` : ""}</span>}
         </p>
       )}
     </div>
   );
-}
-interface GoalData {
-  goal: { id: string; title: string; level: string; minutesPerDay: number; formats: string[]; topics: { name: string; order: number }[] };
-  runs: Run[];
-  counts: { items: number; quizzes: number; viewed: number };
-  topicStats?: unknown;
-}
-interface TopicStat { name: string; order: number; items: number; viewed: number; mastery: number }
-
-function readTopicStats(v: unknown): TopicStat[] {
-  if (!Array.isArray(v)) return [];
-  const n = (x: unknown) => (typeof x === "number" && Number.isFinite(x) ? x : 0);
-  return v
-    .filter((t): t is Record<string, unknown> => !!t && typeof t === "object" && typeof (t as { name?: unknown }).name === "string")
-    .map((t) => ({ name: t.name as string, order: n(t.order), items: n(t.items), viewed: n(t.viewed), mastery: Math.min(1, Math.max(0, n(t.mastery))) }))
-    .sort((a, b) => a.order - b.order);
-}
-interface Trace {
-  rounds?: number; llmCalls?: number; budgetExhausted?: boolean; enriched?: number; fallback?: number;
-  fetched: { source: string; n: number }[];
-  coverage: { topic: string; n: number; before?: number }[];
-}
-
-const active = (s?: string) => s === "queued" || s === "running";
-const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
-const fmt = (n: number) => n.toLocaleString("en-US");
-
-// research_runs.trace (ResearchTrace) is jsonb written by the worker: absent on old runs, read it leniently.
-function readTrace(t: unknown): Trace | null {
-  if (!t || typeof t !== "object") return null;
-  const o = t as Record<string, unknown>;
-  const numMap = (v: unknown) =>
-    v && typeof v === "object" && !Array.isArray(v)
-      ? Object.entries(v).flatMap(([k, n]) => (num(n) !== undefined ? [[k, n as number] as const] : []))
-      : [];
-  const before = new Map(numMap(o.coverageBefore));
-  const coverage = numMap(o.coverageAfter ?? o.coverage).map(([topic, n]) => ({ topic, n, before: before.get(topic) }));
-  const fetched = numMap(o.fetched).map(([source, n]) => ({ source, n }));
-  const trace: Trace = {
-    rounds: num(o.rounds),
-    llmCalls: num(o.llmCalls),
-    budgetExhausted: typeof o.budgetExhausted === "boolean" ? o.budgetExhausted : undefined,
-    enriched: num(o.enriched),
-    fallback: num(o.fallback),
-    fetched,
-    coverage,
-  };
-  const empty = Object.values(trace).every((v) => v === undefined || (Array.isArray(v) && !v.length));
-  return empty ? null : trace;
 }
 
 export default function GoalPage() {
@@ -158,6 +127,7 @@ export default function GoalPage() {
   const [run, setRun] = useState<Run | null>(null);
   const [msg, setMsg] = useState("");
   const [requesting, setRequesting] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [search, setSearch] = useState<{ state: "idle" | "loading" | "error" } | { state: "done"; items: FeedCandidate[] }>({ state: "idle" });
 
@@ -168,24 +138,29 @@ export default function GoalPage() {
       if (!r.ok) throw new Error(String(r.status));
       const d = (await r.json()) as GoalData;
       setData(d);
-      setRun(d.runs[0] ?? null);
+      // Keep the polled copy of a still-running run (it carries fresher progress); otherwise take the latest row.
+      const latest = d.runs[0] ?? null;
+      setRun((cur) => (cur && latest && cur.id === latest.id && active(cur.status) && active(latest.status) ? cur : latest));
       setLoadState("ok");
     } catch {
       setLoadState((s) => (s === "ok" ? s : "error"));
     }
   }, [id]);
-
   useEffect(() => { load(); }, [load]);
 
-  // Poll the latest run every 2s while it is queued/running.
+  // While research runs: poll the run every 2s and refresh the goal every 6s so topics and first cards appear live.
   useEffect(() => {
     if (!run || !active(run.status)) return;
+    let tick = 0;
     const t = setInterval(async () => {
+      tick++;
       const r = await fetch(`/api/runs/${run.id}`).catch(() => null);
-      if (!r?.ok) return;
-      const next = (await r.json()) as Run;
-      setRun(next);
-      if (!active(next.status)) load();
+      if (r?.ok) {
+        const next = (await r.json()) as Run;
+        setRun(next);
+        if (!active(next.status)) { load(); return; }
+      }
+      if (tick % 3 === 0) load();
     }, 2000);
     return () => clearInterval(t);
   }, [run, load]);
@@ -194,19 +169,13 @@ export default function GoalPage() {
     setMsg("");
     setRequesting(true);
     try {
-      const r = await fetch(`/api/goals/${id}/research`, {
-        method: "POST", headers: { "content-type": "application/json" }, body: "{}",
-      });
+      const r = await fetch(`/api/goals/${id}/research`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
       const d = (await r.json()) as { runId?: string; error?: string };
       if (r.status === 202 && d.runId) {
         setRun({ id: d.runId, status: "queued", mode: null, items_added: 0, items_linked: 0, llm_calls: 0, input_tokens: 0, output_tokens: 0, error: null });
-      } else if (r.status === 409) {
-        setMsg(`A research run for this goal is already queued or running. ${d.error ?? ""}`);
-      } else if (r.status === 429) {
-        setMsg(`Research is rate limited. ${d.error ?? "Try again later."}`);
-      } else {
-        setMsg(d.error ?? "Research could not be started.");
-      }
+      } else if (r.status === 409) setMsg(`Research is already running for this goal. ${d.error ?? ""}`);
+      else if (r.status === 429) setMsg(`Research is rate limited. ${d.error ?? "Try again later."}`);
+      else setMsg(d.error ?? "Research could not be started.");
     } catch {
       setMsg("Could not reach the server.");
     }
@@ -227,165 +196,152 @@ export default function GoalPage() {
     }
   }
 
-  if (loadState === "loading") return <p className="status" aria-busy="true">Loading goal…</p>;
+  if (loadState === "loading") {
+    return <div className="goal-page" aria-busy="true"><div className="skeleton hero-skel" /><div className="skeleton list-skel" /></div>;
+  }
   if (loadState === "missing" || loadState === "error" || !data) {
     return (
       <div className="error-box" role="alert">
         <h1>{loadState === "missing" ? "Goal not found" : "Could not load this goal"}</h1>
         <p>{loadState === "missing" ? "It may have been deleted, or the link is wrong." : "The server or database did not answer."}</p>
         <div className="row">
-          {loadState === "error" && <button onClick={() => { setLoadState("loading"); load(); }}>Retry</button>}
-          <Link className="btn" href="/">All goals</Link>
+          {loadState === "error" && <button className="btn" onClick={() => { setLoadState("loading"); load(); }}>Retry</button>}
+          <Link className="btn" href="/">Home</Link>
         </div>
       </div>
     );
   }
 
   const { goal, counts } = data;
-  const topics = [...(goal.topics ?? [])].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-  const trace = run ? readTrace(run.trace) : null;
-  const maxCov = trace ? Math.max(1, ...trace.coverage.map((c) => c.n)) : 1;
-  const busy = active(run?.status);
   const stats = readTopicStats(data.topicStats);
-  const overall = stats.length ? stats.reduce((s, t) => s + t.mastery, 0) / stats.length : 0;
+  const topics = stats.length ? stats.map((s) => s.name) : [...(goal.topics ?? [])].sort((a, b) => n0(a.order) - n0(b.order)).map((t) => t.name);
+  const mastery = stats.length ? stats.reduce((s, t) => s + t.mastery, 0) / stats.length : 0;
+  const busy = active(run?.status);
+  const ready = data.ready === true || counts.items > 0;
+  const startLabel = busy ? (counts.items > 0 ? "Start learning now" : "Preparing your first cards…") : "Start learning";
 
   return (
-    <>
+    <div className="goal-page">
       <title>{`${goal.title} · Primer`}</title>
-      <div className="goal-head">
-        <p className="cite">
-          <span>{goal.level}</span>
-          <span>{goal.minutesPerDay} min/day</span>
-          <span>{goal.formats.join(", ") || "all formats"}</span>
-        </p>
-        <h1 data-testid="goal-title">{goal.title}</h1>
-        <p className="cite">
-          <span>{counts.items} items</span>
-          <span>{counts.quizzes} quizzes</span>
-          <span>{counts.viewed} viewed</span>
-        </p>
-      </div>
+      <Link href="/" className="back-link"><ArrowLeft size={16} aria-hidden="true" /> All goals</Link>
 
-      <div className="research-bar">
-        {/* One focal action: the feed once there is something to read, research before that. */}
-        <Link className={counts.items ? "btn primary" : "btn"} href={`/goals/${id}/feed`} data-testid="open-feed">Open feed</Link>
-        <button className={counts.items ? undefined : "primary"} data-testid="research-btn" onClick={research} disabled={busy || requesting}>
-          {busy ? "Researching…" : requesting ? "Requesting…" : counts.items ? "Research again" : "Run research"}
-        </button>
-        {counts.items > 0 && (
-          <Link className="btn" href={`/goals/${id}/feed?fresh=1`} data-testid="fresh-feed">New this month</Link>
-        )}
-      </div>
-      <p className="lede">
-        Research is the only step that calls a language model. It checks your existing library first and
-        skips the model when that already covers the goal.
-      </p>
-      {msg && <p className="error" role="alert" data-testid="research-msg" style={{ marginTop: "0.75rem" }}>{msg}</p>}
-
-      <section className="section panel" aria-labelledby="run-h">
-        <div className="section-head">
-          <h2 id="run-h">Last research run</h2>
-          {run && <span className="run-status" data-state={run.status} data-testid="run-status">{run.status}</span>}
+      <section className="coach-hero" aria-labelledby="goal-h">
+        <ProgressRing value={mastery} label="Average mastery" />
+        <div className="coach-hero-text">
+          <h1 id="goal-h" data-testid="goal-title">{goal.title}</h1>
+          <p className="meta">
+            {counts.items > 0 ? `${fmt(counts.items)} cards · ${fmt(counts.viewed)} seen · ${goal.minutesPerDay} min a day` : `${goal.level} · ${goal.minutesPerDay} min a day`}
+          </p>
         </div>
-        {!run ? (
-          <p className="muted">Not researched yet. Run research to build this goal&apos;s library.</p>
-        ) : (
-          <>
-            {(busy || run.progress) && <ResearchProgress run={run} />}
-            {run.error && <p className="error">{run.error}</p>}
-            <dl className="readout">
-              <dt>mode</dt><dd>{run.mode ?? "pending"}</dd>
-              <dt>added</dt><dd>{fmt(run.items_added)} new items</dd>
-              <dt>linked</dt><dd>{fmt(run.items_linked)} from your library</dd>
-              <dt>llm calls</dt><dd>{fmt(run.llm_calls)}</dd>
-              <dt>tokens</dt><dd>{fmt(run.input_tokens)} in, {fmt(run.output_tokens)} out</dd>
-              {trace?.rounds !== undefined && <><dt>rounds</dt><dd>{trace.rounds}</dd></>}
-              {trace?.llmCalls !== undefined && trace.llmCalls !== run.llm_calls && <><dt>trace calls</dt><dd>{trace.llmCalls}</dd></>}
-              {trace && trace.fetched.length > 0 && (
-                <><dt>fetched</dt><dd>{trace.fetched.map((f) => `${f.source} ${f.n}`).join(", ")}</dd></>
-              )}
-              {trace?.enriched !== undefined && (
-                <><dt>summaries</dt><dd>{trace.enriched} by model{trace.fallback ? `, ${trace.fallback} extractive` : ""}</dd></>
-              )}
-              {trace?.budgetExhausted !== undefined && (
-                <><dt>budget</dt><dd className={trace.budgetExhausted ? "error" : undefined}>{trace.budgetExhausted ? "exhausted, results may be partial" : "within limit"}</dd></>
-              )}
-            </dl>
-            {trace && trace.coverage.length > 0 && (
-              <>
-                <h3 style={{ marginTop: "1.25rem" }}>Coverage by topic</h3>
-                <ul className="coverage" data-testid="trace-coverage">
-                  {trace.coverage.map((c) => (
-                    <li key={c.topic}>
-                      <span>{c.topic}</span>
-                      <span className="folio">{c.before !== undefined && c.before !== c.n ? `${c.before} to ${c.n}` : c.n}</span>
-                      <span className="bar" aria-hidden="true"><i style={{ width: `${(c.n / maxCov) * 100}%` }} /></span>
-                    </li>
-                  ))}
-                </ul>
-              </>
-            )}
-          </>
-        )}
       </section>
 
-      <section className="section" aria-labelledby="topics-h">
-        <div className="section-head">
-          <h2 id="topics-h">{stats.length ? "Skill map" : "Syllabus"}</h2>
-          {stats.length > 0 && <span className="folio">{Math.round(overall * 100)}% overall</span>}
+      <div className="coach-cta">
+        {ready ? (
+          <Link className="btn primary xl" href={`/goals/${id}/feed`} data-testid="open-feed"><Play size={18} aria-hidden="true" /> {startLabel}</Link>
+        ) : (
+          <button className="btn primary xl" disabled data-testid="open-feed"><Loader2 size={18} className="spin" aria-hidden="true" /> {startLabel}</button>
+        )}
+        <div className="coach-secondary">
+          {counts.items > 0 && <Link className="btn ghost" href={`/goals/${id}/feed?fresh=1`} data-testid="fresh-feed"><Sparkles size={16} aria-hidden="true" /> New this month</Link>}
+          <button className="btn ghost" data-testid="research-btn" onClick={research} disabled={busy || requesting}>
+            <RefreshCw size={16} aria-hidden="true" className={busy ? "spin" : undefined} /> {busy ? "Researching" : requesting ? "Starting" : counts.items ? "Research more" : "Run research"}
+          </button>
+          <button className="icon-btn" data-testid="search-toggle" aria-expanded={searchOpen} aria-controls="goal-search-panel" aria-label="Search this goal"
+            onClick={() => setSearchOpen((o) => !o)}>
+            <Search size={20} aria-hidden="true" />
+          </button>
         </div>
+      </div>
+      {msg && <p className="error" role="alert" data-testid="research-msg">{msg}</p>}
+
+      {searchOpen && (
+        <section id="goal-search-panel" className="search-panel" aria-label="Search this goal">
+          <form className="search-form" onSubmit={runSearch} role="search">
+            <Search size={18} aria-hidden="true" />
+            <label className="sr-only" htmlFor="goal-search">Search this goal</label>
+            <input id="goal-search" type="search" data-testid="search-input" value={query} autoFocus
+              onChange={(e) => setQuery(e.target.value)} placeholder="Search your cards" />
+            <button type="submit" className="btn" data-testid="search-btn" disabled={search.state === "loading"}>Search</button>
+          </form>
+          <div aria-live="polite">
+            {search.state === "loading" && <p className="muted">Searching…</p>}
+            {search.state === "error" && <p className="error" role="alert">Search failed. Try again.</p>}
+            {search.state === "done" && (search.items.length ? (
+              <ul className="results" data-testid="search-results">
+                {search.items.map((it) => (
+                  <li key={it.id}>
+                    <Link href={`/learn/${it.id}?goal=${id}`}>{it.title}</Link>
+                    {it.about && <p>{it.about}</p>}
+                  </li>
+                ))}
+              </ul>
+            ) : <p className="muted" data-testid="search-results">No matches yet.</p>)}
+          </div>
+        </section>
+      )}
+
+      {run && (busy || run.status === "failed" || (run.progress && Date.now() - Date.parse(run.finished_at ?? "") < 10 * 60_000)) ? (
+        <section className="panel coach-research" aria-labelledby="research-h">
+          <div className="panel-head">
+            <h2 id="research-h">{busy ? "Preparing your cards" : run.status === "failed" ? "Research stopped" : "Research finished"}</h2>
+            <span className="pill" data-state={run.status} data-testid="run-status">{run.status}</span>
+          </div>
+          <ResearchTimeline run={run} />
+          {run.error && <p className="error">{run.error}</p>}
+          {busy && (
+            <div className="wait">
+              <h3>While you wait</h3>
+              {topics.length ? (
+                <p>Your syllabus so far: {topics.slice(0, 6).join(" · ")}.</p>
+              ) : (
+                <p>The first step maps out what to learn first. Topics appear here in a moment.</p>
+              )}
+              <p className="muted">{counts.items > 0 ? "Cards are already arriving: you can start now and new ones join your next session." : "You can leave this page; research keeps going."}</p>
+            </div>
+          )}
+        </section>
+      ) : run ? (
+        <details className="run-details">
+          <summary>
+            Last research <span className="pill" data-state={run.status} data-testid="run-status">{run.status}</span>
+          </summary>
+          <dl className="readout">
+            <dt>New cards</dt><dd>{fmt(run.items_added)}</dd>
+            <dt>From your library</dt><dd>{fmt(run.items_linked)}</dd>
+            <dt>AI calls</dt><dd>{fmt(run.llm_calls)}</dd>
+            <dt>Tokens</dt><dd>{fmt(run.input_tokens)} in, {fmt(run.output_tokens)} out</dd>
+          </dl>
+        </details>
+      ) : null}
+
+      <section className="skills" aria-labelledby="skills-h">
+        <h2 id="skills-h" className="section-title">{stats.length ? "Skill map" : "Syllabus"}</h2>
         {stats.length ? (
           <ol className="skillmap" data-testid="topic-list">
             {stats.map((t, i) => (
               <li key={t.name} style={{ "--m": t.mastery, "--i": i } as React.CSSProperties}>
                 <Link href={`/goals/${id}/feed?topic=${encodeURIComponent(t.name)}`} data-testid="skill-topic"
                   aria-label={`${t.name}: ${Math.round(t.mastery * 100)}% mastered, ${t.items} items, ${t.viewed} viewed. Open these cards.`}>
-                  <span className="folio">{String(i + 1).padStart(2, "0")}</span>
-                  <span className="skill-name">{t.name}</span>
+                  <span className="skill-index">{i + 1}</span>
+                  <span className="skill-main">
+                    <span className="skill-name">{t.name}</span>
+                    <span className="skill-bar" aria-hidden="true"><i /></span>
+                    <span className="meta">{t.viewed} of {t.items} seen</span>
+                  </span>
                   <span className="skill-pct">{Math.round(t.mastery * 100)}%</span>
-                  <span className="skill-bar" aria-hidden="true"><i /></span>
-                  <span className="cite skill-meta"><span>{t.items} items</span><span>{t.viewed} viewed</span></span>
+                  <ChevronRight size={18} aria-hidden="true" />
                 </Link>
               </li>
             ))}
           </ol>
         ) : topics.length ? (
-          <ol className="topics" data-testid="topic-list">
-            {topics.map((t, i) => (
-              <li key={t.name}><span className="folio">{String(i + 1).padStart(2, "0")}</span><span>{t.name}</span></li>
-            ))}
+          <ol className="skillmap plain" data-testid="topic-list">
+            {topics.map((t, i) => <li key={t}><span className="skill-index">{i + 1}</span><span className="skill-name">{t}</span></li>)}
           </ol>
         ) : (
-          <p className="status">Topics appear after the first research run.</p>
+          <p className="muted">Topics appear after research maps the subject.</p>
         )}
       </section>
-
-      <section className="section" aria-labelledby="search-h">
-        <div className="section-head"><h2 id="search-h">Search this goal</h2></div>
-        <form className="search-form" onSubmit={runSearch} role="search">
-          <label className="sr-only" htmlFor="goal-search">Search this goal&apos;s library</label>
-          <input id="goal-search" type="search" data-testid="search-input" value={query}
-            onChange={(e) => setQuery(e.target.value)} placeholder="A word or idea from this goal" />
-          <button type="submit" data-testid="search-btn" disabled={search.state === "loading"}>Search</button>
-        </form>
-        <div aria-live="polite">
-          {search.state === "loading" && <p className="status">Searching…</p>}
-          {search.state === "error" && <p className="error status" role="alert">Search failed. Try again.</p>}
-          {search.state === "done" && (search.items.length ? (
-            <ul className="results" data-testid="search-results">
-              {search.items.map((it) => (
-                <li key={it.id}>
-                  <p className="cite" style={{ marginTop: 0 }}><span>{it.type}</span>{it.topic && <span>{it.topic}</span>}</p>
-                  <a href={it.url} target="_blank" rel="noopener noreferrer">{it.title}</a>
-                  {it.summary && it.summary !== it.title && <p>{it.summary}</p>}
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="status" data-testid="search-results">No matches in this goal&apos;s library.</p>
-          ))}
-        </div>
-      </section>
-    </>
+    </div>
   );
 }

@@ -1,3 +1,4 @@
+import { cleanSourceText } from "../rag";
 import { config } from "../config";
 import { canonicalUrl } from "../url";
 
@@ -32,7 +33,18 @@ export async function fetchPageText(url: string, maxChars = 4000): Promise<strin
       headers: { "content-type": "application/json", ...(config.CRAWL4AI_API_TOKEN ? { authorization: `Bearer ${config.CRAWL4AI_API_TOKEN}` } : {}) },
       body: JSON.stringify({
         urls: [canonicalUrl(url)],
-        crawler_config: { type: "CrawlerRunConfig", params: { check_robots_txt: true, cache_mode: "enabled" } },
+        // Without a content filter crawl4ai (0.9.x) returns an empty fit_markdown and only the raw page (nav, login boxes,
+        // footers). PruningContentFilter keeps the main content; shape verified against the running 0.9.6 /crawl.
+        crawler_config: {
+          type: "CrawlerRunConfig",
+          params: {
+            check_robots_txt: true, cache_mode: "enabled",
+            markdown_generator: {
+              type: "DefaultMarkdownGenerator",
+              params: { content_filter: { type: "PruningContentFilter", params: { threshold: 0.48, threshold_type: "dynamic", min_word_threshold: 10 } } },
+            },
+          },
+        },
       }),
       signal: AbortSignal.timeout(30_000),
     });
@@ -40,7 +52,7 @@ export async function fetchPageText(url: string, maxChars = 4000): Promise<strin
     const r = ((await res.json()) as { results?: { success?: boolean; markdown?: { fit_markdown?: string; raw_markdown?: string } }[] }).results?.[0];
     if (!r?.success) return null;
     const md = r.markdown?.fit_markdown || r.markdown?.raw_markdown || "";
-    const text = md.replace(/!\[[^\]]*\]\([^)]*\)/g, "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[#>*_`|]/g, " ").replace(/\s+/g, " ").trim();
+    const text = cleanSourceText(md).replace(/\s+/g, " ").trim();
     return text.length > 200 ? text.slice(0, maxChars) : null;
   } catch {
     return null; // a page we can't read just keeps its search snippet

@@ -74,6 +74,12 @@ export async function fetchArxiv(q: string, limit = 10, opts?: { fresh?: boolean
   return parseArxiv(await limited(`https://export.arxiv.org/api/query?${params}`));
 }
 
+/** One paper's metadata (abstract) by arXiv id, through the same rate limiter. */
+export async function fetchArxivById(id: string): Promise<RawItem | null> {
+  const params = new URLSearchParams({ id_list: id, max_results: "1" });
+  return parseArxiv(await limited(`https://export.arxiv.org/api/query?${params}`))[0] ?? null;
+}
+
 export async function fetchArxivNew(category: string): Promise<RawItem[]> {
   return parseArxivRss(await limited(`https://rss.arxiv.org/rss/${encodeURIComponent(category)}`));
 }

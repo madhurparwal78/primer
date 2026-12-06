@@ -1,4 +1,4 @@
-import { generateText, Output, type LanguageModel } from "ai";
+import { generateText, Output, type LanguageModel, type ModelMessage } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
@@ -36,9 +36,45 @@ function mockJson(prompt: string): unknown {
           learn: block ? `Explain ${block[1]}` : `Explain item ${i}`,
           keyPoints: block ? [block[2].slice(0, 150), block[1]] : [],
           flow: block ? [`Read ${block[1]}`, `Note ${block[2].slice(0, 60)}`, `Review ${block[1]}`] : null,
+          role: (["concept", "visual", "example", "deep"] as const)[i % 4],
           quiz: { question: `What is item ${i} about?`, choices: [answer, "Option B", "Option C", "Option D"], answerIndex: 0, explanation: `${answer} is correct.` },
         };
       }),
+    };
+  }
+  // [[SCENE]]: "Topic: …", "- fact" lines → a valid scene whose boxes/captions echo the facts (grounded).
+  if (prompt.startsWith("[[SCENE]]")) {
+    const topic = prompt.match(/^Topic: (.*)$/m)?.[1] ?? "Topic";
+    const facts = [...prompt.matchAll(/^- (.+)$/gm)].map((m) => m[1]).slice(0, 3);
+    const boxes = facts.map((f, i) => ({ id: `b${i}`, type: "box" as const, label: f.slice(0, 60), x: 10 + i * 30, y: 50 }));
+    const arrows = boxes.slice(1).map((b, i) => ({ id: `a${i}`, type: "arrow" as const, from: `b${i}`, to: b.id }));
+    return {
+      title: `How ${topic} works`,
+      elements: [{ id: "t", type: "text", text: topic, x: 50, y: 10, size: "lg" }, ...boxes, ...arrows],
+      steps: facts.map((f, i) => ({ caption: f.slice(0, 140), show: i === 0 ? ["t", "b0"] : [`b${i}`, `a${i - 1}`], highlight: [`b${i}`] })),
+    };
+  }
+  // [[MANIM]] (plain-text turn, PROMPT.md protocol): a python block; a retry turn ("failed with:") gets "fixed" code.
+  if (prompt.includes("[[MANIM]]")) {
+    const topic = prompt.match(/^Topic: (.*)$/m)?.[1] ?? "Topic";
+    const fixed = prompt.includes("failed with:") ? "  # fixed" : "";
+    return `\`\`\`python\nfrom manim import *\n\n\nclass Explainer(Scene):\n    def construct(self):${fixed}\n        self.play(Write(Text(${JSON.stringify(topic)})))\n\`\`\`\n`;
+  }
+  // [[DEEPDIVE]]: sources "[n] title (source)\ntext" → sectioned markdown echoing them with citations, plus one
+  // ungrounded paragraph and a URL (both must be removed server-side) and a messy mermaid (must be sanitized).
+  if (prompt.startsWith("[[DEEPDIVE]]")) {
+    const topic = prompt.match(/^Topic: (.*)$/m)?.[1] ?? "Topic";
+    const srcs = [...prompt.matchAll(/^\[(\d+)\] (.+)\n(.+)$/gm)].map((m) => ({ n: m[1], title: m[2], text: m[3] }));
+    const para = (k: number) => { const s = srcs[k % srcs.length]; return `${s.title}: ${s.text.slice(0, 300)} [${s.n}]`; };
+    return {
+      title: `${topic}, explained`,
+      subtitle: `A closer look at ${topic}`,
+      markdown: [
+        "## Why it matters", para(0), "## The core idea", para(1), "Purple elephants quietly juggle neon violins tonight.",
+        "## How it works", `${para(0)} See [the docs](https://example.com/docs) or https://example.com/raw for more. [9]`,
+        "## Worked example", para(1), "## Common misconceptions", para(0), "## Key takeaways", para(1),
+      ].join("\n\n"),
+      mermaid: 'flowchart LR\n  A["Start (here)"] --> B[Read `docs`]\n  B -->|then| C{Done}',
     };
   }
   // [[REFLECT]]: one "Topic: <name> | failed: ..." line per thin topic → two new phrases each.
@@ -52,7 +88,10 @@ function mockJson(prompt: string): unknown {
   const topics = (words.length ? words : ["Basics"]).slice(0, 3);
   while (topics.length < 3) topics.push(`${topics[0]} ${topics.length + 1}`);
   // Goals whose title says "hobby" plan as non-academic (no arXiv) so tests can exercise that path.
-  return { topics: topics.map((name) => ({ name, phrases: [`${name} fundamentals`] })), academic: !/hobby/i.test(title) };
+  return {
+    topics: topics.map((name) => ({ name, phrases: [`${name} fundamentals`], objectives: [`Explain ${name}`, `Apply ${name} to an example`] })),
+    academic: !/hobby/i.test(title),
+  };
 }
 
 function mockModel() {
@@ -64,7 +103,7 @@ function mockModel() {
         .map((c) => (c.type === "text" ? c.text : ""))
         .join("\n");
       return {
-        content: [{ type: "text", text: JSON.stringify(mockJson(text)) }],
+        content: [{ type: "text", text: ((r) => (typeof r === "string" ? r : JSON.stringify(r)))(mockJson(text)) }],
         finishReason: { unified: "stop", raw: undefined },
         usage: {
           inputTokens: { total: 10, noCache: 10, cacheRead: undefined, cacheWrite: undefined },
@@ -91,4 +130,17 @@ export function getModel(): LanguageModel {
 export async function llmObject<T>(schema: z.ZodType<T>, system: string, prompt: string): Promise<{ output: T; usage: LlmUsage }> {
   const r = await generateText({ model: getModel(), system, prompt, output: Output.object({ schema }), maxRetries: 1 });
   return { output: r.output, usage: { calls: 1, inputTokens: r.usage.inputTokens ?? 0, outputTokens: r.usage.outputTokens ?? 0 } };
+}
+
+/** Plain-text multi-turn call (few-shot / retry conversations, e.g. Manim code). Worker only. */
+export async function llmText(system: string, messages: ModelMessage[]): Promise<{ text: string; usage: LlmUsage }> {
+  // qwen3 on Ollama "thinks" inline in plain-text mode even with think:false (~18k chars, ~4 min, stray code fences,
+  // then a literal </think>). Its documented soft switch "/no_think" on the last user turn turns that off.
+  const noThink = config.LLM_PROVIDER === "ollama" && /qwen3/i.test(config.LLM_MODEL);
+  const last = messages.at(-1);
+  const msgs = noThink && last?.role === "user" && typeof last.content === "string"
+    ? [...messages.slice(0, -1), { ...last, content: `${last.content}\n/no_think` }]
+    : messages;
+  const r = await generateText({ model: getModel(), system, messages: msgs, maxRetries: 1, providerOptions: { ollama: { think: false } } });
+  return { text: r.text.replace(/^[\s\S]*<\/think>/, "").trim(), usage: { calls: 1, inputTokens: r.usage.inputTokens ?? 0, outputTokens: r.usage.outputTokens ?? 0 } };
 }

@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { THEMES, THEME_KEY as KEY, type ThemeId } from "./theme";
+import { Check, SunMoon } from "lucide-react";
+import { THEMES, THEME_KEY, type ThemeId } from "./theme";
 
 function apply(id: ThemeId) {
   const root = document.documentElement;
@@ -11,42 +12,38 @@ function apply(id: ThemeId) {
     const bg = getComputedStyle(root).getPropertyValue("--bg").trim();
     document.querySelectorAll('meta[name="theme-color"]').forEach((m) => m.setAttribute("content", bg));
   };
-  const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  // Crossfade between themes where View Transitions exist; otherwise (or with reduced motion) switch instantly.
-  if (!reduce && "startViewTransition" in document) document.startViewTransition(set);
+  // Crossfade where View Transitions exist; switch instantly otherwise or under reduced motion.
+  if (!matchMedia("(prefers-reduced-motion: reduce)").matches && "startViewTransition" in document) document.startViewTransition(set);
   else set();
 }
 
 export function ThemeSwitcher() {
   const [theme, setTheme] = useState<ThemeId>("system");
   useEffect(() => {
-    const stored = localStorage.getItem(KEY);
+    const stored = localStorage.getItem(THEME_KEY);
     if (THEMES.some((t) => t.id === stored)) setTheme(stored as ThemeId);
   }, []);
-
   const choose = (id: ThemeId) => {
     setTheme(id);
-    try { localStorage.setItem(KEY, id); } catch {}
+    try { localStorage.setItem(THEME_KEY, id); } catch {}
     apply(id);
   };
 
   return (
     <>
       <button className="icon-btn" popoverTarget="theme-menu" data-testid="theme-switcher" aria-label="Theme" title="Theme">
-        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
-          <circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" strokeWidth="2" />
-          <path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor" />
-        </svg>
+        <SunMoon size={20} aria-hidden="true" />
       </button>
-      <div id="theme-menu" popover="auto" className="theme-menu">
+      <div id="theme-menu" popover="auto" className="menu theme-menu">
         <fieldset>
           <legend>Theme</legend>
           {THEMES.map((t) => (
-            <label key={t.id} data-theme-option={t.id}>
-              <input type="radio" name="theme" value={t.id} checked={theme === t.id} onChange={() => choose(t.id)}
-                data-testid={`theme-option-${t.id}`} />
+            <label key={t.id} className="menu-item">
+              <input type="radio" className="sr-only" name="theme" value={t.id} checked={theme === t.id}
+                onChange={() => choose(t.id)} data-testid={`theme-option-${t.id}`} />
               <span className={`swatch swatch-${t.id}`} aria-hidden="true" />
-              <span><strong>{t.label}</strong><small>{t.note}</small></span>
+              <span className="menu-text"><strong>{t.label}</strong><small>{t.note}</small></span>
+              {theme === t.id && <Check size={18} aria-hidden="true" className="menu-check" />}
             </label>
           ))}
         </fieldset>

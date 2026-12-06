@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { q, LOCAL_USER, toVec } from "@/lib/db";
 import { embed } from "@/lib/embed";
+import { requestResearch } from "@/lib/research/enqueue";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -11,6 +12,7 @@ const Body = z.object({
   level: z.enum(["beginner", "intermediate", "advanced"]),
   minutesPerDay: z.number().int().min(5).max(240),
   formats: z.array(ContentTypeEnum).max(5),
+  autoResearch: z.boolean().default(true),
 });
 
 export async function GET() {
@@ -28,12 +30,19 @@ export async function POST(req: Request) {
   if (!req.headers.get("content-type")?.startsWith("application/json")) return Response.json({ error: "expected application/json" }, { status: 415 });
   const parsed = Body.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return Response.json({ error: z.prettifyError(parsed.error) }, { status: 400 });
-  const { title, level, minutesPerDay, formats } = parsed.data;
+  const { title, level, minutesPerDay, formats, autoResearch } = parsed.data;
   const [vec] = await embed([`${title} ${level}`]);
   const [row] = await q<{ id: string }>(
     `INSERT INTO goals (user_id, title, level, minutes_per_day, formats, embedding)
      VALUES ($1, $2, $3, $4, $5, $6::vector) RETURNING id`,
     [LOCAL_USER, title, level, minutesPerDay, formats, toVec(vec)],
   );
-  return Response.json({ id: row.id }, { status: 201 });
+  if (!autoResearch) return Response.json({ id: row.id, runId: null }, { status: 201 });
+  // The goal exists either way; a refused/failed enqueue is reported, not fatal.
+  try {
+    const r = await requestResearch(row.id);
+    return Response.json("runId" in r ? { id: row.id, runId: r.runId } : { id: row.id, runId: null, researchError: r.error }, { status: 201 });
+  } catch (e) {
+    return Response.json({ id: row.id, runId: null, researchError: e instanceof Error ? e.message : String(e) }, { status: 201 });
+  }
 }

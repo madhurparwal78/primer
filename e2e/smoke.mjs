@@ -17,7 +17,7 @@ page.on("pageerror", (e) => errors.push(String(e)));
 page.on("response", (r) => r.status() >= 400 && errors.push(`${r.status()} ${r.url()}`));
 
 try {
-  // 1. Create a goal through the form.
+  // 1. One-step create: the home input starts research automatically (autoResearch).
   await page.goto(BASE);
   const title = `Learn Kubernetes networking ${Date.now() % 10000}`;
   await page.getByTestId("goal-title-input").fill(title);
@@ -25,9 +25,9 @@ try {
   await page.waitForURL(/\/goals\/[0-9a-f-]{36}$/, { timeout: 30_000 });
   ok((await page.getByTestId("goal-title").textContent())?.includes("Kubernetes"), "goal created and goal page opened");
 
-  // 2. Research (real worker + LLM). Double press must be blocked.
-  await page.getByTestId("research-btn").click();
-  ok(await page.getByTestId("research-btn").isDisabled(), "research button disabled while the run is active");
+  // 2. Research (real worker + LLM) is already running; the secondary Research button must be blocked meanwhile.
+  await page.getByTestId("research-progress").waitFor({ timeout: 30_000 });
+  ok(await page.getByTestId("research-btn").isDisabled(), "research started automatically and Research more is disabled meanwhile");
   // Poll once a second: record each progress stage, fail fast if the API refused the run (cooldown / daily cap).
   const stages = [];
   let outcome = "timeout";
@@ -43,7 +43,8 @@ try {
   ok(/succeeded/i.test(status ?? ""), `research run succeeded (${status?.trim()})`);
   await page.screenshot({ path: `${SHOTS}/e2e-goal.png`, fullPage: true });
 
-  // 3. Search (hybrid RAG, no LLM).
+  // 3. Search (hybrid RAG, no LLM) lives behind the search icon.
+  await page.getByTestId("search-toggle").click();
   await page.getByTestId("search-input").fill("kubernetes");
   await page.getByTestId("search-btn").click();
   await page.getByTestId("search-results").waitFor({ timeout: 30_000 });
@@ -53,6 +54,8 @@ try {
   await page.getByTestId("open-feed").click();
   await page.getByTestId("feed-card").first().waitFor({ timeout: 30_000 });
   await page.screenshot({ path: `${SHOTS}/e2e-feed.png` });
+  const firstItem = await page.locator("[data-testid=feed-card][data-item-id]").first().getAttribute("data-item-id");
+  ok((await page.getByTestId("like-btn").count()) > 0 && (await page.getByTestId("go-deeper-btn").count()) > 0, "feed cards carry the action rail (like, go deeper)");
   // Lesson: step through key points on the first on-screen card that has them, then press Got it.
   let lessoned = false;
   for (let i = 0; i < 8 && !lessoned; i++) {
@@ -91,21 +94,31 @@ try {
     await page.waitForTimeout(400);
   }
   ok(await onScreen(page.getByTestId("session-end")), "feed ends on purpose with a session-end card");
+
+  // 4b. Go deeper: the article is generated on first open (worker + LLM), then rendered with sources.
+  const goalPath = new URL(page.url()).pathname.replace(/\/feed$/, "");
+  await page.goto(`${BASE}/learn/${firstItem}?goal=${goalPath.split("/").pop()}`);
+  await page.getByTestId("article-title").waitFor({ timeout: 480_000 });
+  ok((await page.getByTestId("article-body").textContent())?.length > 200, `deep-dive article rendered (${(await page.getByTestId("article-title").textContent())?.trim()})`);
+  ok(await page.getByTestId("article-sources").isVisible(), "article lists its sources");
+  await page.screenshot({ path: `${SHOTS}/e2e-article.png`, fullPage: true });
   ok(quizzed, "a recall quiz appeared in the feed and was answered");
   await page.screenshot({ path: `${SHOTS}/e2e-end.png` });
 
   // 5. Theme: pick Sepia from the header menu; it must survive a reload (applied before paint).
   await page.goto(BASE);
   await page.getByTestId("theme-switcher").click();
-  await page.getByTestId("theme-option-sepia").check();
+  await page.locator("label", { has: page.getByTestId("theme-option-daylight") }).click();
   await page.keyboard.press("Escape");
   await page.reload();
-  ok((await page.evaluate(() => document.documentElement.dataset.theme)) === "sepia", "theme choice persists after reload");
+  ok((await page.evaluate(() => document.documentElement.dataset.theme)) === "daylight", "theme choice persists after reload");
   await page.getByTestId("theme-switcher").click();
-  await page.getByTestId("theme-option-system").check();
+  await page.locator("label", { has: page.getByTestId("theme-option-system") }).click();
   await page.keyboard.press("Escape");
 
   // 6. Resume: edit, autosave, preview, persisted on the server.
+  // Single-user app: keep whatever resume the person had and put it back afterwards.
+  const savedResume = (await (await page.request.get(`${BASE}/api/resume`)).json()).resume;
   await page.goto(`${BASE}/resume`);
   const who = `Smoke Tester ${Date.now() % 10000}`;
   await page.getByTestId("resume-name").fill(who);
@@ -120,6 +133,9 @@ try {
   await page.getByTestId("resume-match-score").waitFor({ timeout: 30_000 });
   ok(true, `resume match score rendered (${(await page.getByTestId("resume-match-score").textContent())?.trim()})`);
   await page.screenshot({ path: `${SHOTS}/e2e-resume.png`, fullPage: true });
+  if (savedResume) await page.request.put(`${BASE}/api/resume`, { data: savedResume, headers: { "content-type": "application/json" } });
+  else await page.request.delete(`${BASE}/api/resume`);
+  ok(JSON.stringify((await (await page.request.get(`${BASE}/api/resume`)).json()).resume) === JSON.stringify(savedResume ?? null), "original resume restored");
 
   ok(errors.length === 0, `no console/page errors${errors.length ? `: ${errors.join(" | ")}` : ""}`);
 } finally {

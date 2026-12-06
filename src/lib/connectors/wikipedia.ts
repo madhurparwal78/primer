@@ -32,3 +32,19 @@ export async function fetchWikipedia(q: string, limit = 5): Promise<RawItem[]> {
   if (!res.ok) throw new Error(`Wikipedia ${res.status}`);
   return parseWikipedia(await res.json());
 }
+
+/** Full plain-text article (all sections) for a deep dive; null when missing. */
+export async function fetchWikipediaText(title: string, maxChars = 8000): Promise<string | null> {
+  const params = new URLSearchParams({
+    action: "query", prop: "extracts", explaintext: "1", titles: title, format: "json", formatversion: "2", origin: "*",
+  });
+  const email = config.CONTACT_EMAIL;
+  const res = await fetch(`https://en.wikipedia.org/w/api.php?${params}`, {
+    headers: { "User-Agent": `primer/0.1 (self-hosted learning feed${email ? `; mailto:${email}` : ""})` },
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!res.ok) return null;
+  const page = ((await res.json()) as { query?: { pages?: WikiPage[] } }).query?.pages?.[0];
+  const text = page?.extract?.replace(/\n{3,}/g, "\n\n").trim();
+  return text ? text.slice(0, maxChars) : null;
+}

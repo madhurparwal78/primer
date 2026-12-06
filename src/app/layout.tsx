@@ -1,15 +1,18 @@
 import type { Metadata, Viewport } from "next";
 import Link from "next/link";
-import { LogoMark } from "./_ui/logo";
-import { NavLink } from "./_ui/nav-link";
-import { ThemeSwitcher } from "./_ui/theme-switcher";
-import { themeBootScript } from "./_ui/theme";
+import { GeistSans } from "geist/font/sans";
+import { GeistMono } from "geist/font/mono";
+import { Compass, FileText } from "lucide-react";
+import { LogoMark } from "@/components/logo";
+import { NavLink } from "@/components/nav-link";
+import { ThemeSwitcher } from "@/components/theme-switcher";
+import { themeBootScript } from "@/components/theme";
 import "./globals.css";
 
 export const metadata: Metadata = {
   title: { default: "Primer", template: "%s · Primer" },
-  description: "Learn anything in short, focused sessions: research a goal once, then step through cards that end on purpose.",
-  appleWebApp: { capable: true, title: "Primer", statusBarStyle: "default" },
+  description: "Learn anything in short, focused sessions: say what you want to learn, then swipe through cards that end on purpose.",
+  appleWebApp: { capable: true, title: "Primer", statusBarStyle: "black-translucent" },
 };
 
 export const viewport: Viewport = {
@@ -17,14 +20,14 @@ export const viewport: Viewport = {
   initialScale: 1,
   viewportFit: "cover",
   themeColor: [
-    { media: "(prefers-color-scheme: light)", color: "#f5f1e8" },
-    { media: "(prefers-color-scheme: dark)", color: "#141311" },
+    { media: "(prefers-color-scheme: light)", color: "#f6f6f3" },
+    { media: "(prefers-color-scheme: dark)", color: "#0b0c0e" },
   ],
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" suppressHydrationWarning>
+    <html lang="en" suppressHydrationWarning className={`${GeistSans.variable} ${GeistMono.variable}`}>
       <head>
         <script dangerouslySetInnerHTML={{ __html: themeBootScript }} />
       </head>
@@ -35,8 +38,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             <span>Primer</span>
           </Link>
           <nav className="site-nav" aria-label="Main">
-            <NavLink href="/">Goals</NavLink>
-            <NavLink href="/resume">Resume</NavLink>
+            <NavLink href="/" label="Learn" icon={<Compass size={18} aria-hidden="true" />} />
+            <NavLink href="/resume" label="Resume" icon={<FileText size={18} aria-hidden="true" />} />
             <ThemeSwitcher />
           </nav>
         </header>

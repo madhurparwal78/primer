@@ -1,0 +1,238 @@
+import { readFileSync } from "node:fs";
+import { mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { z } from "zod";
+import type { ModelMessage } from "ai";
+import { config } from "@/lib/config";
+import { q } from "@/lib/db";
+import { llmText } from "@/lib/llm";
+import { terms, lexicalMatch, isVisualTopic } from "@/lib/rag";
+import { parseScene } from "@/lib/scene";
+import { getBoss } from "@/lib/research/enqueue";
+import { videoFile } from "@/lib/media";
+import type { ResearchProgress, ResearchTrace, Scene, StoredTopic } from "@/lib/types";
+
+// Loose shape for the LLM: every non-essential field nullish (small models emit null/omit fields); parseScene() then
+// repairs element by element and applies the strict rules.
+const num = z.number().nullish();
+const str = z.string().nullish();
+export const SceneOutSchema = z.object({
+  title: z.string(),
+  elements: z.array(z.object({
+    id: z.string(), type: z.enum(["text", "box", "circle", "arrow", "math", "bar"]),
+    text: str, label: str, tex: str, from: str, to: str, x: num, y: num, w: num, h: num, r: num, value: num,
+    size: z.enum(["sm", "md", "lg"]).nullish(),
+  })),
+  steps: z.array(z.object({ caption: z.string(), show: z.array(z.string()), hide: z.array(z.string()).nullish(), highlight: z.array(z.string()).nullish() })),
+});
+
+// A concrete example: qwen3:4b followed the field list poorly (boxes without label, text without text) until shown one.
+const SCENE_RULES =
+  "Design a short animated explainer as a declarative scene on a 0..100 x 0..100 canvas (x right, y down). Use 4-10 " +
+  "elements and 3-6 steps. Element shapes (every listed field is required): " +
+  '{"id":"t1","type":"text","text":"Cause","x":20,"y":15} {"id":"b1","type":"box","label":"Input","x":20,"y":50} ' +
+  '{"id":"c1","type":"circle","label":"Result","x":60,"y":50} {"id":"a1","type":"arrow","from":"b1","to":"c1","label":"leads to"} ' +
+  '{"id":"m1","type":"math","tex":"a + b = c","x":50,"y":85} {"id":"v1","type":"bar","label":"Amount","value":70,"x":80,"y":60}. ' +
+  "Replace these example words with the topic's own terms. " +
+  "Each step: a caption (<=140 chars, plain words the learner reads while it plays, built from the facts) and show: ids " +
+  "that appear (optionally hide/highlight). Use only ids you defined; arrows connect defined elements. Use ONLY the facts given.";
+
+export const sceneBrief = (topic: string, objective: string, facts: string[]) =>
+  `Topic: ${topic}\nObjective: ${objective}\nFacts:\n${facts.map((f) => `- ${f}`).join("\n")}`;
+export const scenePrompt = (brief: string) => `[[SCENE]]\n${brief}\n\n${SCENE_RULES}`;
+
+/** animator/PROMPT.md → system prompt, few-shot turns and retry template (the animator agent owns its wording). */
+export function manimProtocol(md = readPrompt()): { system: string; fewShot: ModelMessage[]; retry: string } {
+  const section = (title: RegExp) => md.split(/^## /m).find((s) => title.test(s.split("\n")[0])) ?? "";
+  // Closing fence must sit on its own line: the system prompt itself mentions "```python" inline.
+  const block = (s: string, lang: string) => s.match(new RegExp("```" + lang + "\\n([\\s\\S]*?)\\n```[ \\t]*(?:\\n|$)"))?.[1].trim();
+  const system = block(section(/^System prompt/), "text") ?? FALLBACK_SYSTEM;
+  const fewShot = md.split(/^## /m).filter((s) => /^Few-shot example/.test(s)).flatMap((s): ModelMessage[] => {
+    const user = block(s, "text");
+    const code = block(s, "python");
+    return user && code ? [{ role: "user", content: user }, { role: "assistant", content: fence(code) }] : [];
+  });
+  const retry = block(section(/^Retry template/), "text") ?? "The previous code failed with:\n<stderr_tail>\nFix it and return the full corrected code only.";
+  return { system, fewShot, retry };
+}
+const FALLBACK_SYSTEM =
+  "You write Manim Community Edition code. Return ONLY one ```python code block: `from manim import *` (numpy, math allowed), " +
+  "exactly one class Explainer(Scene) with construct(self). No files, network or shell. At most 15 seconds.";
+function readPrompt(): string {
+  try {
+    return readFileSync(path.resolve("animator/PROMPT.md"), "utf8");
+  } catch {
+    return "";
+  }
+}
+const fence = (code: string) => "```python\n" + code + "\n```";
+const SCENE_CLASS = /class\s+(\w+)\s*\(\s*\w*Scene\s*\)/g;
+/**
+ * The last fenced block that defines a Scene (replies may quote broken snippets first), else the raw reply. Small models
+ * rename the class ("CylinderExample"): a single Scene subclass is renamed to Explainer; anything else → null.
+ */
+export const extractManim = (text: string) => {
+  const blocks = [...text.matchAll(/```(?:python|py)?[ \t]*\r?\n([\s\S]*?)```/gi)].map((m) => m[1].trim()).filter((c) => new RegExp(SCENE_CLASS.source).test(c));
+  const c = blocks.at(-1) ?? text.trim();
+  const classes = [...c.matchAll(SCENE_CLASS)].map((m) => m[1]);
+  if (c.includes("```") || !/^\s*from manim import \*/m.test(c) || new Set(classes).size !== 1) return null;
+  return classes[0] === "Explainer" ? c : c.replace(new RegExp(`\\b${classes[0]}\\b`, "g"), "Explainer");
+};
+/**
+ * Deterministic pre-render fix for the most common small-model bug: 2D tuples as points (Manim points are 3D), e.g.
+ * .move_to((0, 1)), Line(start=(0, 0), end=(1, 2)), Dot((1, 1)) → [x, y, 0]. Saves a render + LLM fix round trip.
+ */
+export const lintManim = (code: string) =>
+  code.replace(
+    /(\.move_to\(|\.shift\(|\.next_to\(|\bDot\(|\bstart\s*=\s*|\bend\s*=\s*|\bpoint\s*=\s*|\bLine\(|\bArrow\(|,\s*)\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)(?=\s*[,)])/g,
+    "$1[$2, $3, 0]",
+  );
+
+/** Manim's Rich tracebacks are mostly box drawing: keep the text, drop frame borders, keep the tail (the exception). */
+export const condenseTraceback = (s: string, max = 1500) =>
+  s.split("\n").map((l) => l.replace(/[│╭╮╰╯─┃━┏┓┗┛]+/g, " ").replace(/\s+/g, " ").trim()).filter(Boolean).join("\n").slice(-max);
+
+/** At least half the captions must share a non-stopword term with the facts the scene was built from. */
+const groundedScene = (scene: Scene, facts: string) => {
+  const src = terms(facts);
+  return scene.steps.filter((s) => lexicalMatch(src, s.caption)).length * 2 >= scene.steps.length;
+};
+
+/**
+ * Research step: (1) one Scene per topic (curriculum order, MAX_ANIMATIONS, budget permitting), then (2) with the
+ * animator configured, Manim code for visual topics while keeping 2 calls of headroom for the render job's fixes.
+ */
+export async function createTopicAnimations(ctx: {
+  goal: { id: string; title: string; level: string };
+  topics: StoredTopic[];
+  runId: string;
+  llm: <T>(schema: z.ZodType<T>, prompt: string) => Promise<T>;
+  llmText: (system: string, messages: ModelMessage[]) => Promise<string>;
+  callsLeft: () => number;
+  trace: ResearchTrace;
+  report: (stage: ResearchProgress["stage"], message: string) => Promise<void>;
+}): Promise<void> {
+  const { goal, topics, runId, llm, callsLeft, trace, report } = ctx;
+  const done = new Set((await q<{ topic: string }>(`SELECT DISTINCT topic FROM animations WHERE goal_id = $1`, [goal.id])).map((r) => r.topic));
+  const created: { id: string; t: StoredTopic; objective: string; facts: string[] }[] = [];
+  for (const t of [...topics].sort((a, b) => a.order - b.order)) {
+    if (trace.animations >= config.MAX_ANIMATIONS) break;
+    if (done.has(t.name)) continue;
+    const material = await q<{ title: string; summary: string; key_points: string[] }>(
+      `SELECT ci.title, ci.summary, ci.key_points FROM goal_items gi JOIN content_items ci ON ci.id = gi.item_id
+        WHERE gi.goal_id = $1 AND gi.topic = $2
+        ORDER BY cardinality(ci.key_points) > 0 DESC, gi.relevance DESC, ci.canonical_url LIMIT 6`,
+      [goal.id, t.name],
+    );
+    if (!material.length) continue;
+    if (callsLeft() <= 0) {
+      trace.budgetExhausted = true;
+      break;
+    }
+    await report("summarizing", `Animating ${t.name}`);
+    const objective = t.objectives?.[0] ?? `Explain ${t.name}`;
+    const facts = material.flatMap((m) => [m.title, ...(m.key_points.length ? m.key_points : [m.summary])]).slice(0, 16);
+    let scene: Scene | null = null;
+    try {
+      scene = parseScene(await llm(SceneOutSchema, scenePrompt(sceneBrief(t.name, objective, facts))));
+    } catch (e) {
+      console.warn(`[research] scene for "${t.name}" failed:`, e);
+    }
+    if (!scene || !groundedScene(scene, facts.join(" "))) {
+      console.warn(`[research] scene for "${t.name}" dropped: ${scene ? "not grounded in the topic's facts" : "invalid"}`);
+      continue;
+    }
+    const [{ id }] = await q<{ id: string }>(
+      `INSERT INTO animations (goal_id, run_id, topic, title, scene) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+      [goal.id, runId, t.name, scene.title, JSON.stringify(scene)],
+    );
+    trace.animations++;
+    created.push({ id, t, objective, facts });
+  }
+
+  if (!config.ANIMATOR_URL) return;
+  const { system, fewShot } = manimProtocol();
+  for (const a of created) {
+    if (!isVisualTopic(`${goal.title} ${a.t.name} ${(a.t.objectives ?? []).join(" ")}`)) continue;
+    if (callsLeft() <= 2) break; // leave room for up to 2 render fixes (charged to this run)
+    await report("summarizing", `Writing a Manim animation for ${a.t.name}`);
+    const request = `[[MANIM]]\nTopic: ${a.t.name}. Learner level: ${goal.level}.\nGoal: ${a.objective}.\nKey facts:\n${a.facts.slice(0, 8).map((f) => `- ${f}`).join("\n")}`;
+    try {
+      const raw = extractManim(await ctx.llmText(system, [...fewShot, { role: "user", content: request }]));
+      const code = raw && lintManim(raw);
+      if (!code) continue;
+      await q(`UPDATE animations SET manim_code = $2, manim_request = $3, render_status = 'queued' WHERE id = $1`, [a.id, code, request]);
+      await (await getBoss()).send("animate", { animationId: a.id }, { retryLimit: 0, expireInSeconds: 1800 });
+      trace.manimQueued++;
+    } catch (e) {
+      console.warn(`[research] manim for "${a.t.name}" failed:`, e);
+    }
+  }
+}
+
+/** Spend one LLM call from the originating run's budget (atomic); false when exhausted or no run. */
+async function reserveLlmCall(runId: string | null): Promise<boolean> {
+  if (!runId) return false;
+  const r = await q(`UPDATE research_runs SET llm_calls = llm_calls + 1 WHERE id = $1 AND llm_calls < $2 RETURNING 1`, [runId, config.MAX_LLM_CALLS]);
+  return r.length > 0;
+}
+
+const RENDER_TIMEOUT_MS = 240_000; // sidecar renders take up to ~200s on a laptop CPU
+const lastLine = (s: string) => s.trim().split("\n").filter(Boolean).at(-1) ?? "";
+
+/**
+ * Worker job 'animate': render in the sidecar. On 400 (validation, `error`) or 422 (Manim failed, `stderr_tail`) send
+ * the error back as PROMPT.md's retry turn — at most 2 retries, stop early if the same error repeats, each charged to
+ * the run's budget. 503 (busy) waits and tries again without an LLM call.
+ */
+export async function renderAnimation(animationId: string, opts: { busyWaitMs?: number } = {}): Promise<void> {
+  const [row] = await q<{ manim_code: string | null; manim_request: string | null; run_id: string | null; topic: string }>(
+    `UPDATE animations SET render_status = 'rendering', render_error = NULL WHERE id = $1 AND render_status = 'queued'
+     RETURNING manim_code, manim_request, run_id, topic`,
+    [animationId],
+  );
+  if (!row) return;
+  const fail = (error: string) =>
+    q(`UPDATE animations SET render_status = 'failed', render_error = $2 WHERE id = $1`, [animationId, error.slice(-2000)]); // tail = the exception
+  if (!config.ANIMATOR_URL || !row.manim_code) return void (await fail("animator not configured"));
+  const { system, fewShot, retry } = manimProtocol();
+  let code = row.manim_code;
+  const convo: ModelMessage[] = [...fewShot, { role: "user", content: row.manim_request ?? `[[MANIM]]\nTopic: ${row.topic}.` }, { role: "assistant", content: fence(code) }];
+  let retries = 0;
+  let busy = 0;
+  let previous = "";
+  try {
+    for (;;) {
+      const res = await fetch(`${config.ANIMATOR_URL.replace(/\/$/, "")}/render`, {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ code, quality: "l" }),
+        signal: AbortSignal.timeout(RENDER_TIMEOUT_MS),
+      });
+      if (res.ok) {
+        const file = videoFile(animationId);
+        await mkdir(path.dirname(file), { recursive: true });
+        await writeFile(file, Buffer.from(await res.arrayBuffer()));
+        await q(`UPDATE animations SET render_status = 'ready', video_path = $2, manim_code = $3 WHERE id = $1`, [animationId, `anim/${animationId}.mp4`, code]);
+        return;
+      }
+      if (res.status === 503 && busy++ < 4) {
+        await new Promise((r) => setTimeout(r, opts.busyWaitMs ?? 15_000));
+        continue;
+      }
+      const err = (await res.json().catch(() => ({}))) as { error?: string; stderr_tail?: string };
+      const message = condenseTraceback((res.status === 422 ? err.stderr_tail || err.error : err.error || err.stderr_tail) ?? `HTTP ${res.status}`);
+      const repeated = lastLine(message) === lastLine(previous);
+      if ((res.status !== 400 && res.status !== 422) || retries >= 2 || repeated || !(await reserveLlmCall(row.run_id))) {
+        return void (await fail(`${res.status}: ${message}${repeated ? "\n(same error repeated; stopped)" : ""}`));
+      }
+      previous = message;
+      retries++;
+      convo.push({ role: "user", content: retry.replace("<stderr_tail>", message) });
+      const next = extractManim((await llmText(system, convo)).text);
+      if (!next) return void (await fail(`${message}\n(retry returned no Explainer scene)`));
+      convo.push({ role: "assistant", content: fence(next) });
+      code = lintManim(next);
+    }
+  } catch (e) {
+    await fail(e instanceof Error ? e.message : String(e));
+  }
+}

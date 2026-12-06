@@ -29,7 +29,7 @@ export interface PlannedQuery {
 
 /** Plan / reflect LLM output: curriculum-ordered topics, each with 1–2 short search phrases. */
 export interface ResearchPlan {
-  topics: { name: string; phrases: string[] }[];
+  topics: { name: string; phrases: string[]; objectives?: string[] }[];
 }
 
 /** goals.topics element. `embedding` is server-only: strip with publicTopics() before sending to a client. */
@@ -37,6 +37,7 @@ export interface StoredTopic {
   name: string;
   order: number;
   phrases: string[];
+  objectives?: string[];       // 2-3 measurable learning objectives ("Explain …", "Compute …"), prerequisite order
   embedding?: number[];
 }
 
@@ -51,7 +52,10 @@ export interface ResearchTrace {
   reflected: string[];           // topics a REFLECT call produced new phrases for
   enriched: number;              // items summarized by the LLM
   fallback: number;              // items stored with an extractive summary
-  curatedEnriched: number;       // linked curated items given about/learn by the LLM
+  curatedEnriched: number;
+  animations: number;            // Scenes generated this run (Manim jobs counted in manimQueued)
+  manimQueued: number;
+  junkDropped: number;           // items not stored because nothing but site chrome was left       // linked curated items given about/learn by the LLM
   llmCalls: number;
   budgetExhausted: boolean;
 }
@@ -101,6 +105,7 @@ export interface FeedCandidate {
   learn: string | null;        // one line starting with a verb: what you'll be able to do/know after it
   keyPoints: string[];         // 2-4 short grounded facts/ideas (<= 160 chars each); [] when none
   flow: string[] | null;       // 3-6 ordered short steps (<= 90 chars) for a process/how-to/mechanism, else null
+  role: CardRole | null;       // teaching role (null for items stored before roles existed)
 }
 
 /** resumes.data — single-user resume, edited in the UI (no LLM). */
@@ -121,4 +126,44 @@ export interface Resume {
 export type FeedCard =
   | { kind: "item"; item: FeedCandidate; score: number }
   | { kind: "quiz"; quizId: string; itemId: string; question: string; choices: string[] }
+  | { kind: "animation"; animation: Animation }
   | { kind: "session_end"; viewed: number; quizzed: number };
+
+// ---------------------------------------------------------------------------------------------------------------
+// Animated explainer scenes (declarative). Generated at research time; rendered by the client (no code execution).
+// Coordinates are on a 0..100 x 0..100 canvas. Validation (backend zod): <= 20 elements, <= 8 steps, unique ids,
+// arrow endpoints must reference existing element ids, every id in steps must exist.
+export type SceneElement =
+  | { id: string; type: "text"; text: string; x: number; y: number; size?: "sm" | "md" | "lg" }
+  | { id: string; type: "box"; label: string; x: number; y: number; w?: number; h?: number }
+  | { id: string; type: "circle"; label?: string; x: number; y: number; r?: number }
+  | { id: string; type: "arrow"; from: string; to: string; label?: string }
+  | { id: string; type: "math"; tex: string; x: number; y: number }
+  | { id: string; type: "bar"; label: string; value: number; x: number; y: number };
+
+export interface SceneStep {
+  caption: string;          // narration shown while this step plays (<= 160 chars)
+  show: string[];           // element ids that appear in this step
+  hide?: string[];
+  highlight?: string[];
+}
+
+export interface Scene { title: string; elements: SceneElement[]; steps: SceneStep[] }
+
+/** A per-topic animated explainer. videoUrl is set only when the optional Manim sidecar rendered an MP4. */
+export interface Animation { id: string; topic: string; title: string; scene: Scene; videoUrl: string | null }
+
+/** Teaching role of a feed item, used to order a session like a lesson (hook -> visual -> example -> check). */
+export type CardRole = "concept" | "visual" | "example" | "deep" | "news";
+
+/** "Go deeper" article (Medium-style), generated once per item by the worker and shared. */
+export interface DeepDive {
+  title: string;
+  subtitle: string;
+  readMinutes: number;
+  markdown: string;                                   // cites sources as [1], [2] ...
+  mermaid: string | null;                             // flowchart TD/LR only, sanitized server-side
+  scene: Scene | null;
+  videos: { youtubeId: string; title: string }[];
+  sources: { n: number; title: string; url: string; source: string }[];
+}

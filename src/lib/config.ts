@@ -23,7 +23,11 @@ const Env = z.object({
   CONTACT_EMAIL: opt,
   RESEARCH_DAILY_CAP: z.coerce.number().default(3),
   RESEARCH_COOLDOWN_MIN: z.coerce.number().default(30),
-  MAX_LLM_CALLS: z.coerce.number().int().default(6),
+  MAX_LLM_CALLS: z.coerce.number().int().default(10),
+  MAX_ANIMATIONS: z.coerce.number().int().default(3),   // Scenes per research run (1 LLM call each)
+  ANIMATOR_URL: opt,                                    // Manim sidecar; unset = scenes only, no MP4s
+  MEDIA_DIR: opt,                                       // default: /app/media if present, else ./.media
+  DEEPDIVE_DAILY_CAP: z.coerce.number().int().default(20),
   MAX_ROUNDS: z.coerce.number().int().default(2),
   TARGET_PER_TOPIC: z.coerce.number().int().default(6),
   MIN_PER_TOPIC: z.coerce.number().int().default(3),

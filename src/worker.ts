@@ -2,6 +2,8 @@ import { q } from "@/lib/db";
 import { getBoss, REAP_STALE_RUNS_SQL } from "@/lib/research/enqueue";
 import { runResearch } from "@/lib/research/pipeline";
 import { syncCurated } from "@/lib/research/curated-sync";
+import { renderAnimation } from "@/lib/animate";
+import { runDeepDive } from "@/lib/research/deepdive-job";
 
 const boss = await getBoss();
 await q(REAP_STALE_RUNS_SQL);
@@ -9,6 +11,8 @@ await boss.createQueue("curated-sync");
 await boss.createQueue("youtube-purge");
 
 await boss.work<{ runId: string }>("research", async ([job]) => runResearch(job.data.runId));
+await boss.work<{ animationId: string }>("animate", async ([job]) => renderAnimation(job.data.animationId));
+await boss.work<{ itemId: string }>("deepdive", async ([job]) => runDeepDive(job.data.itemId));
 await boss.work("curated-sync", async () => syncCurated());
 // YouTube ToS: drop rows not refreshed within 30 days, and raw API responses past the 7-day cache TTL.
 await boss.work("youtube-purge", async () => {

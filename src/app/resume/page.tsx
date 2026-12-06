@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
+import { ArrowDown, ArrowUp, Download, Plus, X } from "lucide-react";
 
 interface Entry { company: string; title: string; location: string; start: string; end: string; bullets: string[] }
 interface Edu { school: string; degree: string; start: string; end: string; details: string }
@@ -47,9 +48,9 @@ function EntryTools({ i, n, label, onMove, onRemove }: { i: number; n: number; l
   return (
     <div className="entry-tools">
       <span className="folio">{String(i + 1).padStart(2, "0")}</span>
-      <button type="button" className="icon-btn" onClick={() => onMove(-1)} disabled={i === 0} aria-label={`Move ${label} up`}>↑</button>
-      <button type="button" className="icon-btn" onClick={() => onMove(1)} disabled={i === n - 1} aria-label={`Move ${label} down`}>↓</button>
-      <button type="button" className="icon-btn danger" onClick={onRemove} aria-label={`Remove ${label}`}>×</button>
+      <button type="button" className="icon-btn" onClick={() => onMove(-1)} disabled={i === 0} aria-label={`Move ${label} up`}><ArrowUp size={18} aria-hidden="true" /></button>
+      <button type="button" className="icon-btn" onClick={() => onMove(1)} disabled={i === n - 1} aria-label={`Move ${label} down`}><ArrowDown size={18} aria-hidden="true" /></button>
+      <button type="button" className="icon-btn danger" onClick={onRemove} aria-label={`Remove ${label}`}><X size={18} aria-hidden="true" /></button>
     </div>
   );
 }
@@ -63,10 +64,10 @@ function Bullets({ items, onChange, label }: { items: string[]; onChange: (b: st
           <textarea rows={2} value={b} aria-label={`${label}, bullet ${i + 1}`}
             placeholder="Did what, how, with what result"
             onChange={(e) => onChange(items.map((x, k) => (k === i ? e.target.value : x)))} />
-          <button type="button" className="icon-btn danger" aria-label={`Remove bullet ${i + 1}`} onClick={() => onChange(items.filter((_, k) => k !== i))}>×</button>
+          <button type="button" className="icon-btn danger" aria-label={`Remove bullet ${i + 1}`} onClick={() => onChange(items.filter((_, k) => k !== i))}><X size={18} aria-hidden="true" /></button>
         </div>
       ))}
-      <button type="button" className="add" onClick={() => onChange([...items, ""])}>Add bullet</button>
+      <button type="button" className="btn add" onClick={() => onChange([...items, ""])}><Plus size={16} aria-hidden="true" /> Add bullet</button>
     </fieldset>
   );
 }
@@ -232,7 +233,7 @@ export default function ResumePage() {
       {loaded === "error" && (
         <div className="error-box no-print" role="alert">
           <p>Could not load your resume. The server may still be starting.</p>
-          <button onClick={load}>Retry</button>
+          <button className="btn" onClick={load}>Retry</button>
         </div>
       )}
 
@@ -256,10 +257,10 @@ export default function ResumePage() {
                       onChange={(e) => update({ links: r.links.map((x, k) => (k === i ? { ...x, label: e.target.value } : x)) })} />
                     <input aria-label={`Link ${i + 1} URL`} type="url" placeholder="https://" value={l.url}
                       onChange={(e) => update({ links: r.links.map((x, k) => (k === i ? { ...x, url: e.target.value } : x)) })} />
-                    <button type="button" className="icon-btn danger" aria-label={`Remove link ${i + 1}`} onClick={() => update({ links: r.links.filter((_, k) => k !== i) })}>×</button>
+                    <button type="button" className="icon-btn danger" aria-label={`Remove link ${i + 1}`} onClick={() => update({ links: r.links.filter((_, k) => k !== i) })}><X size={18} aria-hidden="true" /></button>
                   </div>
                 ))}
-                <button type="button" className="add" onClick={() => update({ links: [...r.links, { label: "", url: "" }] })}>Add link</button>
+                <button type="button" className="btn add" onClick={() => update({ links: [...r.links, { label: "", url: "" }] })}><Plus size={16} aria-hidden="true" /> Add link</button>
               </fieldset>
             </section>
 
@@ -294,7 +295,7 @@ export default function ResumePage() {
                   </div>
                 );
               })}
-              <button type="button" className="add" data-testid="resume-add-experience" onClick={() => update({ experience: [...r.experience, newEntry()] })}>Add experience</button>
+              <button type="button" className="btn add" data-testid="resume-add-experience" onClick={() => update({ experience: [...r.experience, newEntry()] })}><Plus size={16} aria-hidden="true" /> Add experience</button>
             </section>
 
             <section className="r-section" aria-labelledby="r-edu">
@@ -321,7 +322,7 @@ export default function ResumePage() {
                   </div>
                 );
               })}
-              <button type="button" className="add" onClick={() => update({ education: [...r.education, newEdu()] })}>Add education</button>
+              <button type="button" className="btn add" onClick={() => update({ education: [...r.education, newEdu()] })}><Plus size={16} aria-hidden="true" /> Add education</button>
             </section>
 
             <section className="r-section" aria-labelledby="r-skills">
@@ -354,15 +355,15 @@ export default function ResumePage() {
                   </div>
                 );
               })}
-              <button type="button" className="add" onClick={() => update({ projects: [...r.projects, newProject()] })}>Add project</button>
+              <button type="button" className="btn add" onClick={() => update({ projects: [...r.projects, newProject()] })}><Plus size={16} aria-hidden="true" /> Add project</button>
             </section>
           </form>
 
           <aside className="resume-side" aria-label="Preview and tools">
             <div className="resume-toolbar no-print">
               <span className="save-status" data-state={status} data-testid="resume-save-status" role="status">{statusText}</span>
-              {status === "error" && <button type="button" onClick={() => save(r)}>Retry</button>}
-              <button type="button" className="primary" data-testid="resume-print" onClick={() => window.print()}>Download PDF</button>
+              {status === "error" && <button type="button" className="btn" onClick={() => save(r)}>Retry</button>}
+              <button type="button" className="btn primary" data-testid="resume-print" onClick={() => window.print()}><Download size={16} aria-hidden="true" /> Download PDF</button>
             </div>
             <Preview r={r} />
 
@@ -381,7 +382,7 @@ export default function ResumePage() {
                         {goals.map((g) => <option key={g.id} value={g.id}>{g.title}</option>)}
                       </select>
                     </label>
-                    <button type="button" onClick={checkMatch} disabled={match.state === "loading" || !goalId} data-testid="resume-match-btn">
+                    <button type="button" className="btn" onClick={checkMatch} disabled={match.state === "loading" || !goalId} data-testid="resume-match-btn">
                       {match.state === "loading" ? "Checking…" : "Check match"}
                     </button>
                   </div>
