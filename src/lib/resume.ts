@@ -41,7 +41,16 @@ const JOB_STOP = new Set(
    "understanding including include required requirements preferred plus bonus responsibilities responsible candidate candidates " +
    "company join looking opportunity environment position please apply application salary benefits remote office hybrid full " +
    "time part day days week weeks month months level senior junior lead help across within ensure support build building new " +
-   "well related relevant equivalent degree least etc you we our their they this that with and the for are will can").split(" "),
+   "well related relevant equivalent degree least etc you we our their they this that with and the for are will can " +
+   // generic verbs / filler that showed up as "missing skills" in real job ads
+   "clear familiarity familiar functions function maintain maintaining managers manager google proven track record ideally " +
+   "develop developing design designing manage managing understand ensure ensuring drive driving deliver delivering collaborate " +
+   "collaborating communicate communication excellent passion passionate motivated self fast paced dynamic world class own " +
+   "ownership make making use using used want need needs who what why how when where about also other others like such must " +
+   "should could would may might every each all any some more most best high highly key core great large small various multiple " +
+   "solid deep hands detail details oriented attention problem problems solving solve solutions solution business businesses " +
+   "customer customers product products stakeholders cross functional opportunities growth impact mission values culture equal " +
+   "employer diverse diversity inclusion location based united states hours per annum competitive package offer offers").split(" "),
 );
 
 /** Lowercase tokens that can be skills: keeps short ones like "sql", "aws" and symbols like "c++", "c#", "node.js". */
@@ -80,14 +89,17 @@ export function resumeText(r: Resume): string {
 }
 
 /** Deterministic keyword match of a resume against a goal (job text, else title + topic names). null = goal/resume missing. */
-export async function matchResume(goalId: string): Promise<{ score: number; matched: string[]; missing: string[] } | null> {
+/** Keyword match of the resume against a job goal; or why it can't run (unknown goal, no resume, not a job goal). */
+export async function matchResume(goalId: string): Promise<{ score: number; matched: string[]; missing: string[] } | "no_goal" | "no_resume" | "not_job"> {
   const [goal] = await q<{ title: string; context: string | null; topics: StoredTopic[] }>(
     `SELECT title, context, topics FROM goals WHERE id = $1 AND user_id = $2`,
     [goalId, LOCAL_USER],
   );
+  if (!goal) return "no_goal";
+  if (!goal.context?.trim()) return "not_job";
   const { resume } = await getResume();
-  if (!goal || !resume) return null;
-  const wanted = keywords(goal.context?.trim() || [goal.title, ...goal.topics.map((t) => t.name)].join("\n"));
+  if (!resume) return "no_resume";
+  const wanted = keywords(goal.context);
   const have = ` ${tokens(resumeText(resume)).map((ws) => ws.join(" ")).join(" | ")} `;
   const matched = wanted.filter((k) => have.includes(` ${k} `));
   const missing = wanted.filter((k) => !matched.includes(k));

@@ -1,24 +1,28 @@
 import { z } from "zod";
 import { q, LOCAL_USER } from "@/lib/db";
+import { notFound, route } from "@/lib/http";
 import { publicTopics } from "@/lib/rag";
 import { topicStats } from "@/lib/feed";
+import { goalDeepDives } from "@/lib/deepdive";
 import type { StoredTopic } from "@/lib/types";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export async function GET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
+export const GET = route(async (_req: Request, { params }: { params: Promise<{ id: string }> }) => {
   const { id } = await params;
-  if (!z.guid().safeParse(id).success) return Response.json({ error: "not found" }, { status: 404 });
-  const [goal] = await q<{ topics: StoredTopic[] | null }>(
-    `SELECT id, title, level, minutes_per_day AS "minutesPerDay", formats, topics, created_at AS "createdAt"
+  if (!z.guid().safeParse(id).success) return notFound();
+  const [goal] = await q<{ topics: StoredTopic[] | null; isJob: boolean }>(
+    `SELECT id, title, level, minutes_per_day AS "minutesPerDay", formats, topics, created_at AS "createdAt", context IS NOT NULL AS "isJob"
        FROM goals WHERE id = $1 AND user_id = $2`,
     [id, LOCAL_USER],
   );
-  if (!goal) return Response.json({ error: "not found" }, { status: 404 });
+  if (!goal) return notFound();
   goal.topics = publicTopics(goal.topics ?? []);
   const runs = await q(
-    `SELECT * FROM research_runs WHERE goal_id = $1 ORDER BY created_at DESC LIMIT 5`,
+    `SELECT id, goal_id, status, mode, items_added, items_linked, llm_calls, input_tokens, output_tokens, error, created_at,
+            started_at, finished_at, trace, progress
+       FROM research_runs WHERE goal_id = $1 ORDER BY created_at DESC LIMIT 5`,
     [id],
   );
   const [counts] = await q<{ items: number; quizzes: number; viewed: number }>(
@@ -28,5 +32,8 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
     [id, LOCAL_USER],
   );
   // ready: enough linked items to start learning now, even while research is still running (library links commit first).
-  return Response.json({ goal, runs, counts, ready: counts.items >= 5, topicStats: await topicStats(id, goal.topics ?? []) });
-}
+  return Response.json({
+    goal, isJob: goal.isJob, runs, counts, ready: counts.items >= 5, topicStats: await topicStats(id, goal.topics ?? []),
+    deepdives: await goalDeepDives(id),
+  });
+});

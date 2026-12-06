@@ -29,21 +29,37 @@ export function score(c: FeedCandidate, affinity: Record<string, number>, now = 
     0.1 * weakTopic + (c.keyPoints?.length ? 0.05 : 0) + (c.source === "youtube:explainer" || c.source === "youtube:3b1b" ? 0.05 : 0);
 }
 
-/** Exposure × Laplace-smoothed recall accuracy, 0..1. Unseen topic = 0. Reveal-card got_it/not_yet weigh like quiz right/wrong. */
-export const masteryOf = (s: { views: number; correct: number; wrong: number; gotIt?: number; notYet?: number }) => {
+/**
+ * Mastery comes only from recall: quiz answers and reveal-card got_it/not_yet (same weight). Views/scrolling never raise
+ * it. Evidence × Laplace-smoothed accuracy, 0..1; no answers yet = 0.
+ */
+export const masteryOf = (s: { views?: number; correct: number; wrong: number; gotIt?: number; notYet?: number }) => {
   const right = s.correct + (s.gotIt ?? 0);
   const wrong = s.wrong + (s.notYet ?? 0);
-  return Math.min(1, s.views / 10) * ((right + 1) / (right + wrong + 2));
+  const answers = right + wrong;
+  return answers ? Math.min(1, answers / 4) * ((right + 1) / (answers + 2)) : 0;
 };
+
+/** Registrable-ish domain for per-source caps ("www.cdc.gov" → "cdc.gov"). */
+export const domainOf = (url: string) => {
+  try {
+    return new URL(url).hostname.replace(/^www\./, "");
+  } catch {
+    return url;
+  }
+};
+const MAX_PER_DOMAIN = 3;
+const MAX_RUN = 3; // never more than 3 cards of one topic in a row
 
 /** At most 1 curated card in every 4 (prefix-wise): adding one more curated to `sel` must keep the ratio. */
 const curatedRoom = (sel: FeedCandidate[]) => sel.filter((c) => c.curated).length < Math.ceil((sel.length + 1) / 4);
 
 /**
  * Pure session builder: score → MMR pick (topic quota keeps topics balanced, curated ≤ 1 in 4, weak topics boosted) →
- * ~exploreRate random picks from the rest → one lesson block per topic in curriculum order, each ordered by lessonSlot
- * (concept → visual → example/deep → news) → within that order, no 3 consecutive cards of one type and no two curated
- * cards within 4 positions, when avoidable.
+ * ~exploreRate random picks from the rest; at most 3 cards per source domain → each topic's lesson ordered by lessonSlot
+ * (concept → visual → example/deep → news) and served in chunks of at most 3, topics in curriculum order (round after
+ * round) → within that order, no 3 consecutive cards of one type and no two curated cards within 4 positions, when
+ * avoidable → the session opens on a non-curated concept card with key points when there is one.
  */
 export function rankAndArrange(
   cands: FeedCandidate[],
@@ -68,11 +84,13 @@ export function rankAndArrange(
     vec: (x) => opts.embeddings?.get(x.c.id),
     lambda: REL.MMR_FEED,
     allow: (x, sel) =>
-      sel.filter((p) => p.c.topic === x.c.topic).length < quota && (!x.c.curated || curatedRoom(sel.map((p) => p.c))),
+      sel.filter((p) => p.c.topic === x.c.topic).length < quota && (!x.c.curated || curatedRoom(sel.map((p) => p.c))) &&
+      sel.filter((p) => domainOf(p.c.url) === domainOf(x.c.url)).length < MAX_PER_DOMAIN,
   }).map((x) => x.c);
   const rest = scored.filter((x) => !picked.includes(x.c)).map((x) => x.c);
   for (let i = 0; i < k; i++) {
-    const ok = rest.filter((c) => !c.curated || curatedRoom(picked));
+    const domainOk = (c: FeedCandidate) => picked.filter((p) => domainOf(p.url) === domainOf(c.url)).length < MAX_PER_DOMAIN;
+    const ok = rest.filter((c) => (!c.curated || curatedRoom(picked)) && domainOk(c));
     const from = ok.length ? ok : rest;
     const pick = from[Math.floor(opts.rng() * from.length)];
     picked.push(rest.splice(rest.indexOf(pick), 1)[0]);
@@ -86,10 +104,9 @@ export function rankAndArrange(
   for (const c of picked) groups.set(c.topic, [...(groups.get(c.topic) ?? []), c]);
   const keys = [...groups.keys()].sort((a, b) => rank(a) - rank(b));
 
-  const out: FeedCandidate[] = [];
-  for (const key of keys) {
-    // Stable sort: within a slot, cards keep their pick (score) order.
-    const block = groups.get(key)!.map((c, i) => ({ c, i })).sort((a, b) => lessonSlot(a.c) - lessonSlot(b.c) || a.i - b.i).map((x) => x.c);
+  // Each topic's lesson: stable sort by slot (within a slot, pick/score order), then the diversity rules below.
+  const arrange = (block: FeedCandidate[], out: FeedCandidate[] = []): FeedCandidate[] => {
+    block = [...block];
     while (block.length) {
       const n = out.length;
       const blocked = n >= 2 && out[n - 1].type === out[n - 2].type ? out[n - 1].type : null;
@@ -103,7 +120,31 @@ export function rankAndArrange(
       const i = prefs.map((f) => block.findIndex(f)).find((x) => x >= 0) ?? 0;
       out.push(block.splice(i, 1)[0]);
     }
+    return out;
+  };
+  const lessons = keys.map((key) =>
+    arrange(groups.get(key)!.map((c, i) => ({ c, i })).sort((a, b) => lessonSlot(a.c) - lessonSlot(b.c) || a.i - b.i).map((x) => x.c)));
+  // Several topics: at most MAX_RUN cards of one topic in a row — lessons served in chunks, topics round-robin.
+  const out: FeedCandidate[] = [];
+  for (let r = 0; lessons.some((l) => l.length > r * MAX_RUN); r++) {
+    for (const l of lessons) out.push(...l.slice(r * MAX_RUN, (r + 1) * MAX_RUN));
   }
+  // Chunk boundaries can create 3-of-a-type or close curated cards: swap with a later card of the same topic if that fixes it.
+  const bad = (i: number) => (i >= 2 && out[i].type === out[i - 1].type && out[i].type === out[i - 2].type) ||
+    (out[i].curated && out.slice(Math.max(0, i - 3), i).some((o) => o.curated));
+  for (let i = 2; i < out.length; i++) {
+    if (!bad(i)) continue;
+    for (let j = i + 1; j < Math.min(out.length, i + MAX_RUN + 1); j++) {
+      if (out[j].topic !== out[i].topic) continue;
+      [out[i], out[j]] = [out[j], out[i]];
+      if (!bad(i)) break;
+      [out[i], out[j]] = [out[j], out[i]];
+    }
+  }
+  // Never open a session on a bare curated link: lead with a concept card that has key points (or any card with them).
+  const opener = [(c: FeedCandidate) => !c.curated && c.keyPoints.length > 0 && lessonSlot(c) === 0, (c: FeedCandidate) => !c.curated && c.keyPoints.length > 0]
+    .map((f) => out.findIndex(f)).find((x) => x >= 0);
+  if (opener !== undefined && opener > 0 && (out[0].curated || !out[0].keyPoints.length)) out.unshift(out.splice(opener, 1)[0]);
   return out;
 }
 
@@ -209,13 +250,24 @@ export async function topicStats(goalId: string, topics: Pick<StoredTopic, "name
   });
 }
 
-export async function getFeed(goalId: string, rng = Math.random, filter: { topic?: string; fresh?: boolean } = {}): Promise<FeedCard[]> {
+export type FeedFilter = { topic?: string; fresh?: boolean; review?: boolean };
+
+/** Latest like/unlike and save/unsave per item (toggle state). */
+const TOGGLES = (kinds: string, on: string) => `coalesce((SELECT i.kind = '${on}' FROM interactions i
+    WHERE i.user_id = $2 AND i.goal_id = $1 AND i.item_id = ci.id AND i.kind IN (${kinds}) ORDER BY i.created_at DESC, i.id DESC LIMIT 1), false)`;
+
+/**
+ * A session for a goal. Default: unseen cards (not viewed/skipped/reported). review: already-seen cards (not reported),
+ * weakest topics first, with their quizzes. topic / fresh narrow either.
+ */
+export async function getFeed(goalId: string, rng = Math.random, filter: FeedFilter = {}): Promise<FeedCard[]> {
+  const seen = (kinds: string) => `EXISTS (SELECT 1 FROM interactions i WHERE i.user_id = $2 AND i.goal_id = $1 AND i.item_id = ci.id AND i.kind IN (${kinds}))`;
   const rows = await q<FeedCandidate & { emb: string | null }>(
-    `SELECT ${ITEM_COLS}, coalesce(gi.topic, ci.topic) AS topic, gi.relevance, ci.embedding::text AS emb
+    `SELECT ${ITEM_COLS}, coalesce(gi.topic, ci.topic) AS topic, gi.relevance, ci.embedding::text AS emb,
+            ${TOGGLES("'like', 'unlike'", "like")} AS liked, ${TOGGLES("'save', 'unsave'", "save")} AS saved
        FROM goal_items gi JOIN content_items ci ON ci.id = gi.item_id
       WHERE gi.goal_id = $1
-        AND NOT EXISTS (SELECT 1 FROM interactions i WHERE i.user_id = $2 AND i.goal_id = $1
-                          AND i.item_id = ci.id AND i.kind IN ('view', 'skip', 'report'))
+        AND ${filter.review ? `${seen("'view'")} AND NOT ${seen("'report'")}` : `NOT ${seen("'view', 'skip', 'report'")}`}
         AND ($3::text IS NULL OR coalesce(gi.topic, ci.topic) = $3)
         AND (NOT $4 OR ci.published_at > now() - interval '30 days')
       ORDER BY gi.relevance DESC, ci.canonical_url LIMIT 300`,
@@ -228,7 +280,7 @@ export async function getFeed(goalId: string, rng = Math.random, filter: { topic
   });
 
   const aff = await q<{ type: string; s: number }>(
-    `SELECT ci.type, sum(CASE WHEN i.kind IN ('like','save','complete') THEN 1 WHEN i.kind = 'skip' THEN -1 ELSE 0 END)::float8 AS s
+    `SELECT ci.type, sum(CASE WHEN i.kind IN ('like','save','complete') THEN 1 WHEN i.kind IN ('skip','unlike','unsave') THEN -1 ELSE 0 END)::float8 AS s
        FROM interactions i JOIN content_items ci ON ci.id = i.item_id
       WHERE i.user_id = $1 AND i.goal_id = $2 GROUP BY ci.type`,
     [LOCAL_USER, goalId],
@@ -238,7 +290,10 @@ export async function getFeed(goalId: string, rng = Math.random, filter: { topic
   const stats = await topicActivity(goalId);
   const mastery = Object.fromEntries(stats.map((s) => [s.topic, masteryOf(s)]));
   const [goal] = await q<{ topics: StoredTopic[] }>(`SELECT topics FROM goals WHERE id = $1`, [goalId]);
-  const topicOrder = [...(goal?.topics ?? [])].sort((a, b) => a.order - b.order).map((t) => t.name);
+  // Review revisits the weakest topics first; a normal session follows the curriculum.
+  const topicOrder = [...(goal?.topics ?? [])]
+    .sort((a, b) => (filter.review ? (mastery[a.name] ?? 0) - (mastery[b.name] ?? 0) : 0) || a.order - b.order)
+    .map((t) => t.name);
 
   const size = 20;
   const now = Date.now();
@@ -251,9 +306,9 @@ export async function getFeed(goalId: string, rng = Math.random, filter: { topic
        LEFT JOIN (SELECT item_id, min(created_at) AS seen FROM interactions
               WHERE user_id = $1 AND goal_id = $2 AND kind = 'view' GROUP BY item_id) v ON v.item_id = qq.item_id
       WHERE (v.item_id IS NOT NULL OR qq.item_id = ANY($3::uuid[]))
-        AND NOT EXISTS (SELECT 1 FROM interactions a WHERE a.user_id = $1 AND a.quiz_id = qq.id AND a.kind = 'quiz_correct')
+        AND ($4 OR NOT EXISTS (SELECT 1 FROM interactions a WHERE a.user_id = $1 AND a.quiz_id = qq.id AND a.kind = 'quiz_correct'))
       ORDER BY qq.item_id, qq.id`,
-    [LOCAL_USER, goalId, items.map((c) => c.item.id)],
+    [LOCAL_USER, goalId, items.map((c) => c.item.id), filter.review ?? false],
   );
   quizzes.sort((a, b) => Number(b.seen != null) - Number(a.seen != null)); // older reviews ahead of new recall
   const animations = filter.fresh ? [] : (await goalAnimations(goalId)).filter((a) => !filter.topic || a.topic === filter.topic);
@@ -277,4 +332,26 @@ export async function goalAnimations(goalId: string): Promise<Animation[]> {
     [goalId],
   );
   return rows.map(toAnimation);
+}
+
+/**
+ * Why a session has no item cards, for the UI's empty state: "empty" (nothing linked yet / nothing seen to review),
+ * "none_fresh" (fresh=1 but nothing published in 30 days), "all_seen" (everything already viewed). "no_goal" → 404.
+ */
+export async function feedReason(goalId: string, filter: FeedFilter = {}): Promise<"empty" | "all_seen" | "none_fresh" | "no_goal"> {
+  const [g] = await q<{ items: number; fresh: number; seen: number }>(
+    `SELECT (SELECT count(*)::int FROM goal_items gi JOIN content_items ci ON ci.id = gi.item_id
+              WHERE gi.goal_id = g.id AND ($2::text IS NULL OR coalesce(gi.topic, ci.topic) = $2)) AS items,
+            (SELECT count(*)::int FROM goal_items gi JOIN content_items ci ON ci.id = gi.item_id
+              WHERE gi.goal_id = g.id AND ($2::text IS NULL OR coalesce(gi.topic, ci.topic) = $2)
+                AND ci.published_at > now() - interval '30 days') AS fresh,
+            (SELECT count(DISTINCT item_id)::int FROM interactions WHERE user_id = $3 AND goal_id = g.id AND kind = 'view') AS seen
+       FROM goals g WHERE g.id = $1 AND g.user_id = $3`,
+    [goalId, filter.topic ?? null, LOCAL_USER],
+  );
+  if (!g) return "no_goal";
+  if (!g.items) return "empty";
+  if (filter.review) return g.seen ? "all_seen" : "empty";
+  if (filter.fresh && !g.fresh) return "none_fresh";
+  return "all_seen";
 }

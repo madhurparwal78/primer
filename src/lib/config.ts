@@ -6,7 +6,9 @@ try { process.loadEnvFile(".env"); } catch {}
 const opt = z.string().optional().transform((v) => v?.trim() || undefined);
 const Env = z.object({
   DATABASE_URL: z.string().default("postgres://primer:primer@localhost:5433/primer"),
-  LLM_PROVIDER: z.enum(["ollama", "anthropic", "google", "openai-compatible", "mock"]).default("ollama"),
+  LLM_PROVIDER: z.enum(["ollama", "anthropic", "google", "openai-compatible", "claude-cli", "codex-cli", "mock"]).default("ollama"),
+  CLI_MODEL: opt,                                         // claude-cli / codex-cli: --model value (empty = the CLI's default)
+  CLI_TIMEOUT_SEC: z.coerce.number().int().default(300),
   LLM_MODEL: z.string().default("qwen3:4b"),
   OLLAMA_BASE_URL: z.string().default("http://localhost:11434/api"),
   ANTHROPIC_API_KEY: opt,
@@ -27,7 +29,8 @@ const Env = z.object({
   MAX_ANIMATIONS: z.coerce.number().int().default(3),   // Scenes per research run (1 LLM call each)
   ANIMATOR_URL: opt,                                    // Manim sidecar; unset = scenes only, no MP4s
   MEDIA_DIR: opt,                                       // default: /app/media if present, else ./.media
-  DEEPDIVE_DAILY_CAP: z.coerce.number().int().default(20),
+  DEEPDIVE_DAILY_CAP: z.coerce.number().int().default(20),   // on-demand "Go deeper" articles per 24h
+  DEEPDIVE_PREGEN: z.coerce.number().int().default(8),       // articles pre-written per research run (feed order)
   MAX_ROUNDS: z.coerce.number().int().default(2),
   TARGET_PER_TOPIC: z.coerce.number().int().default(6),
   MIN_PER_TOPIC: z.coerce.number().int().default(3),

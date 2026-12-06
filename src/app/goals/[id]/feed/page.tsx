@@ -3,20 +3,22 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams, useSearchParams } from "next/navigation";
-import { Bookmark, BookOpen, Check, ExternalLink, Flag, Heart, MoreHorizontal, PartyPopper, X } from "lucide-react";
+import { Bookmark, BookOpen, Check, ExternalLink, Flag, Heart, MoreHorizontal, PartyPopper, RotateCcw, X } from "lucide-react";
 import type { Animation, CardRole, FeedCandidate, FeedCard } from "@/lib/types";
 import { FlowChart, FlowDialogButton } from "@/components/flow-diagram";
 import { SceneRenderer } from "@/components/scene-renderer";
 import { sourceLabel } from "@/components/source-label";
+import { clean, cleanAll } from "@/components/text";
 
-type Kind = "view" | "like" | "save" | "skip" | "report" | "got_it" | "not_yet";
+type Kind = "view" | "like" | "unlike" | "save" | "unsave" | "skip" | "report" | "got_it" | "not_yet";
 type Post = (itemId: string, kind: Kind, dwellMs?: number) => void;
 // Backend fields that may not be present on older rows or before the backend change lands.
-type Item = FeedCandidate & { role?: CardRole | null; keyPoints?: unknown; flow?: unknown };
+type Item = FeedCandidate & { role?: CardRole | null; keyPoints?: unknown; flow?: unknown; liked?: unknown; saved?: unknown };
+type Reason = "empty" | "all_seen" | "none_fresh";
 type Card = FeedCard | { kind: "animation"; animation: Animation };
 
 const strings = (v: unknown, max: number) =>
-  Array.isArray(v) ? v.filter((p): p is string => typeof p === "string" && p.trim() !== "").slice(0, max) : [];
+  Array.isArray(v) ? cleanAll(v.filter((p): p is string => typeof p === "string")).slice(0, max) : [];
 const firstSentence = (s: string) => (s.match(/^.*?[.!?](?=\s|$)/)?.[0] ?? s).trim();
 
 export default function FeedPage() {
@@ -24,19 +26,40 @@ export default function FeedPage() {
   const sp = useSearchParams();
   const topic = sp.get("topic");
   const fresh = sp.get("fresh") === "1";
-  const query = new URLSearchParams({ ...(topic ? { topic } : {}), ...(fresh ? { fresh: "1" } : {}) }).toString();
+  const review = sp.get("review") === "1";
+  const query = new URLSearchParams({ ...(topic ? { topic } : {}), ...(fresh ? { fresh: "1" } : {}), ...(review ? { review: "1" } : {}) }).toString();
+  const [reason, setReason] = useState<Reason | null>(null);
+  const [goalTitle, setGoalTitle] = useState("");
   const [cards, setCards] = useState<Card[] | null>(null);
   const [failed, setFailed] = useState(false);
   const [current, setCurrent] = useState(0);
   const [viewed, setViewed] = useState(0);
   const [quizzed, setQuizzed] = useState(0);
+  const [deepReady, setDeepReady] = useState<Set<string>>(() => new Set());
   const rootRef = useRef<HTMLDivElement>(null);
 
-  const post: Post = useCallback((itemId, kind, dwellMs) => {
+  const send: Post = useCallback((itemId, kind, dwellMs) => {
     fetch("/api/interactions", {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ goalId, itemId, kind, dwellMs }), keepalive: true,
     }).catch(() => {});
+  }, [goalId]);
+  // A card counts as viewed after 3s on screen or on the first interaction with it, never on a scroll-past.
+  const viewedIds = useRef(new Set<string>());
+  const markViewed = useCallback((itemId: string) => {
+    if (viewedIds.current.has(itemId)) return;
+    viewedIds.current.add(itemId);
+    setViewed(viewedIds.current.size);
+    send(itemId, "view");
+  }, [send]);
+  const post: Post = useCallback((itemId, kind, dwellMs) => {
+    if (kind === "view") { markViewed(itemId); return; }
+    if (kind !== "skip") markViewed(itemId);
+    send(itemId, kind, dwellMs);
+  }, [markViewed, send]);
+  useEffect(() => {
+    fetch(`/api/goals/${goalId}`).then((r) => (r.ok ? r.json() : null))
+      .then((d: { goal?: { title?: string } } | null) => setGoalTitle(clean(d?.goal?.title))).catch(() => {});
   }, [goalId]);
 
   const load = useCallback(() => {
@@ -44,19 +67,20 @@ export default function FeedPage() {
     setCards(null);
     fetch(`/api/goals/${goalId}/feed${query ? `?${query}` : ""}`)
       .then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
-      .then((d: { cards?: Card[] }) => setCards(Array.isArray(d.cards) ? d.cards : []))
+      .then((d: { cards?: Card[]; reason?: Reason }) => { setReason(d.reason ?? null); setCards(Array.isArray(d.cards) ? d.cards : []); })
       .catch(() => setFailed(true));
   }, [goalId, query]);
   useEffect(load, [load]);
 
-  // One `view` per item card on first >=60% visibility; leaving within 2s also records `skip`.
+  // Track dwell per card: 3s on screen records the view; leaving within 2s without interacting records `skip`.
   useEffect(() => {
     const root = rootRef.current;
     if (!root || !cards) return;
     root.focus({ preventScroll: true });
-    const seen = new Set<string>();
+    const checked = new Set<string>();
     const skipped = new Set<string>();
     const enteredAt = new Map<string, number>();
+    const timers = new Map<string, ReturnType<typeof setTimeout>>();
     const io = new IntersectionObserver((entries) => {
       for (const e of entries) {
         const el = e.target as HTMLElement;
@@ -65,29 +89,47 @@ export default function FeedPage() {
         if (!itemId) continue;
         if (e.intersectionRatio >= 0.6) {
           enteredAt.set(itemId, performance.now());
-          if (!seen.has(itemId)) { seen.add(itemId); setViewed(seen.size); post(itemId, "view"); }
+          if (!timers.has(itemId)) timers.set(itemId, setTimeout(() => markViewed(itemId), 3000));
+          if (!checked.has(itemId)) {
+            checked.add(itemId);
+            // Passive status check only (GET); a deep dive is never requested just because a card was seen.
+            fetch(`/api/items/${itemId}/deepdive`).then((r) => (r.ok ? r.json() : null))
+              .then((d: { status?: string } | null) => { if (d?.status === "ready") setDeepReady((s) => new Set(s).add(itemId)); })
+              .catch(() => {});
+          }
         } else if (enteredAt.has(itemId)) {
           const dwell = Math.round(performance.now() - (enteredAt.get(itemId) ?? 0));
           enteredAt.delete(itemId);
-          if (dwell < 2000 && !skipped.has(itemId)) { skipped.add(itemId); post(itemId, "skip", dwell); }
+          clearTimeout(timers.get(itemId));
+          timers.delete(itemId);
+          if (dwell < 2000 && !skipped.has(itemId) && !viewedIds.current.has(itemId)) { skipped.add(itemId); send(itemId, "skip", dwell); }
         }
       }
     }, { root, threshold: 0.6 });
     root.querySelectorAll("[data-idx]").forEach((el) => io.observe(el));
-    return () => io.disconnect();
-  }, [cards, post]);
+    return () => { io.disconnect(); timers.forEach((t) => clearTimeout(t)); };
+  }, [cards, markViewed, send]);
 
-  // j/k, arrows and Page Up/Down move one card (cards scroll internally, so native PageDown would stay inside one),
-  // unless the reader is typing or a dialog is open.
+  // j/k, arrows, Page Up/Down and Space move one card; Home/End jump to the first/last card. Cards scroll internally,
+  // so native keys would stay inside one. Ignored while typing, in a dialog, or (for Space) on a focused control.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement;
-      if (e.metaKey || e.ctrlKey || e.altKey || t.closest("input, textarea, select, dialog[open]")) return;
-      const d = ["j", "ArrowDown", "PageDown"].includes(e.key) ? 1 : ["k", "ArrowUp", "PageUp"].includes(e.key) ? -1 : 0;
+      if (e.metaKey || e.ctrlKey || e.altKey || t.closest("input, textarea, select, dialog[open], [popover]")) return;
+      if (e.key === " " && t.closest("button, a, summary, [role=button]")) return;
       const root = rootRef.current;
-      if (!d || !root) return;
+      if (!root) return;
+      const behavior: ScrollBehavior = matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
+      if (e.key === "Home" || e.key === "End") {
+        e.preventDefault();
+        root.scrollTo({ top: e.key === "Home" ? 0 : root.scrollHeight, behavior });
+        return;
+      }
+      const d = ["j", "ArrowDown", "PageDown"].includes(e.key) || (e.key === " " && !e.shiftKey) ? 1
+        : ["k", "ArrowUp", "PageUp"].includes(e.key) || (e.key === " " && e.shiftKey) ? -1 : 0;
+      if (!d) return;
       e.preventDefault();
-      root.scrollBy({ top: d * root.clientHeight, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+      root.scrollBy({ top: d * root.clientHeight, behavior });
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -104,6 +146,7 @@ export default function FeedPage() {
     return (
       <div className="center">
         <div className="error-box" role="alert">
+          <title>Feed unavailable · Primer</title>
           <h1>The feed did not load</h1>
           <p>The server or database did not answer.</p>
           <div className="row"><button className="btn" onClick={load}>Retry</button>{back}</div>
@@ -116,14 +159,18 @@ export default function FeedPage() {
     return (
       <div className="center" data-testid="feed-empty">
         <div className="empty">
-          <h1>{topic ? `Nothing new in “${topic}”` : fresh ? "Nothing new this month" : "You are all caught up"}</h1>
+          <title>{`${goalTitle || "Feed"} · Feed`}</title>
+          <h1>{topic ? `Nothing new in “${topic}”` : fresh || reason === "none_fresh" ? "No new cards published this month"
+            : reason === "empty" ? "No cards yet" : review ? "Nothing to review yet" : "You are all caught up"}</h1>
           <p className="muted">
-            {topic || fresh ? "Every card here is already seen. Try the full feed, or research more for newer material."
-              : "You have seen everything collected for this goal so far. Research more on the goal page, or come back tomorrow."}
+            {reason === "empty" ? "Research is still preparing cards for this goal, or found nothing yet. Check the goal page."
+              : topic || fresh || reason === "none_fresh" ? "Every card here is already seen, or nothing new was published. Try the full feed, or research more."
+              : "You have seen everything collected for this goal so far. Review what you have seen, research more, or come back tomorrow."}
           </p>
           {filterChip}
           <div className="row">
             {(topic || fresh) && <Link className="btn primary" href={`/goals/${goalId}/feed`}>Open full feed</Link>}
+            {reason !== "empty" && !review && <Link className="btn" href={`/goals/${goalId}/feed?review=1`} data-testid="review-btn"><RotateCcw size={16} aria-hidden="true" /> Review again</Link>}
             {back}
           </div>
         </div>
@@ -147,13 +194,14 @@ export default function FeedPage() {
           {filterChip}
           <span className="meta" aria-label={`Card ${current + 1} of ${total}`}>{current + 1} / {total}</span>
         </nav>
-        <h1 className="sr-only">Learning feed{topic ? `: ${topic}` : fresh ? ": new this month" : ""}</h1>
+        <title>{`${goalTitle || "Feed"} · Feed`}</title>
+        <h1 className="sr-only">Learning feed{topic ? `: ${topic}` : fresh ? ": new this month" : review ? ": review" : ""}</h1>
       </header>
       <div className="feed" ref={rootRef} data-testid="feed" tabIndex={0} role="region"
         aria-label="Feed cards. Swipe, scroll, or press J and K to move between cards.">
         {cards.map((c, i) =>
           c.kind === "item" ? (
-            <ItemCard key={c.item.id} idx={i} item={c.item as Item} post={post} goalId={goalId} />
+            <ItemCard key={c.item.id} idx={i} item={c.item as Item} post={post} goalId={goalId} deepReady={deepReady.has(c.item.id)} />
           ) : c.kind === "quiz" ? (
             <QuizCard key={c.quizId} idx={i} card={c} goalId={goalId} onAnswered={() => setQuizzed((n) => n + 1)} />
           ) : c.kind === "animation" ? (
@@ -164,11 +212,14 @@ export default function FeedPage() {
                 <PartyPopper size={40} aria-hidden="true" className="end-icon" />
                 <h2 id="end-h">Session done</h2>
                 <div className="tally">
-                  <div><strong>{viewed}</strong><span>cards</span></div>
-                  <div><strong>{quizzed}</strong><span>checks</span></div>
+                  <div><strong>{viewed}</strong><span>{viewed === 1 ? "card" : "cards"}</span></div>
+                  <div><strong>{quizzed}</strong><span>{quizzed === 1 ? "check" : "checks"}</span></div>
                 </div>
                 <p className="muted">The feed stops here on purpose. Short sessions on separate days stick better than one long scroll.</p>
-                <Link className="btn primary xl" href={`/goals/${goalId}`}>Back to goal</Link>
+                <div className="row">
+                  <Link className="btn primary xl" href={`/goals/${goalId}`}>Back to goal</Link>
+                  <Link className="btn xl" href={`/goals/${goalId}/feed?review=1`} data-testid="review-btn"><RotateCcw size={18} aria-hidden="true" /> Review again</Link>
+                </div>
               </div>
             </section>
           ),
@@ -178,7 +229,11 @@ export default function FeedPage() {
   );
 }
 
-function Rail({ item, post, goalId }: { item: Item; post: Post; goalId: string }) {
+function Rail({ item, post, goalId, deepReady }: { item: Item; post: Post; goalId: string; deepReady: boolean }) {
+  const [liked, setLiked] = useState(item.liked === true);
+  const [saved, setSaved] = useState(item.saved === true);
+  const toggleLike = () => { const v = !liked; setLiked(v); post(item.id, v ? "like" : "unlike"); };
+  const toggleSave = () => { const v = !saved; setSaved(v); post(item.id, v ? "save" : "unsave"); };
   const [done, setDone] = useState<Partial<Record<Kind, boolean>>>({});
   const act = (kind: Kind) => {
     if (done[kind]) return;
@@ -188,20 +243,23 @@ function Rail({ item, post, goalId }: { item: Item; post: Post; goalId: string }
   const menu = `more-${item.id}`;
   return (
     <div className="rail" role="toolbar" aria-label="Card actions" aria-orientation="vertical">
-      <button className="rail-btn" data-testid="like-btn" aria-pressed={!!done.like} onClick={() => act("like")}>
-        <Heart size={24} aria-hidden="true" fill={done.like ? "currentColor" : "none"} /><span>{done.like ? "Liked" : "Like"}</span>
+      <button className="rail-btn" data-testid="like-btn" aria-pressed={liked} onClick={toggleLike}>
+        <Heart size={24} aria-hidden="true" fill={liked ? "currentColor" : "none"} /><span>{liked ? "Liked" : "Like"}</span>
       </button>
-      <button className="rail-btn" data-testid="save-btn" aria-pressed={!!done.save} onClick={() => act("save")}>
-        <Bookmark size={24} aria-hidden="true" fill={done.save ? "currentColor" : "none"} /><span>{done.save ? "Saved" : "Save"}</span>
+      <button className="rail-btn" data-testid="save-btn" aria-pressed={saved} onClick={toggleSave}>
+        <Bookmark size={24} aria-hidden="true" fill={saved ? "currentColor" : "none"} /><span>{saved ? "Saved" : "Save"}</span>
       </button>
-      <Link className="rail-btn" data-testid="go-deeper-btn" href={`/learn/${item.id}?goal=${goalId}`}>
-        <BookOpen size={24} aria-hidden="true" /><span>Deeper</span>
+      <Link className="rail-btn" data-testid="go-deeper-btn" onClick={() => post(item.id, "view")} data-ready={deepReady ? "true" : undefined} href={`/learn/${item.id}?goal=${goalId}`}
+        aria-label={deepReady ? "Go deeper: article ready" : "Go deeper"}>
+        <span className="rail-icon"><BookOpen size={24} aria-hidden="true" />{deepReady && <i className="ready-dot" aria-hidden="true" />}</span>
+        <span>{deepReady ? "Ready" : "Deeper"}</span>
       </Link>
       <button className="rail-btn" popoverTarget={menu} aria-label="More actions">
         <MoreHorizontal size={24} aria-hidden="true" /><span>More</span>
       </button>
       <div id={menu} popover="auto" className="menu rail-menu">
-        <a className="menu-item" data-testid="source-btn" href={item.url} target="_blank" rel="noopener noreferrer">
+        <a className="menu-item" data-testid="source-btn" href={item.url} target="_blank" rel="noopener noreferrer"
+          onClick={(e) => { post(item.id, "view"); (e.currentTarget.closest("[popover]") as HTMLElement | null)?.hidePopover?.(); }}>
           <ExternalLink size={18} aria-hidden="true" /><span className="menu-text"><strong>Open original</strong><small>{sourceLabel(item)}</small></span>
         </a>
         <button className="menu-item" data-testid="report-btn" disabled={!!done.report} onClick={() => act("report")}>
@@ -212,11 +270,13 @@ function Rail({ item, post, goalId }: { item: Item; post: Post; goalId: string }
   );
 }
 
-function ItemCard({ item, idx, post, goalId }: { item: Item; idx: number; post: Post; goalId: string }) {
+function ItemCard({ item, idx, post, goalId, deepReady }: { item: Item; idx: number; post: Post; goalId: string; deepReady: boolean }) {
   const points = strings(item.keyPoints, 4);
   const flow = strings(item.flow, 6);
-  const summary = (item.summary ?? "").trim();
-  const keyIdea = item.about?.trim() || (summary && summary !== item.title ? firstSentence(summary) : "");
+  const title = clean(item.title);
+  const summary = clean(item.summary);
+  const learn = clean(item.learn);
+  const keyIdea = clean(item.about) || (summary && summary !== title ? firstSentence(summary) : "");
   const isVideo = item.type === "video" && !!item.externalId;
   const isVisual = !isVideo && flow.length >= 2 && (item.role === "visual" || points.length === 0);
   const isResource = item.type === "resource";
@@ -228,15 +288,15 @@ function ItemCard({ item, idx, post, goalId }: { item: Item; idx: number; post: 
       <div className="card-body">
         <p className="card-eyebrow">
           <span className="src">{sourceLabel(item)}</span>
-          {item.topic && <span>{item.topic}</span>}
+          {item.topic && <span>{clean(item.topic)}</span>}
         </p>
 
         {isVideo ? (
           <>
-            <h2 id={`t-${item.id}`} className="card-title">{item.title}</h2>
+            <h2 id={`t-${item.id}`} className="card-title">{title}</h2>
             <div className="video-frame">
               <iframe src={`https://www.youtube-nocookie.com/embed/${encodeURIComponent(item.externalId ?? "")}?rel=0&playsinline=1`}
-                title={`Video: ${item.title}`} width={360} height={640} loading="lazy"
+                title={`Video: ${title}`} width={360} height={640} loading="lazy"
                 allow="encrypted-media; picture-in-picture; fullscreen" allowFullScreen referrerPolicy="strict-origin-when-cross-origin" />
             </div>
             {keyIdea && <p className="card-sub">{keyIdea}</p>}
@@ -245,25 +305,25 @@ function ItemCard({ item, idx, post, goalId }: { item: Item; idx: number; post: 
         ) : isVisual ? (
           <>
             <p className="kicker">How it works</p>
-            <h2 id={`t-${item.id}`} className="card-title">{item.title}</h2>
-            <FlowChart steps={flow} label={`Steps: ${item.title}`} />
-            <div className="row"><FlowDialogButton steps={flow} title={item.title} id={item.id} /></div>
+            <h2 id={`t-${item.id}`} className="card-title">{title}</h2>
+            <FlowChart steps={flow} label={`Steps: ${title}`} />
+            <div className="row"><FlowDialogButton steps={flow} title={title} id={item.id} /></div>
             <Lesson itemId={item.id} points={[]} summary="" post={post} />
           </>
         ) : (
           <>
             {isResource && <p className="kicker">Explore later</p>}
-            <h2 id={`t-${item.id}`} className={keyIdea && !isResource ? "card-title small" : "card-title"}>{item.title}</h2>
+            <h2 id={`t-${item.id}`} className={keyIdea && !isResource ? "card-title small" : "card-title"}>{title}</h2>
             {keyIdea && !isResource && <p className="key-idea">{keyIdea}</p>}
-            {item.learn && <p className="card-sub"><Check size={16} aria-hidden="true" /> {item.learn}</p>}
-            {flow.length >= 2 && <div className="row"><FlowDialogButton steps={flow} title={item.title} id={item.id} /></div>}
+            {learn && <p className="card-sub"><Check size={16} aria-hidden="true" /> {learn}</p>}
+            {flow.length >= 2 && <div className="row"><FlowDialogButton steps={flow} title={title} id={item.id} /></div>}
             {(points.length > 0 || !isResource) && (
               <Lesson itemId={item.id} points={points} summary={points.length ? "" : keyIdea ? "" : summary} post={post} />
             )}
           </>
         )}
       </div>
-      <Rail item={item} post={post} goalId={goalId} />
+      <Rail item={item} post={post} goalId={goalId} deepReady={deepReady} />
     </article>
   );
 }
@@ -293,7 +353,7 @@ function Lesson({ itemId, points, summary, post }: { itemId: string; points: str
       ) : summary ? <p className="card-summary">{summary}</p> : null}
       <div className="lesson-actions">
         {!atEnd ? (
-          <button className="btn primary lg" data-testid="next-point-btn" onClick={() => setStep((s) => Math.min(s + 1, points.length - 1))}>
+          <button className="btn primary lg" data-testid="next-point-btn" onClick={() => { post(itemId, "view"); setStep((s) => Math.min(s + 1, points.length - 1)); }}>
             Next point <span className="meta-inline">{step + 1}/{points.length}</span>
           </button>
         ) : verdict ? (
@@ -316,8 +376,8 @@ function AnimationCard({ idx, animation }: { idx: number; animation: Animation }
   return (
     <section className="card card-animation" data-idx={idx} data-testid="feed-card" data-kind="animation" aria-labelledby={`a-${idx}`}>
       <div className="card-body">
-        <p className="card-eyebrow"><span className="src">Explainer</span>{animation?.topic && <span>{animation.topic}</span>}</p>
-        <h2 id={`a-${idx}`} className="card-title">{animation?.title ?? scene?.title ?? "Explainer"}</h2>
+        <p className="card-eyebrow"><span className="src">Explainer</span>{animation?.topic && <span>{clean(animation.topic)}</span>}</p>
+        <h2 id={`a-${idx}`} className="card-title">{clean(animation?.title ?? scene?.title) || "Explainer"}</h2>
         {animation?.videoUrl ? (
           <div className="video-frame">
             <video src={animation.videoUrl} controls playsInline preload="metadata" width={360} height={640} />
@@ -360,7 +420,7 @@ function QuizCard({ card, idx, goalId, onAnswered }: {
     <section className="card card-quiz" data-idx={idx} data-testid="feed-card" data-kind="quiz" aria-labelledby={`q-${card.quizId}`}>
       <div className="card-body">
         <p className="kicker">Quick check</p>
-        <h2 id={`q-${card.quizId}`} className="card-title">{card.question}</h2>
+        <h2 id={`q-${card.quizId}`} className="card-title">{clean(card.question)}</h2>
         <div className="choices" role="group" aria-label="Answer choices">
           {card.choices.map((ch, i) => {
             const isRight = result !== null && i === result.answerIndex;
@@ -369,7 +429,7 @@ function QuizCard({ card, idx, goalId, onAnswered }: {
               <button key={i} data-testid={`quiz-choice-${i}`} disabled={picked !== null}
                 className={isRight ? "choice correct" : isWrongPick ? "choice wrong" : "choice"} onClick={() => answer(i)}>
                 <span className="choice-key" aria-hidden="true">{isRight ? <Check size={16} strokeWidth={3} /> : isWrongPick ? <X size={16} strokeWidth={3} /> : String.fromCharCode(65 + i)}</span>
-                <span>{ch}</span>
+                <span>{clean(ch)}</span>
                 {isRight && <span className="sr-only">(correct answer)</span>}
                 {isWrongPick && <span className="sr-only">(your answer, incorrect)</span>}
               </button>
@@ -380,7 +440,7 @@ function QuizCard({ card, idx, goalId, onAnswered }: {
         {result && (
           <div className={`verdict ${result.correct ? "ok" : "bad"}`} data-testid="quiz-result" aria-live="polite">
             <strong>{result.correct ? "Correct" : "Not quite"}</strong>
-            {result.explanation && <p>{result.explanation}</p>}
+            {result.explanation && <p>{clean(result.explanation)}</p>}
           </div>
         )}
       </div>

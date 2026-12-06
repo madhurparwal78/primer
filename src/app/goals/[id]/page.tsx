@@ -1,15 +1,18 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { ArrowLeft, Check, ChevronRight, Loader2, Play, RefreshCw, Search, Sparkles, X } from "lucide-react";
+import { ArrowLeft, BookOpen, Check, ChevronRight, Loader2, Play, RefreshCw, Search, Sparkles, X } from "lucide-react";
 import type { FeedCandidate } from "@/lib/types";
 import { ProgressRing } from "@/components/progress-ring";
+import { clean } from "@/components/text";
+import { friendlyError, plural } from "@/components/format";
 
 interface Progress {
   stage: string; message?: string; done?: number; total?: number;
-  fetched?: Record<string, number>; llmCalls?: number; llmBudget?: number; round?: number;
+  fetched?: Record<string, number>; llmCalls?: number; llmBudget?: number; round?: number; updatedAt?: string;
+  queuePosition?: number; queuedBehind?: string; etaSeconds?: number; sourcesHuman?: unknown;
 }
 interface Run {
   id: string; status: string; mode: string | null; items_added: number; items_linked: number;
@@ -23,6 +26,7 @@ interface GoalData {
   counts: { items: number; quizzes: number; viewed: number };
   topicStats?: unknown;
   ready?: unknown;
+  deepdives?: { ready?: unknown; pending?: unknown };
 }
 interface TopicStat { name: string; order: number; items: number; viewed: number; mastery: number }
 
@@ -49,10 +53,30 @@ const STAGES: { id: string; title: string; note: string }[] = [
   { id: "saving", title: "Saving", note: "Putting it all in order" },
   { id: "done", title: "Ready", note: "Your first session is waiting" },
 ];
-const SOURCE: Record<string, string> = {
-  arxiv: "papers", "arxiv:fresh": "new papers", hn: "discussions", "hn:fresh": "new discussions", searxng: "web pages",
-  youtube: "videos", "youtube:explainer": "explainer videos", curated: "curated links", wikipedia: "Wikipedia",
+const SOURCE: Record<string, [string, string]> = {
+  arxiv: ["paper", "papers"], "arxiv:fresh": ["new paper", "new papers"], hn: ["discussion", "discussions"],
+  "hn:fresh": ["new discussion", "new discussions"], searxng: ["web page", "web pages"], youtube: ["video", "videos"],
+  "youtube:explainer": ["explainer video", "explainer videos"], curated: ["curated link", "curated links"],
+  wikipedia: ["Wikipedia article", "Wikipedia articles"],
 };
+const WAIT: Record<string, string> = {
+  queued: "Your research starts as soon as the one ahead of it finishes.",
+  planning: "Mapping the subject into a short syllabus. Topics appear here in a moment.",
+  library: "Checking which cards Primer already has for this subject.",
+  fetching: "Searching articles, videos and guides for each topic.",
+  reading: "Reading the best pages and keeping only what is useful.",
+  summarizing: "Turning what was read into short cards, diagrams and quiz questions.",
+  reflecting: "Looking again where a topic is still thin.",
+  saving: "Almost there: putting your first session in order.",
+};
+const STATUS: Record<string, string> = { queued: "Queued", running: "In progress", succeeded: "Done", failed: "Stopped" };
+// Backend may send a ready-made human summary (string, list or {label: count}); otherwise derive one from fetched counts.
+function sourcesText(human: unknown, fetched: [string, number][]): string[] {
+  if (typeof human === "string" && human.trim()) return [human.trim()];
+  if (Array.isArray(human)) return human.filter((x): x is string => typeof x === "string" && !!x.trim());
+  if (human && typeof human === "object") return Object.entries(human).filter(([, v]) => typeof v === "number" && v > 0).map(([k, v]) => `${v} ${k}`);
+  return fetched.map(([k, v]) => { const [one, many] = SOURCE[k] ?? SOURCE[k.split(":")[0]] ?? ["source", "sources"]; return plural(v, one, many); });
+}
 
 function ResearchTimeline({ run }: { run: Run }) {
   const p = run.progress;
@@ -76,7 +100,12 @@ function ResearchTimeline({ run }: { run: Run }) {
   const determinate = typeof p?.done === "number" && typeof p?.total === "number" && p.total > 0;
   const pct = determinate ? Math.min(100, Math.round((n0(p?.done) / n0(p?.total)) * 100)) : 0;
   const fetched = Object.entries(p?.fetched ?? {}).filter(([, v]) => typeof v === "number" && v > 0);
-  const label = stage === "queued" ? "Getting started" : stage === "failed" ? "Research stopped" : STAGES.find((s) => s.id === stage)?.title ?? stage;
+  const sources = sourcesText(p?.sourcesHuman, fetched);
+  const eta = n0(p?.etaSeconds) > 0 ? `about ${Math.max(1, Math.round(n0(p?.etaSeconds) / 60))} min` : "";
+  const queued = stage === "queued"
+    ? [p?.queuedBehind ? `Queued behind “${clean(p.queuedBehind)}”` : n0(p?.queuePosition) > 0 ? `Number ${n0(p?.queuePosition)} in line` : "", eta].filter(Boolean).join(" · ")
+    : "";
+  const label = stage === "queued" ? "Waiting to start" : stage === "failed" ? "Research stopped" : STAGES.find((s) => s.id === stage)?.title ?? stage;
 
   return (
     <div className="timeline" data-testid="research-progress" data-stage={stage}>
@@ -103,19 +132,15 @@ function ResearchTimeline({ run }: { run: Run }) {
               <span className="tl-dot" aria-hidden="true">{state === "complete" ? <Check size={12} strokeWidth={3} /> : state === "failed" ? <X size={12} strokeWidth={3} /> : null}</span>
               <span className="tl-text">
                 <strong>{s.title}</strong>
-                {(state === "current" || state === "failed") && <small>{(state === "current" && p?.message) || s.note}{determinate && state === "current" ? ` · ${p?.done} of ${p?.total}` : ""}</small>}
+                {(state === "current" || state === "failed") && <small>{s.note}{determinate && state === "current" ? ` · ${p?.done} of ${p?.total}` : ""}</small>}
               </span>
               <span className="sr-only">{state === "complete" ? "done" : state === "current" ? "in progress" : state}</span>
             </li>
           );
         })}
       </ol>
-      {(fetched.length > 0 || typeof p?.llmCalls === "number") && (
-        <p className="meta tl-counts">
-          {fetched.map(([k, v]) => <span key={k}>{v} {SOURCE[k] ?? SOURCE[k.split(":")[0]] ?? k}</span>)}
-          {typeof p?.llmCalls === "number" && <span>AI calls {p.llmCalls}{typeof p.llmBudget === "number" ? ` / ${p.llmBudget}` : ""}</span>}
-        </p>
-      )}
+      {queued && <p className="queue-line" data-testid="queue-line">{queued}</p>}
+      {sources.length > 0 && <p className="meta tl-counts">{sources.map((x) => <span key={x}>{x}</span>)}</p>}
     </div>
   );
 }
@@ -148,19 +173,19 @@ export default function GoalPage() {
   }, [id]);
   useEffect(() => { load(); }, [load]);
 
-  // While research runs: poll the run every 2s and refresh the goal every 6s so topics and first cards appear live.
+  // While research runs: poll the run every 2s; whenever its progress changes (stage, counts, timestamp), refetch the goal
+  // so the syllabus, card count, skill map and "Start learning now" appear without a reload.
+  const lastSig = useRef("");
   useEffect(() => {
     if (!run || !active(run.status)) return;
-    let tick = 0;
     const t = setInterval(async () => {
-      tick++;
       const r = await fetch(`/api/runs/${run.id}`).catch(() => null);
-      if (r?.ok) {
-        const next = (await r.json()) as Run;
-        setRun(next);
-        if (!active(next.status)) { load(); return; }
-      }
-      if (tick % 3 === 0) load();
+      if (!r?.ok) return;
+      const next = (await r.json()) as Run;
+      setRun(next);
+      const p = next.progress;
+      const sig = [next.status, p?.stage, p?.done, p?.total, p?.updatedAt, next.items_added].join("|");
+      if (sig !== lastSig.current) { lastSig.current = sig; load(); }
     }, 2000);
     return () => clearInterval(t);
   }, [run, load]);
@@ -173,9 +198,9 @@ export default function GoalPage() {
       const d = (await r.json()) as { runId?: string; error?: string };
       if (r.status === 202 && d.runId) {
         setRun({ id: d.runId, status: "queued", mode: null, items_added: 0, items_linked: 0, llm_calls: 0, input_tokens: 0, output_tokens: 0, error: null });
-      } else if (r.status === 409) setMsg(`Research is already running for this goal. ${d.error ?? ""}`);
-      else if (r.status === 429) setMsg(`Research is rate limited. ${d.error ?? "Try again later."}`);
-      else setMsg(d.error ?? "Research could not be started.");
+      } else if (r.status === 409) setMsg("Research is already running for this goal.");
+      else if (r.status === 429) setMsg(friendlyError(d.error, "Research is rate limited. Try again a little later."));
+      else setMsg(friendlyError(d.error, "Research could not be started."));
     } catch {
       setMsg("Could not reach the server.");
     }
@@ -202,6 +227,7 @@ export default function GoalPage() {
   if (loadState === "missing" || loadState === "error" || !data) {
     return (
       <div className="error-box" role="alert">
+        <title>{loadState === "missing" ? "Goal not found · Primer" : "Something went wrong · Primer"}</title>
         <h1>{loadState === "missing" ? "Goal not found" : "Could not load this goal"}</h1>
         <p>{loadState === "missing" ? "It may have been deleted, or the link is wrong." : "The server or database did not answer."}</p>
         <div className="row">
@@ -218,20 +244,35 @@ export default function GoalPage() {
   const mastery = stats.length ? stats.reduce((s, t) => s + t.mastery, 0) / stats.length : 0;
   const busy = active(run?.status);
   const ready = data.ready === true || counts.items > 0;
+  const articlesReady = n0(data.deepdives?.ready);
+  const articlesPending = n0(data.deepdives?.pending);
   const startLabel = busy ? (counts.items > 0 ? "Start learning now" : "Preparing your first cards…") : "Start learning";
 
   return (
     <div className="goal-page">
-      <title>{`${goal.title} · Primer`}</title>
-      <Link href="/" className="back-link"><ArrowLeft size={16} aria-hidden="true" /> All goals</Link>
+      <title>{`${clean(goal.title)} · Primer`}</title>
+      <div className="goal-top">
+        <Link href="/" className="back-link"><ArrowLeft size={16} aria-hidden="true" /> All goals</Link>
+        <button className="icon-btn" data-testid="search-toggle" aria-expanded={searchOpen} aria-controls="goal-search-panel" aria-label="Search this goal"
+          onClick={() => setSearchOpen((o) => !o)}>
+          <Search size={20} aria-hidden="true" />
+        </button>
+      </div>
 
       <section className="coach-hero" aria-labelledby="goal-h">
         <ProgressRing value={mastery} label="Average mastery" />
         <div className="coach-hero-text">
-          <h1 id="goal-h" data-testid="goal-title">{goal.title}</h1>
+          <h1 id="goal-h" data-testid="goal-title">{clean(goal.title)}</h1>
           <p className="meta">
-            {counts.items > 0 ? `${fmt(counts.items)} cards · ${fmt(counts.viewed)} seen · ${goal.minutesPerDay} min a day` : `${goal.level} · ${goal.minutesPerDay} min a day`}
+            {counts.items > 0 ? `${plural(counts.items, "card")} · ${fmt(counts.viewed)} seen · ${goal.minutesPerDay} min a day` : `${goal.level} · ${goal.minutesPerDay} min a day`}
           </p>
+          {(articlesReady > 0 || articlesPending > 0) && (
+            <p className="articles-ready" data-testid="articles-ready">
+              <BookOpen size={16} aria-hidden="true" />
+              {articlesReady > 0 ? `${plural(articlesReady, "article")} ready to read` : ""}
+              {articlesPending > 0 ? `${articlesReady > 0 ? " · " : ""}${articlesPending} being written` : ""}
+            </p>
+          )}
         </div>
       </section>
 
@@ -245,10 +286,6 @@ export default function GoalPage() {
           {counts.items > 0 && <Link className="btn ghost" href={`/goals/${id}/feed?fresh=1`} data-testid="fresh-feed"><Sparkles size={16} aria-hidden="true" /> New this month</Link>}
           <button className="btn ghost" data-testid="research-btn" onClick={research} disabled={busy || requesting}>
             <RefreshCw size={16} aria-hidden="true" className={busy ? "spin" : undefined} /> {busy ? "Researching" : requesting ? "Starting" : counts.items ? "Research more" : "Run research"}
-          </button>
-          <button className="icon-btn" data-testid="search-toggle" aria-expanded={searchOpen} aria-controls="goal-search-panel" aria-label="Search this goal"
-            onClick={() => setSearchOpen((o) => !o)}>
-            <Search size={20} aria-hidden="true" />
           </button>
         </div>
       </div>
@@ -270,8 +307,8 @@ export default function GoalPage() {
               <ul className="results" data-testid="search-results">
                 {search.items.map((it) => (
                   <li key={it.id}>
-                    <Link href={`/learn/${it.id}?goal=${id}`}>{it.title}</Link>
-                    {it.about && <p>{it.about}</p>}
+                    <Link href={`/learn/${it.id}?goal=${id}`}>{clean(it.title)}</Link>
+                    {it.about && <p>{clean(it.about)}</p>}
                   </li>
                 ))}
               </ul>
@@ -284,18 +321,15 @@ export default function GoalPage() {
         <section className="panel coach-research" aria-labelledby="research-h">
           <div className="panel-head">
             <h2 id="research-h">{busy ? "Preparing your cards" : run.status === "failed" ? "Research stopped" : "Research finished"}</h2>
-            <span className="pill" data-state={run.status} data-testid="run-status">{run.status}</span>
+            <span className="pill" data-state={run.status} data-testid="run-status">{STATUS[run.status] ?? "In progress"}</span>
           </div>
           <ResearchTimeline run={run} />
-          {run.error && <p className="error">{run.error}</p>}
+          {run.status === "failed" && <p className="error">Research stopped before it finished. Try Research more in a few minutes.</p>}
           {busy && (
             <div className="wait">
               <h3>While you wait</h3>
-              {topics.length ? (
-                <p>Your syllabus so far: {topics.slice(0, 6).join(" · ")}.</p>
-              ) : (
-                <p>The first step maps out what to learn first. Topics appear here in a moment.</p>
-              )}
+              <p data-testid="wait-copy">{WAIT[run.progress?.stage ?? (run.status === "queued" ? "queued" : "planning")] ?? WAIT.planning}</p>
+              {topics.length > 0 && <p>Your syllabus so far: {topics.slice(0, 6).map((t) => clean(t)).join(" · ")}.</p>}
               <p className="muted">{counts.items > 0 ? "Cards are already arriving: you can start now and new ones join your next session." : "You can leave this page; research keeps going."}</p>
             </div>
           )}
@@ -303,13 +337,11 @@ export default function GoalPage() {
       ) : run ? (
         <details className="run-details">
           <summary>
-            Last research <span className="pill" data-state={run.status} data-testid="run-status">{run.status}</span>
+            Last research <span className="pill" data-state={run.status} data-testid="run-status">{STATUS[run.status] ?? run.status}</span>
           </summary>
           <dl className="readout">
             <dt>New cards</dt><dd>{fmt(run.items_added)}</dd>
             <dt>From your library</dt><dd>{fmt(run.items_linked)}</dd>
-            <dt>AI calls</dt><dd>{fmt(run.llm_calls)}</dd>
-            <dt>Tokens</dt><dd>{fmt(run.input_tokens)} in, {fmt(run.output_tokens)} out</dd>
           </dl>
         </details>
       ) : null}
@@ -324,7 +356,7 @@ export default function GoalPage() {
                   aria-label={`${t.name}: ${Math.round(t.mastery * 100)}% mastered, ${t.items} items, ${t.viewed} viewed. Open these cards.`}>
                   <span className="skill-index">{i + 1}</span>
                   <span className="skill-main">
-                    <span className="skill-name">{t.name}</span>
+                    <span className="skill-name">{clean(t.name)}</span>
                     <span className="skill-bar" aria-hidden="true"><i /></span>
                     <span className="meta">{t.viewed} of {t.items} seen</span>
                   </span>

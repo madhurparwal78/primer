@@ -50,7 +50,29 @@ npm run dev                     # terminal 2
 
 ### LLM providers
 
-`LLM_PROVIDER` = `ollama` (default, free, local) | `anthropic` | `google` | `openai-compatible` (Groq, OpenRouter, or a local llama.cpp `llama-server`) | `mock` (tests). Only the research worker calls the model. The web app never calls it directly; it only queues research runs.
+`LLM_PROVIDER` = `ollama` (default, free, local) | `anthropic` | `google` | `openai-compatible` | `claude-cli` | `codex-cli` | `mock` (tests). Only the research worker calls the model. The web app never calls it directly; it only queues research runs.
+
+- **openai-compatible:** any OpenAI-style Chat Completions endpoint via `OPENAI_COMPATIBLE_BASE_URL` + `OPENAI_COMPATIBLE_API_KEY`: Groq, OpenRouter, a local llama.cpp `llama-server`, or **xAI (Grok)** with `OPENAI_COMPATIBLE_BASE_URL=https://api.x.ai/v1`, your xAI API key and e.g. `LLM_MODEL=grok-4.7` ([xAI docs](https://docs.x.ai/docs/tutorial); xAI marks Chat Completions as legacy but supported).
+- **Subscription CLIs (`claude-cli`, `codex-cli`):** uses *your own* subscription through the official, already-installed and logged-in CLI (Claude Code `claude`, OpenAI `codex`). The worker runs it non-interactively (no shell, prompt on stdin, tools disabled / read-only sandbox, timeout `CLI_TIMEOUT_SEC`), asks for JSON that matches the same schemas as every other provider, and validates it (one retry with the validation error). Primer never reads credential files or keychains; the CLI handles its own login. Optional `CLI_MODEL` is passed as `--model` / `-m` (e.g. `haiku`).
+  - This works only when the **worker runs on the host** (`npm run worker`), where the CLI and its login live — not inside Docker.
+  - Usage counts against that plan's limits and is subject to its terms; intended for personal, self-hosted use.
+  - Tested with Claude Code 2.1.x and codex-cli 0.164. A `gemini-cli` provider is documented-but-untested and therefore not implemented (the Gemini CLI was not available to verify its flags).
+
+### Choosing a model
+
+One fixed enrichment batch (8 Wikipedia items: engines, photosynthesis, vaccines, sourdough), 2 runs each, on an M1 Pro (16 GB). "Passing gates" = grounded summary and at least 2 grounded key points; flows = grounded 3-6 step flows.
+
+| Setup | Valid JSON calls | Items returned | Items passing gates | Grounded flows | Median time / batch |
+|---|---|---|---|---|---|
+| Ollama `qwen3:4b` (default) | 2/2 | 88% | 88% | 14/16 | 119 s |
+| Ollama `qwen3:1.7b` | 2/2 | 88% | 88% | 14/16 | **35 s** |
+| Ollama `gemma3:4b` | 1/2 | 44% | 44% | 7/16 | 93 s |
+| mlx-lm server, `Qwen3-4B-4bit` (openai-compatible, thinking off) | 0/2 | 0% | 0% | 0/16 | 87 s |
+
+- **Default stays `qwen3:4b`**: nothing beat it on validity in this test; it is the safer choice for summaries and quizzes.
+- **Faster laptops-first option:** `LLM_MODEL=qwen3:1.7b` (`ollama pull qwen3:1.7b`) tied on every structural check and was ~3.4x faster. Read a few cards before committing to it: these checks can't judge nuance.
+- **gemma3:4b** produced unparseable JSON on one of two calls.
+- **mlx-lm's server** doesn't enforce JSON schemas (no constrained decoding), so its output never matched the schema; Ollama constrains output to the schema, which is why its JSON is reliable. llama.cpp was not installed and was not tested.
 
 ## Sources and compliance
 

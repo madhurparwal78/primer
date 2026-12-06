@@ -80,7 +80,9 @@ describe("feed", () => {
     const items = itemCards(cards);
     expect(items).toHaveLength(20);
     const order = items.map((c) => TOPICS.indexOf(c.topic!));
-    expect(order).toEqual([...order].sort((x, y) => x - y));
+    // lessons in curriculum order, at most 3 cards of one topic in a row (chunks, round-robin)
+    expect(order.slice(0, 9)).toEqual([0, 0, 0, 1, 1, 1, 2, 2, 2]);
+    expect(order.every((t, i) => i < 3 || !(order[i - 1] === t && order[i - 2] === t && order[i - 3] === t))).toBe(true);
     expect(new Set(order).size).toBe(3);
     const firstQuiz = cards.findIndex((c) => c.kind === "quiz");
     const lesson = cards.slice(0, firstQuiz);

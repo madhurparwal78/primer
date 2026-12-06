@@ -13,10 +13,12 @@ import { fetchSearxng } from "@/lib/connectors/searxng";
 import { fetchWikipedia } from "@/lib/connectors/wikipedia";
 import {
   REL, terms, topicText, lexicalMatch, isRelevant, normalizeQuality, normalizeLevel, extractiveSummary, groundedQuiz, groundedSummary, groundedPoints, groundedFlow, fallbackCard, oneLine, fanOut, mmr, cleanTopicName,
-  normalizeRole, cleanObjectives, isResearchyTopic, sourceBoost, cleanSourceText, gateCard,
+  normalizeRole, cleanObjectives, isResearchyTopic, sourceBoost, cleanSourceText, gateCard, stripEmoji, humanSources, cleanTitle,
+  isBlockedUrl,
   type Quiz,
 } from "@/lib/rag";
 import { createTopicAnimations } from "@/lib/animate";
+import { pregenDeepDives } from "@/lib/deepdive";
 import type { CardRole, ConnectorName, Level, LlmUsage, RawItem, ResearchPlan, ResearchProgress, ResearchTrace, StoredTopic } from "@/lib/types";
 
 /** `fresh`: only recent results ("new this month"); connectors without a notion of recency ignore it. */
@@ -57,6 +59,8 @@ export const CuratedSchema = z.object({
   items: z.array(z.object({ index: z.number(), about: z.string().optional(), learn: z.string().optional() })),
 });
 
+export const RUN_FAILED = "Research stopped early. What was found so far is saved; try again in a few minutes.";
+
 export const SYSTEM =
   "You are an expert teacher and research assistant building a learning feed. Respond only with JSON matching the schema. " +
   "Summaries and quiz questions must be grounded ONLY in the provided text; never invent facts. " +
@@ -66,6 +70,13 @@ export const SYSTEM =
 type Candidate = { url: string; it: RawItem; vec: number[]; topic: string; sim: number };
 type Card = { about: string | null; learn: string | null; keyPoints: string[]; flow: string[] | null; role: CardRole | null };
 type Row = Card & { c: Candidate; summary: string; topic: string; difficulty: Level; quality: number; quiz: Quiz | null };
+
+/** A quiz must not say "according to this guide" without naming it: point at the card it came from. */
+export function nameTheSource<T extends { question: string; explanation?: string }>(quiz: T | null, title: string): T | null {
+  if (!quiz) return null;
+  const fix = (s: string) => s.replace(/\b(according to|in|from|based on) (this|the) (guide|article|text|passage|source|page|video|post|reading)\b/gi, `$1 "${title}"`);
+  return { ...quiz, question: fix(quiz.question), ...(quiz.explanation !== undefined ? { explanation: fix(quiz.explanation) } : {}) };
+}
 
 export function cleanTopics(raw: z.infer<typeof PlanSchema>["topics"]): ResearchPlan["topics"] {
   const seen = new Set<string>();
@@ -105,7 +116,7 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
   const usage: LlmUsage = { calls: 0, inputTokens: 0, outputTokens: 0 };
   const trace: ResearchTrace = {
     animations: 0, manimQueued: 0, rounds: 0, coverageBefore: {}, coverageAfter: {}, fetched: {}, academic: true, skipped: [], reflected: [], enriched: 0, fallback: 0,
-    curatedEnriched: 0, llmCalls: 0, budgetExhausted: false, junkDropped: 0,
+    curatedEnriched: 0, llmCalls: 0, budgetExhausted: false, junkDropped: 0, deepdivesQueued: 0,
   };
   const budgetLeft = () => usage.calls < config.MAX_LLM_CALLS;
   const llmTextCounted = async (system: string, messages: Parameters<typeof llmText>[1]): Promise<string> => {
@@ -133,14 +144,20 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
   // Live progress for the UI: stage changes always write; same-stage updates at most once per second.
   let progress: ResearchProgress | null = null;
   let lastWrite = 0;
+  let topicCount = 0;
   const report = async (stage: ResearchProgress["stage"], message: string, done?: number, total?: number) => {
     if (stage === progress?.stage && Date.now() - lastWrite < 1000) return;
     lastWrite = Date.now();
     progress = {
-      stage, message, done, total, fetched: { ...trace.fetched }, llmCalls: usage.calls, llmBudget: config.MAX_LLM_CALLS,
-      round: trace.rounds, updatedAt: new Date().toISOString(),
+      stage, message, done, total, fetched: { ...trace.fetched }, sourcesHuman: humanSources(trace.fetched), llmCalls: usage.calls,
+      llmBudget: config.MAX_LLM_CALLS, round: trace.rounds, topics: topicCount, updatedAt: new Date().toISOString(),
     };
-    await q(`UPDATE research_runs SET progress = $2 WHERE id = $1`, [runId, JSON.stringify(progress)]);
+    // items = linked so far, counted in the same statement (the goal page refreshes when it changes)
+    await q(
+      `UPDATE research_runs r SET progress = $2::jsonb || jsonb_build_object('items', (SELECT count(*) FROM goal_items gi WHERE gi.goal_id = r.goal_id))
+        WHERE id = $1`,
+      [runId, JSON.stringify(progress)],
+    );
   };
 
   try {
@@ -181,11 +198,18 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
       await q(`UPDATE goals SET academic = $2 WHERE id = $1`, [goal.id, academic]);
       topics = (planned.length ? planned : [{ name: goal.title, phrases: [goal.title] }]).map((t, order) => ({ ...t, order }));
     }
+    // Job goals always end with interview practice (curated interview lists match it from the library; its phrases search).
+    if (goal.context && !topics.some((t) => /interview/i.test(t.name))) {
+      const skill = topics[0]?.name ?? goal.title;
+      const interview = { name: "Interview questions", phrases: [`${skill} interview questions`, "technical interview questions"], objectives: ["Answer common interview questions for this role"] };
+      topics = [...topics.slice(0, 5), interview].map((t, order) => ({ ...t, order }));
+    }
     const unembedded = topics.filter((t) => !t.embedding);
     if (unembedded.length) {
       const vecs = await embed(unembedded.map((t) => `${t.name}: ${goal.title}`));
       unembedded.forEach((t, i) => (t.embedding = vecs[i]));
     }
+    topicCount = topics.length;
     const saveTopics = () => q(`UPDATE goals SET topics = $2::jsonb WHERE id = $1`, [goal.id, JSON.stringify(topics)]);
     await saveTopics();
 
@@ -215,6 +239,13 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
         if (s > sim) [best, sim] = [t, s];
       }
       return isRelevant(sim, lexicalMatch(terms(topicText(best)), text)) ? { topic: best.name, sim } : null;
+    };
+    // New web cards are verified against their assigned topic: cosine >= HYBRID_VEC AND a shared topic term (name,
+    // phrases, objectives). Stricter than library retrieval, where curated items are bare titles.
+    const verifiedTopic = (vec: number[], text: string) => {
+      const best = bestTopic(vec, text);
+      const t = best && topics.find((x) => x.name === best.topic)!;
+      return best && t && best.sim >= REL.HYBRID_VEC && lexicalMatch(terms(`${topicText(t)} ${(t.objectives ?? []).join(" ")}`), text) ? best : null;
     };
 
     await report("library", "Searching the library");
@@ -246,11 +277,28 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
       client.release();
     }
     let linked = await link([...lib.values()]);
+
+    // PREGEN: pre-write "Go deeper" articles in feed order — half the cap as soon as the goal is ready (>= 5 items, so a
+    // learner starting mid-run finds articles), the rest when the run finishes. Never fails the run.
+    let pregenQueued = 0;
+    const maybePregen = async (final: boolean) => {
+      const target = final ? config.DEEPDIVE_PREGEN : Math.ceil(config.DEEPDIVE_PREGEN / 2);
+      if (pregenQueued >= target) return;
+      try {
+        if (!final && (await q<{ n: number }>(`SELECT count(*)::int AS n FROM goal_items WHERE goal_id = $1`, [goal.id]))[0].n < 5) return;
+        pregenQueued += await pregenDeepDives(goal.id, target - pregenQueued);
+        trace.deepdivesQueued = pregenQueued;
+      } catch (e) {
+        console.warn("[research] deep-dive pregen failed:", e);
+      }
+    };
+    await maybePregen(false);
     let cov = await coverage();
     trace.coverageBefore = { ...cov };
 
     if (hadPlan && topics.every((t) => cov[t.name] >= config.TARGET_PER_TOPIC)) {
       trace.coverageAfter = cov;
+      await maybePregen(true);
       await report("done", `Linked ${linked} items from the library`);
       await q(
         `UPDATE research_runs SET status = 'succeeded', mode = 'library', items_linked = $2, llm_calls = 0, trace = $3, finished_at = now()
@@ -330,6 +378,7 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
           continue;
         }
         // Every connector's text goes through the same cleaner before embedding/enrichment/fallback (site chrome out).
+        if (isBlockedUrl(url)) continue; // Q&A farms, app stores, social networks never become cards
         if (!seen.has(url)) fresh.set(url, { ...it, text: cleanSourceText(it.text) || it.title });
         seen.add(url);
       }
@@ -343,7 +392,7 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
       for (const r of existing) {
         const it = fresh.get(r.canonical_url)!;
         fresh.delete(r.canonical_url);
-        const best = r.emb ? bestTopic(JSON.parse(r.emb), `${it.title} ${it.text}`) : null;
+        const best = r.emb ? verifiedTopic(JSON.parse(r.emb), `${it.title} ${it.text}`) : null;
         if (best) existingLinks.push({ id: r.id, ...best });
       }
       linked += await link(existingLinks);
@@ -353,7 +402,7 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
       const vecs = news.length ? await embed(news.map(([, it]) => `${it.title} ${it.text}`)) : [];
       const byTopic = new Map<string, Candidate[]>();
       news.forEach(([url, it], i) => {
-        const best = bestTopic(vecs[i], `${it.title} ${it.text}`);
+        const best = verifiedTopic(vecs[i], `${it.title} ${it.text}`);
         if (best) byTopic.set(best.topic, [...(byTopic.get(best.topic) ?? []), { url, it, vec: vecs[i], ...best }]);
       });
       const mmrOpts = {
@@ -425,9 +474,10 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
     // The card gate drops leftover site chrome; an item with no learning content left is not stored.
     const save = async (batchRows: Row[]): Promise<number> => {
       const rows = batchRows.flatMap((r) => {
-        const g = gateCard(r);
+        const title = cleanTitle(r.c.it.title);
+        const g = title ? gateCard(r, title) : null; // fragment titles ("· 2.") or nothing but chrome: not stored
         if (!g) trace.junkDropped++;
-        return g ? [g] : [];
+        return g ? [{ ...g, c: { ...g.c, it: { ...g.c.it, title } } }] : [];
       });
       const inserted = rows.length
         ? await q<{ id: string; canonical_url: string }>(
@@ -447,7 +497,7 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
               rows.map((r) => r.c.it.type),
               rows.map((r) => r.c.url),
               rows.map((r) => r.c.it.externalId ?? null),
-              rows.map((r) => r.c.it.title),
+              rows.map((r) => stripEmoji(r.c.it.title)),
               rows.map((r) => r.summary),
               rows.map((r) => r.c.it.source),
               rows.map((r) => r.topic),
@@ -533,7 +583,7 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
           topic: topics.find((t) => t.name.toLowerCase() === e.topic?.trim().toLowerCase())?.name ?? c.topic,
           difficulty: normalizeLevel(e.difficulty, goal.level),
           quality,
-          quiz: groundedQuiz(e.quiz, `${c.it.title} ${c.it.text} ${summary}`),
+          quiz: nameTheSource(groundedQuiz(e.quiz, `${c.it.title} ${c.it.text} ${summary}`), cleanTitle(c.it.title) || c.it.title),
           about: oneLine(e.about),
           learn: oneLine(e.learn),
           keyPoints: groundedPoints(e.keyPoints, `${c.it.title} ${c.it.text}`),
@@ -542,6 +592,7 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
         });
       });
       added += await save(rows);
+      await maybePregen(false);
       await report("summarizing", `Summarized ${Math.min(s + batchSize, todo.length)}/${todo.length} items`, Math.min(s + batchSize, todo.length), todo.length);
     }
     await report("saving", `Saved ${added} items`);
@@ -596,6 +647,7 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
 
     await saveTopics();
     trace.coverageAfter = await coverage();
+    await maybePregen(true);
     trace.llmCalls = usage.calls;
     await report("done", `Added ${added} items, linked ${linked}`);
     await q(
@@ -605,11 +657,14 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
     );
   } catch (e) {
     trace.llmCalls = usage.calls;
-    await report("failed", e instanceof Error ? e.message : String(e)).catch(() => {});
+    // Learners see a plain sentence; the technical cause stays in error_detail and the log.
+    const detail = e instanceof Error ? e.message : String(e);
+    console.error(`[research] run ${runId} failed:`, e);
+    await report("failed", RUN_FAILED).catch(() => {});
     await q(
-      `UPDATE research_runs SET status = 'failed', error = $2, llm_calls = $3, input_tokens = $4, output_tokens = $5, trace = $6,
-              finished_at = now() WHERE id = $1`,
-      [runId, e instanceof Error ? e.message : String(e), usage.calls, usage.inputTokens, usage.outputTokens, JSON.stringify(trace)],
+      `UPDATE research_runs SET status = 'failed', error = $2, error_detail = $7, llm_calls = $3, input_tokens = $4, output_tokens = $5,
+              trace = $6, finished_at = now() WHERE id = $1`,
+      [runId, RUN_FAILED, usage.calls, usage.inputTokens, usage.outputTokens, JSON.stringify(trace), detail.slice(0, 2000)],
     );
   }
 }

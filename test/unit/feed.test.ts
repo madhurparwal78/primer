@@ -3,7 +3,7 @@ import { rankAndArrange, interleave, masteryOf, lessonSlot, withAnimations } fro
 import type { Animation, ContentType, FeedCandidate, FeedCard } from "@/lib/types";
 
 const cand = (id: string, type: ContentType, relevance: number, extra: Partial<FeedCandidate> = {}): FeedCandidate => ({
-  id, type, title: id, summary: "", url: `https://x.test/${id}`, externalId: null, source: "t",
+  id, type, title: id, summary: "", url: `https://${id}.test/a`, externalId: null, source: "t",
   topic: null, difficulty: null, quality: 0.5, curated: false, relevance, publishedAt: null,
   about: null, learn: null, keyPoints: [], flow: null, role: null, ...extra,
 });
@@ -164,7 +164,8 @@ describe("lesson-shaped sessions", () => {
       T("d1", { role: "deep", relevance: 0.9 }), T("c1", { role: "concept", relevance: 0.1 }), cand("c2", "paper", 0.2, { topic: "B", role: "concept" }),
     ];
     const out = rankAndArrange(cs, {}, { rng: seeded(1), size: 6, exploreRate: 0, topicOrder: ["T", "B"] });
-    expect(out.map((c) => c.id)).toEqual(["c1", "v1", "e1", "d1", "c2", "n1"]);
+    // at most 3 cards of one topic in a row: T's lesson is served as [c1 v1 e1], then B's, then the rest of T
+    expect(out.map((c) => c.id)).toEqual(["c1", "v1", "e1", "c2", "n1", "d1"]);
   });
 
   it("keeps the curated 1-in-4 cap and type diversity inside lesson blocks", () => {

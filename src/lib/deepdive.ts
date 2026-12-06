@@ -1,14 +1,22 @@
 import { config } from "@/lib/config";
 import { q, pool } from "@/lib/db";
-import { ITEM_COLS } from "@/lib/feed";
-import { terms } from "@/lib/rag";
+import { ITEM_COLS, getFeed } from "@/lib/feed";
+import { clip, lexicalMatch, publisherLabel, terms } from "@/lib/rag";
 import { getBoss } from "@/lib/research/enqueue";
-import type { DeepDive, FeedCandidate } from "@/lib/types";
+import type { DeepDive, FeedCandidate, Slide } from "@/lib/types";
+
+// pg-boss fetches by priority DESC: a learner's click jumps ahead of pre-generation.
+const ON_DEMAND = 10;
+const PREGEN = 0;
+const sendDeepDive = async (itemId: string, priority: number) =>
+  (await getBoss()).send("deepdive", { itemId }, { retryLimit: 0, expireInSeconds: 1800, priority });
+
+export const DEEPDIVE_FAILED = "Couldn't write this article right now. Try again in a few minutes.";
 
 export type DeepDiveStatus = "none" | "queued" | "running" | "ready" | "failed";
 
 /** POST: idempotent (queued/running/ready are returned as-is; failed may be retried), DEEPDIVE_DAILY_CAP per 24h. */
-export async function requestDeepDive(itemId: string): Promise<{ status: DeepDiveStatus } | { error: string; status: 404 | 429 }> {
+export async function requestDeepDive(itemId: string): Promise<{ status: DeepDiveStatus } | { error: string; code: string; status: 404 | 429 }> {
   const client = await pool.connect();
   let enqueue = false;
   let status: DeepDiveStatus;
@@ -17,20 +25,24 @@ export async function requestDeepDive(itemId: string): Promise<{ status: DeepDiv
     await client.query("SELECT pg_advisory_xact_lock(hashtext('deepdive'))"); // serializes the cap check
     if (!(await client.query(`SELECT 1 FROM content_items WHERE id = $1`, [itemId])).rowCount) {
       await client.query("ROLLBACK");
-      return { error: "item not found", status: 404 };
+      return { error: "We couldn't find that card. It may have been removed.", code: "not_found", status: 404 };
     }
-    const [row] = (await client.query<{ status: DeepDiveStatus }>(`SELECT status FROM deepdives WHERE item_id = $1`, [itemId])).rows;
+    const [row] = (await client.query<{ status: DeepDiveStatus; pregen: boolean }>(`SELECT status, pregen FROM deepdives WHERE item_id = $1`, [itemId])).rows;
     if (row && row.status !== "failed") {
       status = row.status;
+      // Pre-generation queued it at low priority: re-send at on-demand priority (the job claim makes the duplicate a no-op).
+      enqueue = row.status === "queued" && row.pregen;
     } else {
-      const { n } = (await client.query<{ n: number }>(`SELECT count(*)::int AS n FROM deepdives WHERE created_at > now() - interval '24 hours'`)).rows[0];
+      const { n } = (await client.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM deepdives WHERE created_at > now() - interval '24 hours' AND NOT pregen`,
+      )).rows[0];
       if (n >= config.DEEPDIVE_DAILY_CAP) {
         await client.query("ROLLBACK");
-        return { error: "Daily deep-dive limit reached.", status: 429 };
+        return { error: "You've opened today's limit of new articles. Try again tomorrow.", code: "daily_limit", status: 429 };
       }
       await client.query(
         `INSERT INTO deepdives (item_id, status) VALUES ($1, 'queued')
-         ON CONFLICT (item_id) DO UPDATE SET status = 'queued', error = NULL, article = NULL, created_at = now(), updated_at = now()`,
+         ON CONFLICT (item_id) DO UPDATE SET status = 'queued', pregen = false, error = NULL, article = NULL, created_at = now(), updated_at = now()`,
         [itemId],
       );
       status = "queued";
@@ -45,9 +57,10 @@ export async function requestDeepDive(itemId: string): Promise<{ status: DeepDiv
   }
   if (enqueue) {
     try {
-      await (await getBoss()).send("deepdive", { itemId }, { retryLimit: 0, expireInSeconds: 1800 });
+      await sendDeepDive(itemId, ON_DEMAND);
     } catch (e) {
-      await q(`UPDATE deepdives SET status = 'failed', error = $2, updated_at = now() WHERE item_id = $1`, [itemId, `enqueue failed: ${String(e)}`]);
+      await q(`UPDATE deepdives SET status = 'failed', error = $2, error_detail = $3, updated_at = now() WHERE item_id = $1`,
+        [itemId, DEEPDIVE_FAILED, `enqueue failed: ${String(e)}`]);
       throw e;
     }
   }
@@ -63,7 +76,104 @@ export async function getDeepDive(itemId: string): Promise<{ status: DeepDiveSta
     [itemId],
   );
   if (!row) return { status: "none", item };
-  return { status: row.status, ...(row.error ? { error: row.error } : {}), ...(row.status === "ready" && row.article ? { article: row.article } : {}), item };
+  let article: DeepDive | undefined;
+  if (row.status === "ready" && row.article) {
+    // The article's Manim video renders after the text: resolve it live from the animation row.
+    const [anim] = await q<{ id: string }>(
+      `SELECT id FROM animations WHERE item_id = $1 AND render_status = 'ready' ORDER BY created_at DESC LIMIT 1`,
+      [itemId],
+    );
+    article = {
+      ...row.article, slides: row.article.slides ?? [], flow: row.article.flow ?? null, videoUrl: anim ? `/api/animations/${anim.id}/video` : null,
+      // older articles stored connector names ("searxng"): always show the publisher
+      sources: row.article.sources.map((x) => ({ ...x, source: publisherLabel(x.url, x.source) })),
+    };
+  }
+  return { status: row.status, ...(row.error ? { error: row.error } : {}), ...(article ? { article } : {}), item };
+}
+
+/**
+ * Pre-write articles for the items a learner reaches first: a fresh session's feed order, skipping items whose deep dive
+ * is already queued/running/ready, at most `max`. Low pg-boss priority; not counted against DEEPDIVE_DAILY_CAP.
+ */
+export async function pregenDeepDives(goalId: string, max: number): Promise<number> {
+  if (max <= 0) return 0;
+  const ids = (await getFeed(goalId, () => 0.5)).flatMap((c) => (c.kind === "item" ? [c.item.id] : []));
+  if (!ids.length) return 0;
+  const busy = new Set((await q<{ item_id: string }>(
+    `SELECT item_id FROM deepdives WHERE item_id = ANY($1::uuid[]) AND status IN ('queued', 'running', 'ready')`, [ids],
+  )).map((r) => r.item_id));
+  const todo = ids.filter((id) => !busy.has(id)).slice(0, max);
+  if (!todo.length) return 0;
+  const queued = new Set((await q<{ item_id: string }>(
+    `INSERT INTO deepdives (item_id, status, pregen) SELECT unnest($1::uuid[]), 'queued', true
+     ON CONFLICT (item_id) DO UPDATE SET status = 'queued', pregen = true, error = NULL, article = NULL, created_at = now(), updated_at = now()
+       WHERE deepdives.status = 'failed'
+     RETURNING item_id`, [todo],
+  )).map((r) => r.item_id));
+  let sent = 0;
+  for (const id of todo.filter((x) => queued.has(x))) { // feed order: equal priority runs FIFO
+    await sendDeepDive(id, PREGEN);
+    sent++;
+  }
+  return sent;
+}
+
+/** Deep-dive counts for a goal's items (GET /api/goals/[id]). */
+export async function goalDeepDives(goalId: string): Promise<{ ready: number; pending: number }> {
+  const [r] = await q<{ ready: number; pending: number }>(
+    `SELECT count(*) FILTER (WHERE d.status = 'ready')::int AS ready, count(*) FILTER (WHERE d.status IN ('queued', 'running'))::int AS pending
+       FROM goal_items gi JOIN deepdives d ON d.item_id = gi.item_id WHERE gi.goal_id = $1`,
+    [goalId],
+  );
+  return r;
+}
+
+const noCites = (s: string) => s.replace(/\s*\[\d+\]/g, "").trim();
+
+/**
+ * LLM slides → contract: title <= 60, 1-3 points <= 110 that share a term with the sources, visual only when it has
+ * something to show (flow step / scene), at most 8. Null when fewer than 4 slides survive.
+ */
+export function gradeSlides(
+  raw: { title: string; points: string[]; visual?: string | null; focus?: number | null }[] | null | undefined,
+  flow: string[] | null, hasScene: boolean, context: string,
+): Slide[] | null {
+  const src = terms(context);
+  const flowFoci = new Set<number>(); // one slide per flow step: the same flow is never walked again
+  const slides = (raw ?? []).flatMap((r): Slide[] => {
+    const points = r.points.map((p) => clip(noCites(p), 110)).filter((p) => p && lexicalMatch(src, p)).slice(0, 3);
+    if (!points.length || !r.title?.trim()) return [];
+    const focus = Math.round(r.focus ?? 0);
+    const f = flow ? Math.min(Math.max(focus, 0), flow.length - 1) : 0;
+    if (r.visual === "flow" && flow && !flowFoci.has(f)) {
+      flowFoci.add(f);
+      return [{ title: clip(r.title, 60), points, visual: "flow", focus: f }];
+    }
+    if (r.visual === "scene" && hasScene) return [{ title: clip(r.title, 60), points, visual: "scene", focus: Math.max(focus, 0) }];
+    return [{ title: clip(r.title, 60), points, visual: "none" }];
+  }).slice(0, 8);
+  return slides.length >= 4 ? slides : null;
+}
+
+/** Deterministic slides: one per article section (first 1-2 sentences), flow steps after "How it works", max 8, never empty. */
+export function slidesFromArticle(markdown: string, flow: string[] | null, title: string): Slide[] {
+  const sections = markdown.split(/^##\s+/m).slice(1).map((sec) => {
+    const [head, ...body] = sec.split("\n");
+    const prose = body.join(" ").replace(/^[-*>]\s+/gm, "").replace(/[*_`#]/g, "");
+    const sentences = noCites(prose).split(/(?<=[.!?])\s+/).filter((x) => x.split(" ").length >= 4).slice(0, 2);
+    return { title: clip(head, 60), points: sentences.map((x) => clip(x, 110)) };
+  }).filter((x) => x.title && x.points.length);
+  const flowSlides: Slide[] = (flow ?? []).map((step, i) => ({ title: clip(`Step ${i + 1}`, 60), points: [clip(step, 110)], visual: "flow", focus: i }));
+  const slides: Slide[] = [];
+  let placed = false;
+  for (const s of sections) {
+    slides.push({ title: s.title, points: s.points, visual: "none" });
+    if (!placed && /how it works/i.test(s.title)) { slides.push(...flowSlides); placed = true; }
+  }
+  if (!placed) slides.push(...flowSlides);
+  const firstSentence = noCites(markdown.replace(/^#.*$/gm, "")).split(/(?<=[.!?])\s+/).find((x) => x.trim());
+  return slides.length ? slides.slice(0, 8) : [{ title: clip(title, 60), points: [clip(firstSentence ?? title, 110)], visual: "none" }];
 }
 
 /** Links → their text; bare/angle URLs removed (the sources list carries URLs). */

@@ -1,23 +1,26 @@
 import { z } from "zod";
 import { q, LOCAL_USER } from "@/lib/db";
+import { apiError, notFound, readJson, route } from "@/lib/http";
+import { clip } from "@/lib/rag";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const Body = z.object({ goalId: z.guid(), choiceIndex: z.number().int().min(0) });
 
-export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
-  if (!req.headers.get("content-type")?.startsWith("application/json")) return Response.json({ error: "expected application/json" }, { status: 415 });
+export const POST = route(async (req: Request, { params }: { params: Promise<{ id: string }> }) => {
   const { id } = await params;
-  if (!z.guid().safeParse(id).success) return Response.json({ error: "not found" }, { status: 404 });
-  const parsed = Body.safeParse(await req.json().catch(() => null));
-  if (!parsed.success) return Response.json({ error: z.prettifyError(parsed.error) }, { status: 400 });
-  const { goalId, choiceIndex } = parsed.data;
-  const [quiz] = await q<{ item_id: string; answer_index: number; explanation: string }>(
-    `SELECT item_id, answer_index, explanation FROM quiz_questions WHERE id = $1`,
+  if (!z.guid().safeParse(id).success) return notFound();
+  const body = await readJson(req, Body, { choiceIndex: "Pick one of the answers." });
+  if ("response" in body) return body.response;
+  const { goalId, choiceIndex } = body.data;
+  const [quiz] = await q<{ item_id: string; answer_index: number; explanation: string; choices: string[]; title: string }>(
+    `SELECT qq.item_id, qq.answer_index, qq.explanation, qq.choices, ci.title
+       FROM quiz_questions qq JOIN content_items ci ON ci.id = qq.item_id WHERE qq.id = $1`,
     [id],
   );
-  if (!quiz) return Response.json({ error: "not found" }, { status: 404 });
+  if (!quiz) return notFound();
+  if (choiceIndex >= quiz.choices.length) return apiError("invalid_choice_index", 400, "Pick one of the answers.");
   const correct = choiceIndex === quiz.answer_index;
   try {
     await q(
@@ -25,8 +28,9 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       [LOCAL_USER, goalId, quiz.item_id, id, correct ? "quiz_correct" : "quiz_wrong"],
     );
   } catch (e) {
-    if ((e as { code?: string }).code === "23503") return Response.json({ error: "goal not found" }, { status: 404 });
+    if ((e as { code?: string }).code === "23503") return notFound();
     throw e;
   }
-  return Response.json({ correct, answerIndex: quiz.answer_index, explanation: quiz.explanation });
-}
+  const explanation = quiz.explanation.trim() || `The answer is "${quiz.choices[quiz.answer_index]}" — see "${clip(quiz.title, 80)}".`;
+  return Response.json({ correct, answerIndex: quiz.answer_index, explanation });
+});

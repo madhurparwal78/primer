@@ -25,8 +25,12 @@ export async function embed(texts: string[]): Promise<number[][]> {
   );
   const ex = await extractor;
   const out: number[][] = [];
-  for (let i = 0; i < texts.length; i += 32) {
-    out.push(...(await ex(texts.slice(i, i + 32), { pooling: "mean", normalize: true })).tolist());
+  // ONNX inference blocks the event loop (~5 s per 32 long texts on a laptop CPU). Back-to-back batches starved pg/pg-boss
+  // sockets until their 10 s connect timers fired ("Connection terminated due to connection timeout"). Small batches
+  // + a macrotask yield between them keep each block ~1 s and let pending I/O complete.
+  for (let i = 0; i < texts.length; i += 8) {
+    if (i) await new Promise((r) => setImmediate(r));
+    out.push(...(await ex(texts.slice(i, i + 8), { pooling: "mean", normalize: true })).tolist());
   }
   return out;
 }

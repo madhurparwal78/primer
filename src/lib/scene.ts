@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { clip } from "@/lib/rag";
+import { clip, stripEmoji } from "@/lib/rag";
 import type { Scene } from "@/lib/types";
 
 const coord = z.number().finite().min(0).max(100);
@@ -54,7 +54,9 @@ export function parseScene(raw: unknown): Scene | null {
   const seen = new Set<string>();
   let elements = r.elements
     .filter((e): e is Record<string, unknown> => !!e && typeof e === "object")
-    .map((e) => Object.fromEntries(Object.entries({ ...e, x: clamp(e.x), y: clamp(e.y) }).filter(([, v]) => v !== undefined && v !== null)))
+    .map((e) => Object.fromEntries(Object.entries({ ...e, x: clamp(e.x), y: clamp(e.y) })
+      .filter(([, v]) => v !== undefined && v !== null)
+      .map(([k, v]) => [k, typeof v === "string" && (k === "text" || k === "label") ? stripEmoji(v).trim() : v])))
     .filter((e) => {
       const ok = ElementSchema.safeParse(e).success && !seen.has(String(e.id));
       if (ok) seen.add(String(e.id));

@@ -4,14 +4,14 @@ import { Readable } from "node:stream";
 import { z } from "zod";
 import { q } from "@/lib/db";
 import { videoFile } from "@/lib/media";
+import { notFound, route } from "@/lib/http";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const notFound = () => Response.json({ error: "not found" }, { status: 404 });
 
 /** Streams a rendered animation MP4. The file path comes from the uuid only. Supports Range (Safari/iOS require it). */
-export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
+export const GET = route(async (req: Request, { params }: { params: Promise<{ id: string }> }) => {
   const { id } = await params;
   if (!z.guid().safeParse(id).success) return notFound();
   const [row] = await q(`SELECT 1 FROM animations WHERE id = $1 AND render_status = 'ready'`, [id]);
@@ -29,4 +29,4 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     return new Response(body, { status: 206, headers: { ...headers, "content-length": String(end - start + 1), "content-range": `bytes ${start}-${end}/${size}` } });
   }
   return new Response(Readable.toWeb(createReadStream(file)) as ReadableStream, { headers: { ...headers, "content-length": String(size) } });
-}
+});

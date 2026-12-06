@@ -20,6 +20,8 @@ vi.mock("@/lib/llm", async (importOriginal) => {
 });
 
 // Constant: every run gets a fresh primer_test DB, and fake (hash) embeddings must see identical tokens each run.
+// Never hand test jobs to a live worker on the same DB: capture pg-boss sends instead.
+const send = vi.spyOn(PgBoss.prototype, "send").mockResolvedValue("job");
 const TAG = "zqtest";
 const PREFIX = `https://example.test/${TAG}/`;
 const [A, B, C] = [`${TAG}a`, `${TAG}b`, `${TAG}c`];
@@ -123,7 +125,9 @@ describe("agentic research pipeline", () => {
         WHERE gi.goal_id = $1 AND NOT ci.curated`,
       [firstGoal],
     );
-    expect(cards.every((c) => c.about === c.title && c.learn.startsWith("Explain") && c.key_points.length === 2 && c.flow?.length === 3)).toBe(true);
+    expect(cards.every((c) => c.about === c.title && c.learn.startsWith("Explain") && c.key_points.length >= 1 && c.flow?.length === 3)).toBe(true);
+    // the mock's second key point repeats the title: dropped as a near-duplicate (> 0.85 Jaccard)
+    expect(cards.every((c) => !c.key_points.some((k) => k === c.title))).toBe(true);
     expect(run.trace.coverageBefore[C]).toBe(0);
     for (const t of [A, B, C]) expect(run.trace.coverageAfter[t]).toBeGreaterThanOrEqual(3);
     expect(run.trace.fetched.arxiv).toBeGreaterThan(0);
@@ -257,6 +261,48 @@ describe("agentic research pipeline", () => {
     expect(linkedAtEnrich.slice(0, 3)).toEqual([0, 5, 10]); // batch k's items are stored before batch k+1 is summarized
   });
 
+  it("pregen starts mid-run (when the goal is ready), before the last enrichment batch", async () => {
+    const goalId = await newGoal(`${TAG}q1 ${TAG}q2`);
+    const vi_ = vi.mocked(llmObject);
+    vi_.mockClear();
+    send.mockClear();
+    process.env.ENRICH_BATCH = "5";
+    process.env.DEEPDIVE_PREGEN = "4";
+    try {
+      const run = await research(goalId, { fetchers: fixtures(null) });
+      expect(run.trace.deepdivesQueued).toBe(4);
+    } finally {
+      delete process.env.ENRICH_BATCH;
+      delete process.env.DEEPDIVE_PREGEN;
+    }
+    const enrichOrders = vi_.mock.calls.flatMap((c, i) => (String(c[2]).startsWith("[[ENRICH") ? [vi_.mock.invocationCallOrder[i]] : []));
+    const pregenOrders = send.mock.calls.flatMap((c, i) => (c[0] === "deepdive" ? [send.mock.invocationCallOrder[i]] : []));
+    expect(pregenOrders).toHaveLength(4);
+    expect(Math.min(...pregenOrders)).toBeLessThan(Math.max(...enrichOrders)); // half the cap queued mid-run
+  });
+
+  it("no emoji in stored cards (titles, summaries, key points, flow, quizzes)", async () => {
+    const goalId = await newGoal(`${TAG}e1 ${TAG}e2`);
+    const f = async (q0: string): Promise<RawItem[]> => {
+      const topic = q0.split(" ")[0];
+      return Array.from({ length: 4 }, (_, i) => ({
+        type: "article" as const, source: "fixture", url: `${PREFIX}emoji/${topic}/${i}`, title: `🚀 ${topic} launch${i} 📂`,
+        text: `🧠 ${topic} ${topic} lesson about rocket${i}x rocket${i}y ✨. Engines burn fuel 🔥 to make thrust.`,
+      }));
+    };
+    const none = async (): Promise<RawItem[]> => [];
+    await research(goalId, { fetchers: { arxiv: f, hn: none, youtube: none, searxng: none, wikipedia: none } });
+    const rows = await q<{ t: string }>(
+      `SELECT concat_ws(' ', ci.title, ci.summary, ci.about, ci.learn, array_to_string(ci.key_points, ' '), array_to_string(ci.flow, ' '),
+              (SELECT string_agg(qq.question || ' ' || array_to_string(qq.choices, ' ') || ' ' || qq.explanation, ' ') FROM quiz_questions qq WHERE qq.item_id = ci.id)) AS t
+         FROM goal_items gi JOIN content_items ci ON ci.id = gi.item_id WHERE gi.goal_id = $1`,
+      [goalId],
+    );
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows.map((r) => r.t).join(" ")).not.toMatch(/\p{Extended_Pictographic}/u);
+    expect(rows.map((r) => r.t).join(" ")).toMatch(/launch0/);
+  });
+
   it("site chrome never reaches stored cards; an item with nothing else left is not stored", async () => {
     const goalId = await newGoal(`${TAG}k1 ${TAG}k2`);
     const junk = "× Start Your Journey With DASCA By Creating An Account Today. Register for your DASCA Credential. Manage your credentials anytime. Account Login Remember Password Forgot Password?";
@@ -328,8 +374,6 @@ describe("agentic research pipeline", () => {
 });
 
 describe("requestResearch", () => {
-  // Never hand test jobs to a live worker on the same DB.
-  const send = vi.spyOn(PgBoss.prototype, "send").mockResolvedValue("job");
 
   it("sends one attempt with a 1h expiry; 409 while active, 429 within cooldown", async () => {
     const goalId = await newGoal(`enqueue ${TAG}`);
@@ -356,8 +400,9 @@ describe("requestResearch", () => {
     const goalId = await newGoal(`sendfail ${TAG}`);
     send.mockRejectedValueOnce(new Error("boss down"));
     await expect(requestResearch(goalId)).rejects.toThrow("boss down");
-    const [run] = await q<{ status: string; error: string }>(`SELECT status, error FROM research_runs WHERE goal_id = $1`, [goalId]);
-    expect(run).toMatchObject({ status: "failed", error: "enqueue failed: boss down" });
+    const [run] = await q<{ status: string; error: string; error_detail: string }>(`SELECT status, error, error_detail FROM research_runs WHERE goal_id = $1`, [goalId]);
+    // learners see a plain sentence; the technical cause is kept separately
+    expect(run).toMatchObject({ status: "failed", error: "Couldn't start research right now. Try again in a minute.", error_detail: "enqueue failed: boss down" });
     expect("runId" in (await requestResearch(goalId))).toBe(true);
   });
 
@@ -368,7 +413,7 @@ describe("requestResearch", () => {
       [goalId],
     );
     expect("runId" in (await requestResearch(goalId))).toBe(true);
-    const [run] = await q<{ status: string; error: string }>(`SELECT status, error FROM research_runs WHERE id = $1`, [old.id]);
-    expect(run).toMatchObject({ status: "failed", error: "worker lost" });
+    const [run] = await q<{ status: string; error: string; error_detail: string }>(`SELECT status, error, error_detail FROM research_runs WHERE id = $1`, [old.id]);
+    expect(run).toMatchObject({ status: "failed", error: "Research was interrupted. Try again.", error_detail: "worker lost" });
   });
 });

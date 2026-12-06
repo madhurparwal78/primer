@@ -10,8 +10,29 @@ import type { DeepDive, FeedCandidate } from "@/lib/types";
 import { MermaidDiagram } from "@/components/mermaid-diagram";
 import { SceneRenderer } from "@/components/scene-renderer";
 import { sourceLabel } from "@/components/source-label";
+import { SlidePlayer, type PlayerSlide } from "@/components/slide-player";
+import { clean, cleanAll } from "@/components/text";
 
 type Status = "none" | "queued" | "running" | "ready" | "failed";
+
+// Older articles have no slides: derive one title slide plus one slide per "## " section (first two sentences).
+function slidesFromArticle(a: DeepDive): PlayerSlide[] {
+  const sections = a.markdown.split(/^##\s+/m).slice(1).map((sec) => {
+    const [head, ...body] = sec.split("\n");
+    const text = body.join(" ").replace(/\[(\d+)\]/g, "").replace(/[*_`>#-]/g, " ").replace(/\s+/g, " ").trim();
+    return { title: head.trim(), points: (text.match(/[^.!?]+[.!?]/g) ?? [text]).slice(0, 2).map((x) => x.trim()).filter(Boolean), visual: "none" as const };
+  });
+  const first: PlayerSlide = { title: a.title, points: a.subtitle ? [a.subtitle] : [], visual: "none" };
+  return [first, ...sections].slice(0, 8);
+}
+
+// While the article is being written, the card itself provides the slideshow so Watch is never empty.
+function interimSlides(it: FeedCandidate): PlayerSlide[] {
+  const out: PlayerSlide[] = [{ title: it.title, points: it.about ? [it.about] : it.learn ? [it.learn] : [], visual: "none" }];
+  if (Array.isArray(it.flow) && it.flow.length >= 2) it.flow.forEach((_, k) => out.push({ title: "How it works", points: [], visual: "flow", focus: k }));
+  (Array.isArray(it.keyPoints) ? it.keyPoints : []).forEach((p, k) => out.push({ title: `Key point ${k + 1}`, points: [p], visual: "none" }));
+  return out;
+}
 interface Resp { status: Status; error?: string; article?: DeepDive; item?: FeedCandidate }
 
 // Turn bare [n] citations (also runs like [1][3]) into links to #source-n; skips real links such as [n](url).
@@ -69,13 +90,13 @@ export default function ArticlePage() {
       <Link href={backHref} className="back-link"><ArrowLeft size={16} aria-hidden="true" /> {goalId ? "Back to feed" : "Home"}</Link>
 
       {problem === "missing" ? (
-        <div className="error-box" role="alert"><h1>Card not found</h1><p>It may have been removed from the library.</p></div>
+        <div className="error-box" role="alert"><title>Card not found · Primer</title><h1>Card not found</h1><p>It may have been removed from the library.</p></div>
       ) : a ? (
         <>
           <title>{`${a.title} · Primer`}</title>
           <header className="article-head">
-            <h1 data-testid="article-title">{a.title}</h1>
-            {a.subtitle && <p className="article-sub">{a.subtitle}</p>}
+            <h1 data-testid="article-title">{clean(a.title)}</h1>
+            {a.subtitle && clean(a.subtitle).toLowerCase() !== clean(a.title).toLowerCase() && <p className="article-sub">{clean(a.subtitle)}</p>}
             <p className="byline">
               <span>Primer synthesis</span>
               <span>{a.sources.length} {a.sources.length === 1 ? "source" : "sources"}</span>
@@ -83,7 +104,9 @@ export default function ArticlePage() {
             </p>
           </header>
 
-          {a.scene && Array.isArray(a.scene.elements) && a.scene.elements.length > 0 && <SceneRenderer scene={a.scene} />}
+          <SlidePlayer slides={Array.isArray(a.slides) && a.slides.length ? a.slides : slidesFromArticle(a)} flow={a.flow ?? null}
+            scene={a.scene ?? null} videoUrl={a.videoUrl ?? null} title={clean(a.title)} />
+          {a.scene && Array.isArray(a.scene.elements) && a.scene.elements.length > 0 && !(Array.isArray(a.slides) && a.slides.some((x) => x.visual === "scene")) && <SceneRenderer scene={a.scene} />}
 
           <div className="prose" data-testid="article-body">
             <Markdown
@@ -99,7 +122,7 @@ export default function ArticlePage() {
                 img: () => null,
               }}
             >
-              {linkCitations(a.markdown)}
+              {linkCitations(clean(a.markdown))}
             </Markdown>
           </div>
 
@@ -109,11 +132,11 @@ export default function ArticlePage() {
             <section className="article-videos" aria-labelledby="vid-h">
               <h2 id="vid-h">Watch</h2>
               {a.videos.map((v) => (
-                <figure key={v.youtubeId} className="video-169">
-                  <iframe src={`https://www.youtube-nocookie.com/embed/${encodeURIComponent(v.youtubeId)}?rel=0`} title={v.title}
+                <figure key={v.youtubeId} className="video-169" tabIndex={0} aria-label={`Video: ${clean(v.title)}`}>
+                  <iframe tabIndex={-1} src={`https://www.youtube-nocookie.com/embed/${encodeURIComponent(v.youtubeId)}?rel=0`} title={`Video: ${clean(v.title)}`}
                     width={640} height={360} loading="lazy" allow="encrypted-media; picture-in-picture; fullscreen" allowFullScreen
                     referrerPolicy="strict-origin-when-cross-origin" />
-                  <figcaption>{v.title}</figcaption>
+                  <figcaption>{clean(v.title)}</figcaption>
                 </figure>
               ))}
             </section>
@@ -128,7 +151,7 @@ export default function ArticlePage() {
                   <li key={s.n} id={`source-${s.n}`}>
                     <span className="src-n">{s.n}</span>
                     <a href={s.url} target="_blank" rel="noopener noreferrer">
-                      <strong>{s.title}</strong>
+                      <strong>{clean(s.title)}</strong>
                       <span className="meta">{s.source || sourceLabel({ source: "", url: s.url, type: "article" })} <ExternalLink size={12} aria-hidden="true" /></span>
                     </a>
                   </li>
@@ -142,9 +165,14 @@ export default function ArticlePage() {
         <div className="article-wait" aria-busy={data?.status !== "failed"}>
           <header className="article-head">
             <p className="eyebrow">{item ? sourceLabel(item) : "Go deeper"}</p>
-            <h1>{item?.title ?? "Preparing your article"}</h1>
-            {item?.about && <p className="article-sub">{item.about}</p>}
+            <title>{`${clean(item?.title) || "Preparing article"} · Primer`}</title>
+            <h1>{clean(item?.title) || "Preparing your article"}</h1>
+            {item?.about && <p className="article-sub">{clean(item.about)}</p>}
           </header>
+          {item && data?.status !== "failed" && (
+            <SlidePlayer slides={interimSlides(item)} flow={cleanAll(Array.isArray(item.flow) ? item.flow : [])} scene={null}
+              title={clean(item.title)} note="Preview from this card. The full slideshow arrives with the article." />
+          )}
           {problem === "cap" ? (
             <div className="error-box" role="alert"><p>Today&apos;s limit for new deep dives is reached. Articles already written still open.</p></div>
           ) : data?.status === "failed" ? (

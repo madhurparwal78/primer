@@ -5,6 +5,8 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowRight, Briefcase, ChevronRight, Loader2, SlidersHorizontal } from "lucide-react";
 import type { ContentType, Level } from "@/lib/types";
+import { clean } from "@/components/text";
+import { friendlyError, plural } from "@/components/format";
 
 interface GoalRow { id: string; title: string; level: string; itemCount: number; lastRunStatus: string | null }
 
@@ -52,7 +54,7 @@ export default function Home() {
       const r = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
       const d = (await r.json().catch(() => ({}))) as { id?: string; error?: string };
       if (r.ok && d.id) { router.push(`/goals/${d.id}`); return; }
-      setError(d.error ?? "That did not work. Check the text and try again.");
+      setError(friendlyError(d.error, "That did not work. Check the text and try again."));
     } catch {
       setError("Could not reach the server. Is it running?");
     }
@@ -61,13 +63,11 @@ export default function Home() {
 
   function create(e: React.FormEvent) {
     e.preventDefault();
-    if (title.trim().length < 3) { setError("Tell me a little more: at least 3 characters."); return; }
-    post("/api/goals", { title: title.trim(), level, minutesPerDay: minutes, formats: formats.length ? formats : FORMATS.map((f) => f.value), autoResearch: true }, "goal");
+    post("/api/goals", { title: title.trim(), level, minutesPerDay: Math.min(240, Math.max(5, Math.round(minutes) || 15)), formats: formats.length ? formats : FORMATS.map((f) => f.value), autoResearch: true }, "goal");
   }
   function createFromJob(e: React.FormEvent) {
     e.preventDefault();
-    if (jobText.trim().length < 50) { setError("Paste at least 50 characters of the job description."); return; }
-    post("/api/goals/from-job", { jobText: jobText.trim(), level, minutesPerDay: minutes }, "job");
+    post("/api/goals/from-job", { jobText: jobText.trim(), level, minutesPerDay: Math.min(240, Math.max(5, Math.round(minutes) || 15)) }, "job");
   }
   const toggle = (f: ContentType) => setFormats((fs) => (fs.includes(f) ? fs.filter((x) => x !== f) : [...fs, f]));
 
@@ -80,7 +80,8 @@ export default function Home() {
         <form className="ask-form" onSubmit={create}>
           <label htmlFor="goal-title" className="sr-only">What do you want to learn?</label>
           <input id="goal-title" className="ask-input" data-testid="goal-title-input" value={title} autoComplete="off" enterKeyHint="go"
-            onChange={(e) => setTitle(e.target.value)} maxLength={200} placeholder="Bread, battles, chords or code…" />
+            onChange={(e) => setTitle(e.target.value)} required minLength={3} maxLength={200} placeholder="Bread, battles, chords or code…"
+            title="At least 3 characters" />
           <button className="ask-go" type="submit" data-testid="create-goal" disabled={busy !== ""} aria-label="Start learning">
             {busy === "goal" ? <Loader2 size={22} className="spin" aria-hidden="true" /> : <ArrowRight size={22} aria-hidden="true" />}
           </button>
@@ -108,11 +109,11 @@ export default function Home() {
               <label className="field">
                 <span>Minutes per day</span>
                 <input data-testid="goal-minutes" type="number" inputMode="numeric" min={5} max={240} value={minutes}
-                  onChange={(e) => setMinutes(Number(e.target.value))} />
+                  onChange={(e) => setMinutes(Number(e.target.value))} required />
               </label>
             </div>
             <fieldset className="formats">
-              <legend>Include</legend>
+              <legend>Include <span className="muted">({formats.length === 0 || formats.length === FORMATS.length ? "all formats" : plural(formats.length, "format")})</span></legend>
               {FORMATS.map((f) => (
                 <label key={f.value} className="toggle">
                   <input type="checkbox" data-testid={`format-${f.value}`} checked={formats.includes(f.value)} onChange={() => toggle(f.value)} />
@@ -126,7 +127,7 @@ export default function Home() {
               <p className="muted">Paste a job posting. Research turns its required skills into topics, plus interview questions to practice.</p>
               <label className="sr-only" htmlFor="job-text">Job description</label>
               <textarea id="job-text" data-testid="job-text-input" value={jobText} onChange={(e) => setJobText(e.target.value)}
-                rows={6} maxLength={20000} placeholder="Responsibilities, required skills, nice-to-haves…" />
+                rows={6} required minLength={50} maxLength={20000} title="At least 50 characters" placeholder="Responsibilities, required skills, nice-to-haves…" />
               <div className="row">
                 <span className="meta">{jobText.trim().length.toLocaleString("en-US")} / 20,000</span>
                 <button className="btn" type="submit" data-testid="create-job-goal" disabled={busy !== ""}>
@@ -154,9 +155,9 @@ export default function Home() {
             {goals.map((g) => (
               <li key={g.id} data-testid="goal-item">
                 <Link href={`/goals/${g.id}`} className="goal-row">
-                  <span className="goal-row-title">{g.title}</span>
+                  <span className="goal-row-title">{clean(g.title)}</span>
                   <span className="meta">
-                    {g.lastRunStatus === "running" || g.lastRunStatus === "queued" ? "Preparing" : `${g.itemCount} cards`}
+                    {g.lastRunStatus === "running" || g.lastRunStatus === "queued" ? "Preparing" : plural(g.itemCount, "card")}
                   </span>
                   <ChevronRight size={18} aria-hidden="true" />
                 </Link>

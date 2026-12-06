@@ -1,3 +1,4 @@
+import { cleanTitle, isBlockedUrl, stripEmoji } from "@/lib/rag";
 import { q, toVec } from "@/lib/db";
 import { embed } from "@/lib/embed";
 import { canonicalUrl } from "@/lib/url";
@@ -15,6 +16,11 @@ export async function syncCurated(): Promise<number> {
       console.warn(`[curated-sync] ${src.repo}/${src.path} failed:`, e);
       continue;
     }
+    // Clean titles; links whose text is only a fragment ("· 2.") or from a blocked domain are skipped.
+    items = items.flatMap((it) => {
+      const title = cleanTitle(it.title);
+      return title && !isBlockedUrl(it.url) ? [{ ...it, title }] : [];
+    });
     for (let i = 0; i < items.length; i += 100) {
       const batch = items.slice(i, i + 100);
       const vecs = await embed(batch.map((it) => `${it.title} ${it.text}`));
@@ -27,10 +33,10 @@ export async function syncCurated(): Promise<number> {
         [
           batch.map((it) => it.type),
           batch.map((it) => canonicalUrl(it.url)),
-          batch.map((it) => it.title),
-          batch.map((it) => it.text),
+          batch.map((it) => stripEmoji(it.title)),
+          batch.map((it) => stripEmoji(it.text)),
           batch.map((it) => it.source),
-          batch.map((it) => it.topicHint ?? null),
+          batch.map((it) => (it.topicHint ? stripEmoji(it.topicHint) : null)),
           batch.map((it) => it.license ?? null),
           batch.map((it) => it.attribution ?? null),
           vecs.map(toVec),
@@ -62,7 +68,7 @@ export async function sync3b1b(): Promise<number> {
      SELECT 'video', t.url, t.id, t.title, '3Blue1Brown animated explainer: ' || t.title, 'youtube:3b1b', t.topic, 0.9, true, '3Blue1Brown', t.emb::vector
        FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[]) AS t(url, id, title, topic, emb)
      ON CONFLICT (canonical_url) DO NOTHING RETURNING id`,
-    [videos.map((v) => v.url), videos.map((v) => v.externalId!), videos.map((v) => v.title), videos.map((v) => v.topicHint ?? null), vecs.map(toVec)],
+    [videos.map((v) => v.url), videos.map((v) => v.externalId!), videos.map((v) => stripEmoji(v.title)), videos.map((v) => (v.topicHint ? stripEmoji(v.topicHint) : null)), vecs.map(toVec)],
   );
   return rows.length;
 }

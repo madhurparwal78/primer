@@ -8,13 +8,14 @@ import { describe, it, expect, beforeAll, afterAll, vi, afterEach } from "vitest
 import { PgBoss } from "pg-boss";
 import { q, pool, LOCAL_USER } from "@/lib/db";
 import { runResearch } from "@/lib/research/pipeline";
-import { stopBoss } from "@/lib/research/enqueue";
+import { REAP_STALE_JOBS_SQL, stopBoss } from "@/lib/research/enqueue";
 import { renderAnimation } from "@/lib/animate";
 import { runDeepDive } from "@/lib/research/deepdive-job";
 import { GET as videoRoute } from "@/app/api/animations/[id]/video/route";
 import { GET as getDeep, POST as postDeep } from "@/app/api/items/[id]/deepdive/route";
 import { POST as postGoal } from "@/app/api/goals/route";
 import { GET as getGoal } from "@/app/api/goals/[id]/route";
+import { getFeed } from "@/lib/feed";
 import type { DeepDive, RawItem, ResearchTrace, StoredTopic } from "@/lib/types";
 
 const TAG = "zltest"; // constant: fresh primer_test DB per run; hash embeddings see the same tokens every run
@@ -227,7 +228,7 @@ describe("deep dive", () => {
     const b = await postDeep(new Request("http://t", json()), ctx(itemA));
     expect([b.status, await b.json()]).toEqual([202, { status: "queued" }]);
     expect(send).toHaveBeenCalledTimes(1);
-    expect(send).toHaveBeenCalledWith("deepdive", { itemId: itemA }, { retryLimit: 0, expireInSeconds: 1800 });
+    expect(send).toHaveBeenCalledWith("deepdive", { itemId: itemA }, { retryLimit: 0, expireInSeconds: 1800, priority: 10 });
   });
 
   it("worker: grounded article with citations only to sources, no URLs, sanitized mermaid, topic scene reused", async () => {
@@ -240,12 +241,20 @@ describe("deep dive", () => {
     expect(a.markdown).not.toMatch(/https?:|example\.com|Purple elephants|\[9\]/);
     expect(a.markdown).toContain("the docs");
     expect([...a.markdown.matchAll(/\[(\d+)\]/g)].every((m) => Number(m[1]) <= a.sources.length)).toBe(true);
-    expect(a.sources[0]).toMatchObject({ n: 1, source: "fixture" });
+    expect(a.sources[0]).toMatchObject({ n: 1, source: "example.test" }); // publisher label, never a connector name
     expect(a.sources.length).toBeGreaterThan(1); // related items via pgvector
     expect(a.mermaid).toBe("flowchart LR\n  A[Start here]\n  B[Read docs]\n  C[Done]\n  A --> B\n  B -->|then| C");
     expect(a.scene?.steps.length).toBeGreaterThan(0);
     expect(a.readMinutes).toBeGreaterThanOrEqual(1);
     expect(a.videos).toEqual([]);
+    // slides: the mock's 4 grounded slides survive (emoji stripped), the ungrounded one is dropped
+    expect(a.slides.map((x) => x.title).slice(0, 4)).toEqual(["Part 1", "Part 2", "Part 3", "Part 4"]);
+    expect(a.slides).toHaveLength(5); // 4 good LLM slides topped up to the contract's minimum with a section slide
+    expect(a.slides[4]).toMatchObject({ title: "Why it matters", visual: "none" });
+    expect(a.slides.flatMap((x) => x.points).join(" ")).not.toMatch(/Purple elephants/);
+    expect(a.slides[0]).toMatchObject({ visual: "flow", focus: 0 });
+    expect(a.flow).toHaveLength(3);
+    expect(a.videoUrl).toBeNull();
     // cached: POST after ready stays ready without a new job
     send.mockClear();
     expect(await (await postDeep(new Request("http://t", json()), ctx(itemA))).json()).toEqual({ status: "ready" });
@@ -255,6 +264,86 @@ describe("deep dive", () => {
   it("DEEPDIVE_DAILY_CAP ⇒ 429", async () => {
     const res = await withEnv({ DEEPDIVE_DAILY_CAP: "1" }, () => postDeep(new Request("http://t", json()), ctx(itemB)));
     expect(res.status).toBe(429);
+  });
+
+  it("topic without a scene: the job generates one (extra call) and, with the animator, renders an article video", async () => {
+    const goalId = await goal(`${TAG}v1 ${TAG}v2`);
+    await withEnv({ MAX_ANIMATIONS: "0" }, () => research(goalId, { fetchers: { arxiv: fixture(), hn: none, youtube: none, searxng: none, wikipedia: none } }));
+    expect(await q(`SELECT 1 FROM animations WHERE goal_id = $1`, [goalId])).toHaveLength(0);
+    const [{ id: itemId }] = await q<{ id: string }>(
+      `SELECT gi.item_id AS id FROM goal_items gi JOIN content_items ci ON ci.id = gi.item_id WHERE gi.goal_id = $1 ORDER BY ci.canonical_url LIMIT 1`, [goalId]);
+    await withEnv({ DEEPDIVE_DAILY_CAP: "100" }, () => postDeep(new Request("http://t", json()), ctx(itemId)));
+    send.mockClear();
+    await withEnv({ ANIMATOR_URL: "http://animator.test" }, () => runDeepDive(itemId));
+    const r = await (await getDeep(new Request("http://t"), ctx(itemId))).json() as { status: string; article: DeepDive };
+    expect(r.status).toBe("ready");
+    expect(r.article.scene?.steps.length).toBeGreaterThan(0); // generated for the article
+    expect(r.article.videoUrl).toBeNull();
+    const [anim] = await q<{ id: string; goal_id: string | null; render_status: string; manim_code: string | null; manim_request: string }>(
+      `SELECT id, goal_id, render_status, manim_code, manim_request FROM animations WHERE item_id = $1`, [itemId]);
+    expect(anim).toMatchObject({ goal_id: null, render_status: "queued", manim_code: null });
+    expect(anim.manim_request).toMatch(/^\[\[MANIM\]\]\nTopic: /);
+    expect(send).toHaveBeenCalledWith("animate", { animationId: anim.id }, { retryLimit: 0, expireInSeconds: 1800 });
+    // render job writes the code itself (article rows are queued without it), then the GET resolves videoUrl live
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112]), { status: 200 })));
+    await withEnv({ ANIMATOR_URL: "http://animator.test" }, () => renderAnimation(anim.id));
+    const after = await (await getDeep(new Request("http://t"), ctx(itemId))).json() as { article: DeepDive };
+    expect(after.article.videoUrl).toBe(`/api/animations/${anim.id}/video`);
+    expect((await q<{ manim_code: string }>(`SELECT manim_code FROM animations WHERE id = $1`, [anim.id]))[0].manim_code).toMatch(/class Explainer\(Scene\)/);
+    // the feed's topic animations never include article-level rows
+    expect((await getFeed(goalId)).some((c) => c.kind === "animation")).toBe(false);
+  });
+});
+
+describe("stale job reaper", () => {
+  it("fails deep dives / renders orphaned by a dead worker, leaves fresh and queued ones alone", async () => {
+    const goalId = await goal(`${TAG}x1 ${TAG}x2`);
+    await research(goalId, { fetchers: { arxiv: fixture(), hn: none, youtube: none, searxng: none, wikipedia: none } });
+    const items = (await q<{ id: string }>(`SELECT item_id AS id FROM goal_items WHERE goal_id = $1 ORDER BY item_id LIMIT 3`, [goalId])).map((r) => r.id);
+    await q(`INSERT INTO deepdives (item_id, status, updated_at) VALUES ($1, 'running', now() - interval '2 hours'), ($2, 'running', now()), ($3, 'queued', now() - interval '2 hours')`, items);
+    const scene = JSON.stringify({ title: "t", elements: [], steps: [] });
+    const [old] = await q<{ id: string }>(`INSERT INTO animations (item_id, topic, title, scene, render_status, claimed_at) VALUES ($1, 't', 't', $2, 'rendering', now() - interval '2 hours') RETURNING id`, [items[0], scene]);
+    const [fresh] = await q<{ id: string }>(`INSERT INTO animations (item_id, topic, title, scene, render_status, claimed_at, created_at) VALUES ($1, 't', 't', $2, 'rendering', now(), now() - interval '3 hours') RETURNING id`, [items[1], scene]);
+    for (const sql of REAP_STALE_JOBS_SQL) await q(sql);
+    const dd = await q<{ item_id: string; status: string }>(`SELECT item_id, status FROM deepdives WHERE item_id = ANY($1::uuid[])`, [items]);
+    expect(Object.fromEntries(dd.map((r) => [r.item_id, r.status]))).toEqual({ [items[0]]: "failed", [items[1]]: "running", [items[2]]: "queued" });
+    const an = await q<{ id: string; render_status: string }>(`SELECT id, render_status FROM animations WHERE id = ANY($1::uuid[])`, [[old.id, fresh.id]]);
+    expect(Object.fromEntries(an.map((r) => [r.id, r.render_status]))).toEqual({ [old.id]: "failed", [fresh.id]: "rendering" });
+  });
+});
+
+describe("pre-generated deep dives", () => {
+  it("research queues DEEPDIVE_PREGEN articles in feed order at low priority; not counted by the on-demand cap", async () => {
+    const goalId = await goal(`${TAG}w1 ${TAG}w2 ${TAG}w3`);
+    send.mockClear();
+    const run = await withEnv({ DEEPDIVE_PREGEN: "8" }, () => research(goalId, { fetchers: { arxiv: fixture(), hn: none, youtube: none, searxng: none, wikipedia: none } }));
+    expect(run.trace.deepdivesQueued).toBe(8);
+    const sends = send.mock.calls.filter((c) => c[0] === "deepdive") as unknown as [string, { itemId: string }, { priority: number }][];
+    expect(sends).toHaveLength(8);
+    expect(sends.every((c) => c[2].priority === 0)).toBe(true);
+    const ids = sends.map((c) => c[1].itemId);
+    expect(new Set(ids).size).toBe(8);
+    const rows = await q<{ item_id: string; pregen: boolean; status: string }>(`SELECT item_id, pregen, status FROM deepdives WHERE item_id = ANY($1::uuid[])`, [ids]);
+    expect(rows.every((r) => r.pregen && r.status === "queued")).toBe(true);
+    // the last sends are the next not-yet-queued items of the final feed, in its order
+    const feedIds = (await getFeed(goalId, () => 0.5)).flatMap((c) => (c.kind === "item" ? [c.item.id] : []));
+    const firstWave = new Set(ids.slice(0, 4));
+    expect(ids.slice(4)).toEqual(feedIds.filter((id) => !firstWave.has(id)).slice(0, 4));
+    expect((await (await getGoal(new Request("http://t"), ctx(goalId))).json()).deepdives).toEqual({ ready: 0, pending: 8 });
+
+    // on-demand: a pregen-queued item is re-sent at priority 10 (jumps the queue); a new item is not blocked by pregen rows
+    send.mockClear();
+    const res = await withEnv({ DEEPDIVE_DAILY_CAP: "1" }, () => postDeep(new Request("http://t", json()), ctx(ids[7])));
+    expect([res.status, await res.json()]).toEqual([202, { status: "queued" }]);
+    expect(send).toHaveBeenCalledWith("deepdive", { itemId: ids[7] }, { retryLimit: 0, expireInSeconds: 1800, priority: 10 });
+    const other = feedIds.find((id) => !ids.includes(id))!;
+    await q(`DELETE FROM deepdives WHERE NOT pregen`); // only pregen rows exist in the last 24h
+    expect((await withEnv({ DEEPDIVE_DAILY_CAP: "1" }, () => postDeep(new Request("http://t", json()), ctx(other)))).status).toBe(202);
+
+    // the worker finishes one ⇒ ready count moves; running a second time is a no-op (claim)
+    await runDeepDive(ids[0]);
+    await runDeepDive(ids[0]);
+    expect((await (await getGoal(new Request("http://t"), ctx(goalId))).json()).deepdives).toMatchObject({ ready: 1 });
   });
 });
 
@@ -267,7 +356,7 @@ describe("goals API", () => {
     expect(send).toHaveBeenCalledWith("research", { runId: a.runId }, expect.any(Object));
     expect(await (await create({ title: `${TAG} auto two`, autoResearch: false })).json()).toEqual({ id: expect.any(String), runId: null });
     const c = await withEnv({ RESEARCH_DAILY_CAP: "0" }, async () => (await create({ title: `${TAG} auto three` })).json());
-    expect(c).toMatchObject({ id: expect.any(String), runId: null, researchError: "Daily research limit reached." });
+    expect(c).toMatchObject({ id: expect.any(String), runId: null, researchError: "You've reached today's research limit. Try again tomorrow." });
   });
 
   it("ready = at least 5 linked items (usable mid-run)", async () => {

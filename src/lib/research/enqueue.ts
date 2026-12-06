@@ -6,12 +6,24 @@ import type { ResearchProgress } from "@/lib/types";
 const g = globalThis as typeof globalThis & { __primerBoss?: Promise<PgBoss> };
 
 /** Active runs older than the job expiry can never finish (send failed / worker crashed): free the goal. */
-export const REAP_STALE_RUNS_SQL = `UPDATE research_runs SET status = 'failed', error = 'worker lost', finished_at = now()
+export const REAP_STALE_RUNS_SQL = `UPDATE research_runs SET status = 'failed', error = 'Research was interrupted. Try again.', error_detail = 'worker lost', finished_at = now()
   WHERE status IN ('queued', 'running') AND created_at < now() - interval '1 hour'`;
+
+/**
+ * Deep dives / renders claimed by a worker that died (container recreated mid-job) never finish: past the jobs' 30 min
+ * expiry they are failed so a later request (or pregen) can retry them. Queued rows are left alone (their job waits).
+ */
+export const REAP_STALE_JOBS_SQL = [
+  `UPDATE deepdives SET status = 'failed', error = 'Couldn''t write this article right now. Try again in a few minutes.', error_detail = 'worker lost', updated_at = now()
+    WHERE status = 'running' AND updated_at < now() - interval '40 minutes'`,
+  `UPDATE animations SET render_status = 'failed', render_error = 'worker lost'
+    WHERE render_status = 'rendering' AND claimed_at < now() - interval '40 minutes'`,
+];
 
 export function getBoss(): Promise<PgBoss> {
   g.__primerBoss ??= (async () => {
-    const boss = new PgBoss(config.DATABASE_URL);
+    // 30 s connect timeout: tolerate CPU-heavy stretches (local embeddings, reranker) in the same worker process.
+    const boss = new PgBoss({ connectionString: config.DATABASE_URL, connectionTimeoutMillis: 30_000 });
     boss.on("error", (e) => console.error("[pg-boss]", e));
     await boss.start();
     for (const name of ["research", "animate", "deepdive"]) await boss.createQueue(name); // pg-boss v10+: queues must exist
@@ -26,8 +38,8 @@ export async function stopBoss(): Promise<void> {
   if (p) await (await p).stop();
 }
 
-type Refused = { error: string; status: 409 | 429 };
-const BUSY: Refused = { error: "Research is already running for this goal.", status: 409 };
+type Refused = { error: string; code: string; status: 409 | 429 };
+const BUSY: Refused = { error: "Research is already running for this goal.", code: "research_running", status: 409 };
 
 export async function requestResearch(goalId: string): Promise<{ runId: string } | Refused> {
   const client = await pool.connect();
@@ -45,13 +57,17 @@ export async function requestResearch(goalId: string): Promise<{ runId: string }
             AND finished_at > now() - make_interval(mins => $2::int) LIMIT 1`,
         [goalId, config.RESEARCH_COOLDOWN_MIN],
       );
-      if (recent.rowCount) return { error: `Please wait ${config.RESEARCH_COOLDOWN_MIN} minutes between research runs.`, status: 429 };
+      if (recent.rowCount) {
+        return { error: `This goal was just researched. Try again in ${config.RESEARCH_COOLDOWN_MIN} minutes.`, code: "research_cooldown", status: 429 };
+      }
       const cap = await client.query<{ n: number }>(
         `SELECT count(*)::int AS n FROM research_runs r JOIN goals g ON g.id = r.goal_id
           WHERE g.user_id = $1 AND r.created_at > now() - interval '24 hours'`,
         [LOCAL_USER],
       );
-      if (cap.rows[0].n >= config.RESEARCH_DAILY_CAP) return { error: "Daily research limit reached.", status: 429 };
+      if (cap.rows[0].n >= config.RESEARCH_DAILY_CAP) {
+        return { error: "You've reached today's research limit. Try again tomorrow.", code: "daily_limit", status: 429 };
+      }
       return null;
     })();
     if (refused) {
@@ -78,10 +94,53 @@ export async function requestResearch(goalId: string): Promise<{ runId: string }
     // One attempt only (a retry would re-spend the LLM budget); expiry matches the 1h stale-run reaper.
     await (await getBoss()).send("research", { runId }, { retryLimit: 0, expireInSeconds: 3600 });
   } catch (e) {
-    await q(`UPDATE research_runs SET status = 'failed', error = $2, finished_at = now() WHERE id = $1`, [
-      runId, `enqueue failed: ${e instanceof Error ? e.message : String(e)}`,
+    await q(`UPDATE research_runs SET status = 'failed', error = $2, error_detail = $3, finished_at = now() WHERE id = $1`, [
+      runId, "Couldn't start research right now. Try again in a minute.", `enqueue failed: ${e instanceof Error ? e.message : String(e)}`,
     ]);
     throw e;
   }
   return { runId };
+}
+
+/** Goal creation with autoResearch: the goal exists either way; a refused or failed enqueue is reported, not fatal. */
+export async function startResearch(goalId: string): Promise<{ runId: string | null; researchError?: string }> {
+  try {
+    const r = await requestResearch(goalId);
+    return "runId" in r ? { runId: r.runId } : { runId: null, researchError: r.error };
+  } catch (e) {
+    console.error("[research] enqueue failed:", e);
+    return { runId: null, researchError: "Couldn't start research right now. Try again in a minute." };
+  }
+}
+
+/**
+ * Where a queued/running run stands: runs ahead of it (one worker processes them in creation order), the goal it waits
+ * behind, and an ETA from the median of the last 20 finished runs.
+ */
+export async function queueInfo(runId: string): Promise<{ queuePosition?: number; queuedBehind?: string; etaSeconds?: number }> {
+  const [r] = await q<{ status: string; created_at: Date; started_at: Date | null }>(
+    `SELECT status, created_at, started_at FROM research_runs WHERE id = $1`, [runId]);
+  if (!r) return {};
+  const [{ median }] = await q<{ median: number | null }>(
+    `SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM finished_at - started_at))::float8 AS median
+       FROM (SELECT finished_at, started_at FROM research_runs WHERE status = 'succeeded' AND started_at IS NOT NULL
+              ORDER BY finished_at DESC LIMIT 20) x`,
+  );
+  const typical = median ?? 600;
+  if (r.status === "running") {
+    return { queuePosition: 0, etaSeconds: Math.max(30, Math.round(typical - (Date.now() - (r.started_at ?? r.created_at).getTime()) / 1000)) };
+  }
+  const ahead = await q<{ title: string; status: string; started_at: Date | null }>(
+    `SELECT g.title, r.status, r.started_at FROM research_runs r JOIN goals g ON g.id = r.goal_id
+      WHERE r.status IN ('queued', 'running') AND r.created_at < $1 ORDER BY r.created_at`,
+    [r.created_at],
+  );
+  const runningLeft = ahead.filter((a) => a.status === "running")
+    .reduce((t, a) => t + Math.max(30, typical - (Date.now() - (a.started_at?.getTime() ?? Date.now())) / 1000), 0);
+  const waitingAhead = ahead.filter((a) => a.status === "queued").length;
+  return {
+    queuePosition: ahead.length + 1,
+    ...(ahead.length ? { queuedBehind: ahead.at(-1)!.title } : {}),
+    etaSeconds: Math.round(runningLeft + (waitingAhead + 1) * typical),
+  };
 }

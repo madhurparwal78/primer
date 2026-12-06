@@ -35,11 +35,11 @@ try {
     const stage = await page.getByTestId("research-progress").getAttribute("data-stage", { timeout: 500 }).catch(() => null);
     if (stage && stages.at(-1) !== stage) stages.push(stage);
     if (await page.getByTestId("research-msg").isVisible()) { outcome = `refused: ${await page.getByTestId("research-msg").textContent()}`; break; }
-    if (/succeeded|failed/i.test((await page.getByTestId("run-status").textContent().catch(() => "")) ?? "")) { outcome = "done"; break; }
+    if (/succeeded|failed/i.test((await page.getByTestId("run-status").first().getAttribute("data-state").catch(() => "")) ?? "")) { outcome = "done"; break; }
   }
   ok(outcome === "done", `research accepted (${outcome})`);
   ok(stages.length >= 2, `progress tracker visible and data-stage changed (${stages.join(" > ")})`);
-  const status = await page.getByTestId("run-status").textContent();
+  const status = await page.getByTestId("run-status").first().getAttribute("data-state");
   ok(/succeeded/i.test(status ?? ""), `research run succeeded (${status?.trim()})`);
   await page.screenshot({ path: `${SHOTS}/e2e-goal.png`, fullPage: true });
 
@@ -94,6 +94,7 @@ try {
     await page.waitForTimeout(400);
   }
   ok(await onScreen(page.getByTestId("session-end")), "feed ends on purpose with a session-end card");
+  ok(await page.getByTestId("session-end").getByTestId("review-btn").isVisible(), "session end offers Review again");
 
   // 4b. Go deeper: the article is generated on first open (worker + LLM), then rendered with sources.
   const goalPath = new URL(page.url()).pathname.replace(/\/feed$/, "");
@@ -101,6 +102,11 @@ try {
   await page.getByTestId("article-title").waitFor({ timeout: 480_000 });
   ok((await page.getByTestId("article-body").textContent())?.length > 200, `deep-dive article rendered (${(await page.getByTestId("article-title").textContent())?.trim()})`);
   ok(await page.getByTestId("article-sources").isVisible(), "article lists its sources");
+  await page.getByTestId("watch-player").waitFor();
+  const firstSlide = await page.getByTestId("slide-title").textContent();
+  await page.getByTestId("slide-next").click();
+  ok((await page.getByTestId("slide-title").textContent()) !== firstSlide, "Watch slideshow advances with Next");
+  ok(!/\p{Extended_Pictographic}/u.test(await page.evaluate(() => document.body.innerText)), "no emoji in the article");
   await page.screenshot({ path: `${SHOTS}/e2e-article.png`, fullPage: true });
   ok(quizzed, "a recall quiz appeared in the feed and was answered");
   await page.screenshot({ path: `${SHOTS}/e2e-end.png` });

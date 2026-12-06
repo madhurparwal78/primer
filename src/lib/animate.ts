@@ -93,7 +93,7 @@ export const condenseTraceback = (s: string, max = 1500) =>
   s.split("\n").map((l) => l.replace(/[│╭╮╰╯─┃━┏┓┗┛]+/g, " ").replace(/\s+/g, " ").trim()).filter(Boolean).join("\n").slice(-max);
 
 /** At least half the captions must share a non-stopword term with the facts the scene was built from. */
-const groundedScene = (scene: Scene, facts: string) => {
+export const groundedScene = (scene: Scene, facts: string) => {
   const src = terms(facts);
   return scene.steps.filter((s) => lexicalMatch(src, s.caption)).length * 2 >= scene.steps.length;
 };
@@ -170,9 +170,12 @@ export async function createTopicAnimations(ctx: {
   }
 }
 
-/** Spend one LLM call from the originating run's budget (atomic); false when exhausted or no run. */
-async function reserveLlmCall(runId: string | null): Promise<boolean> {
-  if (!runId) return false;
+/**
+ * Spend one LLM call from the originating run's budget (atomic); false when exhausted. Article animations (no run) are
+ * bounded by the job's own limits instead (1 code call + at most 2 fixes, per on-demand/pregen deep dive).
+ */
+async function reserveLlmCall(runId: string | null, article: boolean): Promise<boolean> {
+  if (!runId) return article;
   const r = await q(`UPDATE research_runs SET llm_calls = llm_calls + 1 WHERE id = $1 AND llm_calls < $2 RETURNING 1`, [runId, config.MAX_LLM_CALLS]);
   return r.length > 0;
 }
@@ -186,18 +189,31 @@ const lastLine = (s: string) => s.trim().split("\n").filter(Boolean).at(-1) ?? "
  * the run's budget. 503 (busy) waits and tries again without an LLM call.
  */
 export async function renderAnimation(animationId: string, opts: { busyWaitMs?: number } = {}): Promise<void> {
-  const [row] = await q<{ manim_code: string | null; manim_request: string | null; run_id: string | null; topic: string }>(
-    `UPDATE animations SET render_status = 'rendering', render_error = NULL WHERE id = $1 AND render_status = 'queued'
-     RETURNING manim_code, manim_request, run_id, topic`,
+  const [row] = await q<{ manim_code: string | null; manim_request: string | null; run_id: string | null; item_id: string | null; topic: string }>(
+    `UPDATE animations SET render_status = 'rendering', render_error = NULL, claimed_at = now() WHERE id = $1 AND render_status = 'queued'
+     RETURNING manim_code, manim_request, run_id, item_id, topic`,
     [animationId],
   );
   if (!row) return;
   const fail = (error: string) =>
     q(`UPDATE animations SET render_status = 'failed', render_error = $2 WHERE id = $1`, [animationId, error.slice(-2000)]); // tail = the exception
-  if (!config.ANIMATOR_URL || !row.manim_code) return void (await fail("animator not configured"));
+  if (!config.ANIMATOR_URL || (!row.manim_code && !row.manim_request)) return void (await fail("animator not configured"));
   const { system, fewShot, retry } = manimProtocol();
+  const request = row.manim_request ?? `[[MANIM]]\nTopic: ${row.topic}.`;
   let code = row.manim_code;
-  const convo: ModelMessage[] = [...fewShot, { role: "user", content: row.manim_request ?? `[[MANIM]]\nTopic: ${row.topic}.` }, { role: "assistant", content: fence(code) }];
+  if (!code) {
+    // Article animations are queued with only the request: write the code here, in the job (keeps the article fast).
+    let raw: string | null = null;
+    try {
+      raw = extractManim((await llmText(system, [...fewShot, { role: "user", content: request }])).text);
+    } catch (e) {
+      return void (await fail(e instanceof Error ? e.message : String(e)));
+    }
+    code = raw && lintManim(raw);
+    if (!code) return void (await fail("code generation returned no Explainer scene"));
+    await q(`UPDATE animations SET manim_code = $2 WHERE id = $1`, [animationId, code]);
+  }
+  const convo: ModelMessage[] = [...fewShot, { role: "user", content: request }, { role: "assistant", content: fence(code) }];
   let retries = 0;
   let busy = 0;
   let previous = "";
@@ -221,7 +237,7 @@ export async function renderAnimation(animationId: string, opts: { busyWaitMs?: 
       const err = (await res.json().catch(() => ({}))) as { error?: string; stderr_tail?: string };
       const message = condenseTraceback((res.status === 422 ? err.stderr_tail || err.error : err.error || err.stderr_tail) ?? `HTTP ${res.status}`);
       const repeated = lastLine(message) === lastLine(previous);
-      if ((res.status !== 400 && res.status !== 422) || retries >= 2 || repeated || !(await reserveLlmCall(row.run_id))) {
+      if ((res.status !== 400 && res.status !== 422) || retries >= 2 || repeated || !(await reserveLlmCall(row.run_id, !!row.item_id))) {
         return void (await fail(`${res.status}: ${message}${repeated ? "\n(same error repeated; stopped)" : ""}`));
       }
       previous = message;

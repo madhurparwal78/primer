@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
 import Link from "next/link";
 import { ArrowDown, ArrowUp, Download, Plus, X } from "lucide-react";
 
@@ -12,7 +12,24 @@ interface Resume {
   name: string; headline: string; email: string; phone: string; location: string;
   links: LinkItem[]; summary: string; experience: Entry[]; education: Edu[]; skills: string[]; projects: Project[];
 }
-interface GoalRow { id: string; title: string }
+interface GoalRow { id: string; title: string; isJob?: unknown }
+
+const VALIDATION: Record<string, string> = { email: "Enter an email like name@example.com.", url: "Enter a full link starting with https://" };
+
+/** Input that checks itself on blur (native email/url rules) and explains what is wrong inline. */
+function CheckedInput({ type, value, onChange, ...rest }: Omit<React.InputHTMLAttributes<HTMLInputElement>, "onChange"> & { value: string; onChange: (v: string) => void }) {
+  const [bad, setBad] = useState(false);
+  const id = useId();
+  const msg = typeof type === "string" ? VALIDATION[type] : undefined;
+  return (
+    <>
+      <input {...rest} type={type} value={value} aria-invalid={bad || undefined} aria-describedby={bad ? id : undefined}
+        onChange={(e) => { onChange(e.target.value); if (bad) setBad(!e.currentTarget.validity.valid); }}
+        onBlur={(e) => setBad(!!msg && !e.currentTarget.validity.valid)} />
+      {bad && msg && <span className="field-error" id={id}>{msg}</span>}
+    </>
+  );
+}
 type Match = { score: number; matched: string[]; missing: string[] };
 
 const EMPTY: Resume = { name: "", headline: "", email: "", phone: "", location: "", links: [], summary: "", experience: [], education: [], skills: [], projects: [] };
@@ -78,7 +95,7 @@ function Field({ label, value, onChange, type = "text", testid, placeholder, aut
   return (
     <label className="field">
       <span>{label}</span>
-      <input type={type} value={value} data-testid={testid} placeholder={placeholder} autoComplete={autoComplete} onChange={(e) => onChange(e.target.value)} />
+      <CheckedInput type={type} value={value} data-testid={testid} placeholder={placeholder} autoComplete={autoComplete} onChange={onChange} />
     </label>
   );
 }
@@ -169,13 +186,23 @@ export default function ResumePage() {
 
   useEffect(() => {
     fetch("/api/goals").then((x) => x.json()).then((d: { goals?: GoalRow[] }) => {
-      const list = d.goals ?? [];
+      const all = d.goals ?? [];
+      // Only goals built from a job description can be matched; older APIs without isJob fall back to the title prefix.
+      const list = all.some((g) => typeof g.isJob === "boolean") ? all.filter((g) => g.isJob === true) : all.filter((g) => /^prepare for/i.test(g.title));
       setGoals(list);
-      setGoalId((list.find((g) => /^prepare for/i.test(g.title)) ?? list[0])?.id ?? "");
+      setGoalId(list[0]?.id ?? "");
     }).catch(() => setGoals([]));
   }, []);
 
   const update = (patch: Partial<Resume>) => { setStatus("dirty"); setR((x) => ({ ...x, ...patch })); };
+  // Removing an entry is instant but reversible: a toast offers Undo for 8 seconds (autosave picks up either state).
+  const [undo, setUndo] = useState<{ label: string; prev: Resume } | null>(null);
+  const remove = (label: string, patch: Partial<Resume>) => { setUndo({ label, prev: r }); update(patch); };
+  useEffect(() => {
+    if (!undo) return;
+    const t = setTimeout(() => setUndo(null), 8000);
+    return () => clearTimeout(t);
+  }, [undo]);
 
   const save = useCallback(async (data: Resume) => {
     setStatus("saving");
@@ -220,7 +247,6 @@ export default function ResumePage() {
 
   return (
     <div className="resume-page">
-      <title>Resume · Primer</title>
       <div className="no-print">
         <h1>Resume</h1>
         <p className="lede">
@@ -255,9 +281,11 @@ export default function ResumePage() {
                   <div key={i} className="link-row">
                     <input aria-label={`Link ${i + 1} label`} placeholder="Portfolio" value={l.label}
                       onChange={(e) => update({ links: r.links.map((x, k) => (k === i ? { ...x, label: e.target.value } : x)) })} />
-                    <input aria-label={`Link ${i + 1} URL`} type="url" placeholder="https://" value={l.url}
-                      onChange={(e) => update({ links: r.links.map((x, k) => (k === i ? { ...x, url: e.target.value } : x)) })} />
-                    <button type="button" className="icon-btn danger" aria-label={`Remove link ${i + 1}`} onClick={() => update({ links: r.links.filter((_, k) => k !== i) })}><X size={18} aria-hidden="true" /></button>
+                    <span className="link-url">
+                      <CheckedInput aria-label={`Link ${i + 1} URL`} type="url" placeholder="https://" value={l.url}
+                        onChange={(v) => update({ links: r.links.map((x, k) => (k === i ? { ...x, url: v } : x)) })} />
+                    </span>
+                    <button type="button" className="icon-btn danger" aria-label={`Remove link ${i + 1}`} onClick={() => remove(l.label || "link", { links: r.links.filter((_, k) => k !== i) })}><X size={18} aria-hidden="true" /></button>
                   </div>
                 ))}
                 <button type="button" className="btn add" onClick={() => update({ links: [...r.links, { label: "", url: "" }] })}><Plus size={16} aria-hidden="true" /> Add link</button>
@@ -281,7 +309,7 @@ export default function ResumePage() {
                   <div key={i} className="entry" data-testid="resume-experience">
                     <EntryTools i={i} n={r.experience.length} label={label}
                       onMove={(d) => update({ experience: move(r.experience, i, d) })}
-                      onRemove={() => update({ experience: r.experience.filter((_, k) => k !== i) })} />
+                      onRemove={() => remove(label, { experience: r.experience.filter((_, k) => k !== i) })} />
                     <div className="grid-2">
                       <Field label="Job title" value={e.title} onChange={(title) => set({ title })} testid="resume-exp-title" />
                       <Field label="Company" value={e.company} onChange={(company) => set({ company })} testid="resume-exp-company" />
@@ -307,7 +335,7 @@ export default function ResumePage() {
                   <div key={i} className="entry">
                     <EntryTools i={i} n={r.education.length} label={label}
                       onMove={(d) => update({ education: move(r.education, i, d) })}
-                      onRemove={() => update({ education: r.education.filter((_, k) => k !== i) })} />
+                      onRemove={() => remove(label, { education: r.education.filter((_, k) => k !== i) })} />
                     <div className="grid-2">
                       <Field label="School" value={e.school} onChange={(school) => set({ school })} />
                       <Field label="Degree or course" value={e.degree} onChange={(degree) => set({ degree })} />
@@ -346,7 +374,7 @@ export default function ResumePage() {
                   <div key={i} className="entry">
                     <EntryTools i={i} n={r.projects.length} label={label}
                       onMove={(d) => update({ projects: move(r.projects, i, d) })}
-                      onRemove={() => update({ projects: r.projects.filter((_, k) => k !== i) })} />
+                      onRemove={() => remove(label, { projects: r.projects.filter((_, k) => k !== i) })} />
                     <div className="grid-2">
                       <Field label="Project name" value={p.name} onChange={(name) => set({ name })} />
                       <Field label="Link" type="url" value={p.url} onChange={(url) => set({ url })} placeholder="https://" />
@@ -372,7 +400,7 @@ export default function ResumePage() {
               {goals === null ? (
                 <p className="status" aria-busy="true">Loading goals…</p>
               ) : goals.length === 0 ? (
-                <p className="status">No goals yet. <Link href="/">Create one from a job description</Link> on the home page.</p>
+                <p className="status">No job goals yet. <Link href="/">Create one from a job description</Link> under More options on the home page.</p>
               ) : (
                 <>
                   <div className="match-row">
@@ -406,6 +434,12 @@ export default function ResumePage() {
               )}
             </section>
           </aside>
+        </div>
+      )}
+      {undo && (
+        <div className="toast no-print" role="status" data-testid="undo-toast">
+          <span>Removed {undo.label}.</span>
+          <button type="button" className="btn" onClick={() => { setStatus("dirty"); setR(undo.prev); setUndo(null); }} data-testid="undo-btn">Undo</button>
         </div>
       )}
     </div>

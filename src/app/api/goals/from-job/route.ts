@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { createGoalFromJob } from "@/lib/goals";
+import { readJson, route } from "@/lib/http";
+import { startResearch } from "@/lib/research/enqueue";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -8,11 +10,17 @@ const Body = z.object({
   jobText: z.string().trim().min(50).max(20_000),
   level: z.enum(["beginner", "intermediate", "advanced"]).optional(),
   minutesPerDay: z.number().int().min(5).max(240).optional(),
+  autoResearch: z.boolean().default(true),
 });
 
-export async function POST(req: Request) {
-  if (!req.headers.get("content-type")?.startsWith("application/json")) return Response.json({ error: "expected application/json" }, { status: 415 });
-  const parsed = Body.safeParse(await req.json().catch(() => null));
-  if (!parsed.success) return Response.json({ error: z.prettifyError(parsed.error) }, { status: 400 });
-  return Response.json({ id: await createGoalFromJob(parsed.data) }, { status: 201 });
-}
+export const POST = route(async (req: Request) => {
+  const body = await readJson(req, Body, {
+    jobText: "Paste the job description (at least 50 characters, at most 20,000).",
+    level: "Pick a level: beginner, intermediate or advanced.",
+    minutesPerDay: "Pick between 5 and 240 minutes.",
+  });
+  if ("response" in body) return body.response;
+  const { autoResearch, ...input } = body.data;
+  const id = await createGoalFromJob(input);
+  return Response.json({ id, ...(autoResearch ? await startResearch(id) : { runId: null }) }, { status: 201 });
+});

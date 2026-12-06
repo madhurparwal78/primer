@@ -1,4 +1,4 @@
-import { generateText, Output, type LanguageModel, type ModelMessage } from "ai";
+import { generateText, streamText, Output, type LanguageModel, type LanguageModelUsage, type ModelMessage } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
@@ -6,6 +6,7 @@ import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { createOllama } from "ollama-ai-provider-v2";
 import type { z } from "zod";
 import { config } from "./config";
+import { cliObject, cliText, isCliProvider } from "./cli-llm";
 import type { LlmUsage } from "./types";
 
 function mockJson(prompt: string): unknown {
@@ -75,6 +76,11 @@ function mockJson(prompt: string): unknown {
         "## Worked example", para(1), "## Common misconceptions", para(0), "## Key takeaways", para(1),
       ].join("\n\n"),
       mermaid: 'flowchart LR\n  A["Start (here)"] --> B[Read `docs`]\n  B -->|then| C{Done}',
+      flow: srcs.slice(0, 3).map((x) => `Read ${x.title}`).concat(srcs.length < 3 ? [`Review ${topic}`, `Apply ${topic}`].slice(0, 3 - srcs.length) : []),
+      slides: [
+        ...srcs.slice(0, 4).map((x, i) => ({ title: `Part ${i + 1} 🚀`, points: [x.text.slice(0, 100)], visual: i === 0 ? "flow" : "none", focus: 0 })),
+        { title: "Off topic", points: ["Purple elephants juggle neon violins"], visual: "none" }, // ungrounded: dropped
+      ],
     };
   }
   // [[REFLECT]]: one "Topic: <name> | failed: ..." line per thin topic → two new phrases each.
@@ -124,12 +130,37 @@ export function getModel(): LanguageModel {
     case "openai-compatible":
       return createOpenAICompatible({ name: "byok", baseURL: config.OPENAI_COMPATIBLE_BASE_URL ?? "", apiKey: config.OPENAI_COMPATIBLE_API_KEY })(id);
     case "mock": return mockModel();
+    case "claude-cli":
+    case "codex-cli":
+      throw new Error(`${config.LLM_PROVIDER} runs through its CLI (llmObject/llmText), not an AI SDK model`);
   }
 }
 
+// Local Ollama serves one request at a time. The worker runs research, deep-dive and animate jobs concurrently, so
+// requests queued inside Ollama and, being non-streaming, got no response headers until generation finished: Node's
+// fetch aborted them after 300 s ("Headers Timeout Error"). For Ollama we therefore (1) run one LLM call at a time per
+// process (FIFO) and (2) stream, so headers arrive with the first token. Hosted providers keep plain generateText.
+let llmChain: Promise<unknown> = Promise.resolve();
+const local = () => config.LLM_PROVIDER === "ollama";
+// Subscription CLIs are also run one at a time (plan rate limits; one process per call).
+function oneAtATime<T>(fn: () => Promise<T>): Promise<T> {
+  if (!local() && !isCliProvider(config.LLM_PROVIDER)) return fn();
+  const run = llmChain.then(fn, fn);
+  llmChain = run.catch(() => undefined);
+  return run;
+}
+const toUsage = (u: LanguageModelUsage): LlmUsage => ({ calls: 1, inputTokens: u.inputTokens ?? 0, outputTokens: u.outputTokens ?? 0 });
+
 export async function llmObject<T>(schema: z.ZodType<T>, system: string, prompt: string): Promise<{ output: T; usage: LlmUsage }> {
-  const r = await generateText({ model: getModel(), system, prompt, output: Output.object({ schema }), maxRetries: 1 });
-  return { output: r.output, usage: { calls: 1, inputTokens: r.usage.inputTokens ?? 0, outputTokens: r.usage.outputTokens ?? 0 } };
+  return oneAtATime(async () => {
+    if (isCliProvider(config.LLM_PROVIDER)) return cliObject(schema, system, prompt);
+    if (local()) {
+      const r = streamText({ model: getModel(), system, prompt, output: Output.object({ schema }), maxRetries: 1, onError: () => {} });
+      return { output: await r.output, usage: toUsage(await r.totalUsage) };
+    }
+    const r = await generateText({ model: getModel(), system, prompt, output: Output.object({ schema }), maxRetries: 1 });
+    return { output: r.output, usage: toUsage(r.usage) };
+  });
 }
 
 /** Plain-text multi-turn call (few-shot / retry conversations, e.g. Manim code). Worker only. */
@@ -141,6 +172,18 @@ export async function llmText(system: string, messages: ModelMessage[]): Promise
   const msgs = noThink && last?.role === "user" && typeof last.content === "string"
     ? [...messages.slice(0, -1), { ...last, content: `${last.content}\n/no_think` }]
     : messages;
-  const r = await generateText({ model: getModel(), system, messages: msgs, maxRetries: 1, providerOptions: { ollama: { think: false } } });
-  return { text: r.text.replace(/^[\s\S]*<\/think>/, "").trim(), usage: { calls: 1, inputTokens: r.usage.inputTokens ?? 0, outputTokens: r.usage.outputTokens ?? 0 } };
+  return oneAtATime(async () => {
+    if (isCliProvider(config.LLM_PROVIDER)) return cliText(system, msgs);
+    const args = { model: getModel(), system, messages: msgs, maxRetries: 1, providerOptions: { ollama: { think: false } } };
+    let text: string;
+    let usage: LanguageModelUsage;
+    if (local()) {
+      const r = streamText({ ...args, onError: () => {} });
+      [text, usage] = [await r.text, await r.totalUsage];
+    } else {
+      const r = await generateText(args);
+      [text, usage] = [r.text, r.usage];
+    }
+    return { text: text.replace(/^[\s\S]*<\/think>/, "").trim(), usage: toUsage(usage) };
+  });
 }

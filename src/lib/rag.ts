@@ -85,7 +85,7 @@ export function groundedQuiz(quiz: Quiz | null | undefined, source: string): Qui
   if (new Set(choices.map((c) => c.toLowerCase())).size !== choices.length) return null;
   if (!Number.isInteger(quiz.answerIndex) || quiz.answerIndex < 0 || quiz.answerIndex >= choices.length) return null;
   if (!lexicalMatch(terms(source), choices[quiz.answerIndex])) return null;
-  return { question: quiz.question.trim(), choices, answerIndex: quiz.answerIndex, explanation: quiz.explanation ?? "" };
+  return { question: stripEmoji(quiz.question).trim(), choices: choices.map(stripEmoji), answerIndex: quiz.answerIndex, explanation: stripEmoji(quiz.explanation ?? "") };
 }
 
 /**
@@ -139,8 +139,17 @@ export function mmr<T>(
 export const publicTopics = (topics: StoredTopic[]) => topics.map(({ embedding: _e, ...t }) => t);
 
 /** Cut to ≤ max chars at a word boundary (adds "…" when cut). */
+// Emoji: pictographs (minus ©, ®, ™ and arrows, which are ordinary punctuation), skin tones, variation selectors, ZWJ,
+// keycap combiners, regional-indicator flags and tag sequences. Letters of every script are untouched.
+const EMOJI = /(?![©®™\u2190-\u21ff])\p{Extended_Pictographic}|\p{Emoji_Modifier}|\p{Regional_Indicator}|[\ufe0e\ufe0f\u200d\u20e3\u{e0020}-\u{e007f}]/gu;
+/** Remove emoji; tidy the spaces they leave (and a leading separator like "📂 - Browse" → "Browse"). */
+export function stripEmoji(s: string): string {
+  const out = s.replace(EMOJI, "");
+  return out === s ? s : out.replace(/[ \t]{2,}/g, " ").replace(/^[ \t]*[-–—:|·•]?[ \t]+/gm, "").replace(/[ \t]+$/gm, "");
+}
+
 export function clip(s: string, max: number): string {
-  s = s.replace(/\s+/g, " ").trim();
+  s = stripEmoji(s).replace(/\s+/g, " ").trim();
   if (s.length <= max) return s;
   const cut = s.lastIndexOf(" ", max - 1);
   return `${s.slice(0, cut > max / 2 ? cut : max - 1)}…`;
@@ -177,7 +186,7 @@ export function groundedFlow(steps: unknown, source: string): string[] | null {
 
 /** Small models emit "K:ubernetes", stray spaces and punctuation: fix before using a topic name. */
 export const cleanTopicName = (s: string) =>
-  s.replace(/(\p{L}):(\p{L})/gu, "$1$2").replace(/\s+/g, " ").replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}+#)]+$/gu, "").trim();
+  stripEmoji(s).replace(/(\p{L}):(\p{L})/gu, "$1$2").replace(/\s+/g, " ").replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}+#)]+$/gu, "").trim();
 
 const ROLES = ["concept", "visual", "example", "deep", "news"] as const;
 export const normalizeRole = (r: unknown): (typeof ROLES)[number] | null => {
@@ -230,9 +239,11 @@ export function isChromeSentence(s: string): boolean {
  * repeats. Line breaks are kept between surviving lines.
  */
 export function cleanSourceText(text: string): string {
+  text = stripEmoji(text);
   const seen = new Set<string>();
   const out: string[] = [];
   for (const rawLine of text.split(/\n+/)) {
+    if (/^\s*(#[\p{L}\p{N}_-]+[\s,]*)+$/u.test(rawLine)) continue; // hashtag-only lines ("#vaccines #health")
     const line = rawLine
       .replace(/!\[[^\]]*\]\([^)]*\)/g, " ").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/<[^>]+>/g, " ")
       .replace(/^[\s#>*+\-|]+/, "").replace(/[*`]/g, "").replace(/\|/g, " ").replace(/\s+/g, " ").trim();
@@ -255,12 +266,113 @@ type CardText = { summary: string; about: string | null; learn: string | null; k
  * Final gate before storing a card: drop summary sentences, about/learn lines, key points and flows that are still
  * site chrome. null when no learning content is left (the item is not stored).
  */
-export function gateCard<T extends CardText>(c: T): T | null {
-  const summary = c.summary.split(/(?<=[.!?])\s+/).filter((x) => x.trim() && !isChromeSentence(x)).join(" ").trim();
-  const keyPoints = c.keyPoints.filter((p) => !isChromeSentence(p));
-  const about = c.about && !isBoilerplate(c.about) ? c.about : null;
-  const learn = c.learn && !isBoilerplate(c.learn) ? c.learn : null;
-  const flow = c.flow?.some(isBoilerplate) ? null : c.flow;
+export function gateCard<T extends CardText>(c: T, title = ""): T | null {
+  const seenSentences = new Set<string>();
+  const summary = stripEmoji(c.summary).split(/(?<=[.!?])\s+/)
+    .filter((x) => {
+      const k = x.trim().toLowerCase();
+      if (!k || isChromeSentence(x) || seenSentences.has(k)) return false;
+      seenSentences.add(k);
+      return true;
+    }).join(" ").trim();
+  const about = c.about && !isBoilerplate(c.about) ? stripEmoji(c.about) || null : null;
+  // Key points must stand on their own: >= 30 chars, not cut off mid-thought, not a restatement of the title, the
+  // about line or another point (> 0.85 token Jaccard).
+  const keyPoints: string[] = [];
+  for (const p of c.keyPoints.map(stripEmoji)) {
+    if (!p || isChromeSentence(p) || p.length < 30 || DANGLING.test(p)) continue;
+    if ([title, about ?? "", ...keyPoints].some((o) => o && jaccard(p, o) > 0.85)) continue;
+    keyPoints.push(p);
+  }
+  const learn = c.learn && !isBoilerplate(c.learn) ? stripEmoji(c.learn) || null : null;
+  const flow = !c.flow || c.flow.some(isBoilerplate) ? null : c.flow.map(stripEmoji);
   if (!summary && !keyPoints.length && !about) return null;
   return { ...c, summary, keyPoints, about, learn, flow };
+}
+
+/** Cut-off endings: "…", "...", or a trailing function word ("leads to", "and the"). */
+const DANGLING = /(…|\.\.\.|\b(to|and|or|the|of|a|an|for|with|in|on|by|as|at|from|that|which|is|are)\s*[.,;:]?)\s*$/i;
+
+// Low-quality sources never become cards (Q&A farms, app stores, social networks).
+// Q&A farms / Pinterest on any subdomain; social networks only on their main/mobile hosts (blog.twitter.com is real
+// engineering writing); app store listings.
+const BLOCKED_DOMAINS = /(^|\.)(brainly\.[a-z.]+|quora\.com|pinterest\.[a-z.]+)$|^((m|mobile)\.)?(x\.com|twitter\.com|facebook\.com|instagram\.com|tiktok\.com)$|^(apps\.apple\.com|play\.google\.com)$/i;
+export function isBlockedUrl(url: string): boolean {
+  try {
+    return BLOCKED_DOMAINS.test(new URL(url).hostname.replace(/^www\./, ""));
+  } catch {
+    return true;
+  }
+}
+
+const SITE_SUFFIX_STOP = /^(how|what|why|when|where|who|the|a|an|of|and|to|for|in|on|with|is|are|your|you|guide|explained|introduction|basics|work|works)$/;
+/**
+ * Clean a stored title: emoji, site suffixes (" | CDC", " - Brainly.in", " — WHO", " - GeeksforGeeks"), trailing "..."
+ * and stray separators. A " - subtitle" that reads like words (has common words, not Title Case) is kept; a pipe suffix
+ * is always the site; a Title Case name only when >= 3 words remain. Returns "" for fragments without any letter
+ * ("· 2.") — callers drop those items.
+ */
+export function cleanTitle(raw: string): string {
+  let s = stripEmoji(raw).replace(/\s+/g, " ").trim().replace(/\s*(\.{3}|…)+$/, "");
+  for (;;) {
+    const m = s.match(/^(.{8,})\s+([|–—-])\s+((?:(?!\s[|–—-]\s).){2,40})$/);
+    if (!m) break;
+    const [, head, sep, tail] = m;
+    const words = tail.split(" ");
+    const sure = sep === "|" || /\.[a-z]{2,}$/i.test(tail) || words.every((w) => /^[\p{Lu}\d&.]+$/u.test(w)); // pipe / domain / ACRONYM
+    // "Mayo Clinic", "GeeksforGeeks": 1-2 capitalised words, no common words; only one such suffix is stripped.
+    const named = words.length <= 2 && head.trim().split(/\s+/).length >= 3 && words.every((w) => /^[\p{Lu}\d]/u.test(w)) && !words.some((w) => SITE_SUFFIX_STOP.test(w.toLowerCase()));
+    if (!sure && !named) break;
+    s = head.trim().replace(/\s*(\.{3}|…)+$/, ""); // a suffix may hide a trailing "..." ("Pod Communication, DNS ... - Site")
+  }
+  s = s.replace(/^[\s·•|:;,.\-–—]+|[\s·•|:;,\-–—]+$/g, "").trim();
+  return /\p{L}/u.test(s) ? s : ""; // "C", "vi", "C++" are real titles; "· 2." is not
+}
+
+// Publisher names learners recognise; anything else shows as its bare domain ("roast28.com").
+const PUBLISHERS: Record<string, string> = {
+  "cdc.gov": "CDC", "who.int": "WHO", "nih.gov": "NIH", "nhs.uk": "NHS", "mayoclinic.org": "Mayo Clinic", "britannica.com": "Britannica",
+  "khanacademy.org": "Khan Academy", "nature.com": "Nature", "sciencedirect.com": "ScienceDirect", "wikipedia.org": "Wikipedia",
+  "arxiv.org": "arXiv", "github.com": "GitHub", "youtube.com": "YouTube", "youtu.be": "YouTube", "news.ycombinator.com": "Hacker News",
+  "medium.com": "Medium", "nasa.gov": "NASA", "bbc.co.uk": "BBC", "bbc.com": "BBC", "nytimes.com": "The New York Times",
+  "harvard.edu": "Harvard", "mit.edu": "MIT", "stanford.edu": "Stanford", "geeksforgeeks.org": "GeeksforGeeks", "ibm.com": "IBM",
+};
+/** Human publisher label for a source: known publisher, else the bare domain. Never an internal connector name. */
+export function publisherLabel(url: string, source = ""): string {
+  if (source === "youtube:3b1b") return "3Blue1Brown";
+  if (source === "wikipedia") return "Wikipedia";
+  if (source === "arxiv") return "arXiv";
+  let host = "";
+  try {
+    host = new URL(url).hostname.toLowerCase().replace(/^www\./, "");
+  } catch {
+    return "the web";
+  }
+  const known = Object.keys(PUBLISHERS).find((d) => host === d || host.endsWith(`.${d}`));
+  return known ? PUBLISHERS[known] : host;
+}
+
+// Connector fetch labels → what learners call them.
+const SOURCE_NOUNS: Record<string, [string, string]> = {
+  wikipedia: ["Wikipedia article", "Wikipedia articles"], arxiv: ["research paper", "research papers"],
+  hn: ["discussion", "discussions"], searxng: ["web page", "web pages"], youtube: ["video", "videos"],
+};
+/** progress.fetched ({"wikipedia": 60, "hn:fresh": 3, ...}) → ["60 Wikipedia articles", "3 discussions"]; zero counts dropped. */
+export function humanSources(fetched: Record<string, number>): string[] {
+  const totals = new Map<string, number>();
+  for (const [label, n] of Object.entries(fetched)) {
+    const key = label.split(":")[0];
+    if (SOURCE_NOUNS[key] && n > 0) totals.set(key, (totals.get(key) ?? 0) + n);
+  }
+  return [...totals].sort((a, b) => b[1] - a[1]).map(([key, n]) => `${n} ${SOURCE_NOUNS[key][n === 1 ? 0 : 1]}`);
+}
+
+/** Token-set Jaccard similarity of two strings (non-stopword terms), 0..1. */
+export function jaccard(a: string, b: string): number {
+  const x = terms(a);
+  const y = terms(b);
+  if (!x.size && !y.size) return a.trim().toLowerCase() === b.trim().toLowerCase() ? 1 : 0;
+  let both = 0;
+  for (const w of x) if (y.has(w)) both++;
+  return both / (x.size + y.size - both);
 }

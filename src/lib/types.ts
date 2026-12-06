@@ -55,7 +55,8 @@ export interface ResearchTrace {
   curatedEnriched: number;
   animations: number;            // Scenes generated this run (Manim jobs counted in manimQueued)
   manimQueued: number;
-  junkDropped: number;           // items not stored because nothing but site chrome was left       // linked curated items given about/learn by the LLM
+  junkDropped: number;
+  deepdivesQueued: number;       // "Go deeper" articles pre-generated for this goal (feed order, DEEPDIVE_PREGEN)           // items not stored because nothing but site chrome was left       // linked curated items given about/learn by the LLM
   llmCalls: number;
   budgetExhausted: boolean;
 }
@@ -71,6 +72,12 @@ export interface ResearchProgress {
   llmBudget: number;
   round: number;
   updatedAt: string;             // ISO
+  items?: number;                // goal items linked so far (refresh the goal page when it changes)
+  topics?: number;               // topics planned so far
+  sourcesHuman?: string[];       // e.g. ["60 Wikipedia articles", "12 web pages", "3 discussions"]
+  queuePosition?: number;        // GET /api/runs/[id] only: 0 = running, 1 = next, ...
+  queuedBehind?: string;         // title of the goal whose research runs ahead of this one
+  etaSeconds?: number;           // from the median of recent run durations
 }
 
 /** One item's LLM enrichment (batch call output element). */
@@ -106,6 +113,8 @@ export interface FeedCandidate {
   keyPoints: string[];         // 2-4 short grounded facts/ideas (<= 160 chars each); [] when none
   flow: string[] | null;       // 3-6 ordered short steps (<= 90 chars) for a process/how-to/mechanism, else null
   role: CardRole | null;       // teaching role (null for items stored before roles existed)
+  liked?: boolean;             // feed only: latest like/unlike state for this goal
+  saved?: boolean;             // feed only: latest save/unsave state for this goal
 }
 
 /** resumes.data — single-user resume, edited in the UI (no LLM). */
@@ -166,4 +175,18 @@ export interface DeepDive {
   scene: Scene | null;
   videos: { youtubeId: string; title: string }[];
   sources: { n: number; title: string; url: string; source: string }[];
+  /** Presentation-style walkthrough for the article's Watch section (5-8 slides), always present when ready. */
+  slides: Slide[];
+  /** Ordered steps of the main process (3-6), drawn as the slideshow's flow diagram; null when not a process. */
+  flow: string[] | null;
+  /** MP4 from the optional Manim sidecar; null until rendered (the slideshow plays meanwhile). */
+  videoUrl: string | null;
+}
+
+/** One slide of the Watch slideshow. `focus` highlights DeepDive.flow[focus] or SceneStep[focus] when visual != "none". */
+export interface Slide {
+  title: string;                       // <= 60 chars
+  points: string[];                    // 1-3 short bullets, <= 110 chars each
+  visual: "none" | "flow" | "scene";
+  focus?: number;
 }
