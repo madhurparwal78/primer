@@ -186,6 +186,8 @@ GC is one SQL function (`primer_gc()`, `db/012`) plus an orphaned-MP4 sweep; the
 
 ## Share it
 
+Current public link (and automatic recovery if Cloudflare dropped the quick tunnel): `./scripts/tunnel-url.sh`. Quick-tunnel links can change at any time; set `TUNNEL_TOKEN` for a permanent one.
+
 Primer runs on this machine; a [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/) gives it a public https URL without opening a port. **Research runs on this Mac's Ollama: keep it awake and plugged in** (e.g. `caffeinate -dims` in a terminal, or System Settings → Battery → prevent sleep), or friends' research will sit in the queue.
 
 1. In `.env`:
