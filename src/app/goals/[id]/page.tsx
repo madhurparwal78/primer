@@ -11,6 +11,8 @@ import { clean } from "@/components/text";
 import { friendlyError, plural } from "@/components/format";
 import { GoalMenu } from "@/components/goal-menu";
 import { CATEGORIES, goalKind, readQuestions } from "@/components/careers";
+import { useReducedMotion } from "@/components/use-reduced-motion";
+import { useCountUp, useSteppedStage } from "@/components/use-stepped-progress";
 import type { InterviewQuestion } from "@/lib/types";
 
 interface Progress {
@@ -97,61 +99,121 @@ function Elapsed({ start, end, live }: { start?: string | null; end?: string | n
   return Number.isFinite(s) && Number.isFinite(e) ? <span className="meta">{clock(e - s)}</span> : null;
 }
 
-function ResearchTimeline({ run }: { run: Run }) {
+// Counts up the leading number of a label like "12 web pages".
+function Counted({ text, reduced }: { text: string; reduced: boolean }) {
+  const m = /^(\d[\d,]*)(.*)$/s.exec(text);
+  const n = useCountUp(m ? Number(m[1].replace(/,/g, "")) : 0, reduced);
+  return <>{m ? `${fmt(n)}${m[2]}` : text}</>;
+}
+
+// The new line fades in over the old one; the old one is removed once its fade ends.
+function Crossfade({ text, reduced, testId }: { text: string; reduced: boolean; testId?: string }) {
+  const [prev, setPrev] = useState<{ cur: string; old: string }>({ cur: text, old: "" });
+  if (prev.cur !== text) setPrev({ cur: text, old: reduced ? "" : prev.cur });
+  return (
+    <span className="xfade">
+      {prev.old && <span key={`o-${prev.old}`} className="xfade-out" aria-hidden="true" onAnimationEnd={() => setPrev((s) => ({ ...s, old: "" }))}>{prev.old}</span>}
+      <span key={prev.cur} className="xfade-in" data-testid={testId}>{text}</span>
+    </span>
+  );
+}
+
+// The research panel shows a displayed stage that walks toward the real one a step at a time (see useSteppedStage), so
+// stages finished between polls still play in order. data-stage keeps the real stage; data-shown is what is on screen.
+function ResearchPanel({ run, topics, items }: { run: Run; topics: string[]; items: number }) {
   const p = run.progress;
   const busy = active(run.status);
+  const reduced = useReducedMotion();
   const stage = p?.stage ?? (run.status === "queued" ? "queued" : run.status === "failed" ? "failed" : busy ? "planning" : "done");
   const [seen, setSeen] = useState<string[]>([]);
   useEffect(() => { setSeen((s) => (s.includes(stage) ? s : [...s, stage])); }, [stage]);
 
   const steps = STAGES.filter((s) => s.id !== "reflecting" || n0(p?.round) > 1 || seen.includes("reflecting"));
-  const cur = steps.findIndex((s) => s.id === stage);
-  const failedAt = stage === "failed" ? Math.max(0, ...seen.map((k) => steps.findIndex((s) => s.id === k))) : -1;
-  const determinate = typeof p?.done === "number" && typeof p?.total === "number" && p.total > 0;
-  const pct = determinate ? Math.min(100, Math.round((n0(p?.done) / n0(p?.total)) * 100)) : 0;
+  const skipped = (i: number) => run.mode === "library" && stage === "done" && i > 1 && i < steps.length - 1;
+  // On failure the walk stops at the last stage that actually ran, which then turns into the failed step.
+  const failing = stage === "failed" ? steps[Math.max(0, ...seen.map((k) => steps.findIndex((s) => s.id === k)))].id : "";
+  const order = ["queued", ...steps.filter((_, i) => !skipped(i)).map((s) => s.id)];
+  const shown = useSteppedStage(order, failing || stage, reduced);
+  const show = failing && shown === failing ? "failed" : shown;
+  const settled = show === stage;
+  const working = busy || !settled;
+
+  const cur = steps.findIndex((s) => s.id === show);
+  const failedAt = steps.findIndex((s) => s.id === failing);
+  const determinate = settled && typeof p?.done === "number" && typeof p?.total === "number" && p.total > 0;
+  const done = useCountUp(determinate ? n0(p?.done) : 0, reduced);
+  // The bar is overall progress through the steps (plus the current step's done/total), so it only ever moves forward.
+  const want = show === "done" ? 100 : cur < 0 ? 0 : Math.min(100, ((cur + (determinate ? Math.min(1, n0(p?.done) / n0(p?.total)) : 0)) / (steps.length - 1)) * 100);
+  const [bar, setBar] = useState({ id: run.id, v: want });
+  if (bar.id !== run.id || want > bar.v) setBar({ id: run.id, v: want });
+  const pct = Math.round(bar.id === run.id ? Math.max(bar.v, want) : want);
+
   const fetched = Object.entries(p?.fetched ?? {}).filter(([, v]) => typeof v === "number" && v > 0);
   const sources = sourcesText(p?.sourcesHuman, fetched);
+  const cards = n0((p as { items?: unknown } | null | undefined)?.items);
   const eta = n0(p?.etaSeconds) > 0 ? `about ${Math.max(1, Math.round(n0(p?.etaSeconds) / 60))} min` : "";
-  const queued = stage === "queued"
+  const queued = show === "queued"
     ? [p?.queuedBehind ? `Queued behind “${clean(p.queuedBehind)}”` : n0(p?.queuePosition) > 0 ? `Number ${n0(p?.queuePosition)} in line` : "", eta].filter(Boolean).join(" · ")
     : "";
-  const label = stage === "queued" ? "Waiting to start" : stage === "failed" ? "Research stopped" : STAGES.find((s) => s.id === stage)?.title ?? stage;
+  const label = show === "queued" ? "Waiting to start" : show === "failed" ? "Research stopped" : STAGES.find((s) => s.id === show)?.title ?? show;
+  const status = settled ? run.status : "running";
 
   return (
-    <div className="timeline" data-testid="research-progress" data-stage={stage}>
-      <p className="sr-only" aria-live="polite">Research: {label}</p>
-      <div className="timeline-head">
-        <span className="timeline-title">{busy ? <Loader2 size={18} className="spin" aria-hidden="true" /> : stage === "failed" ? <X size={18} aria-hidden="true" /> : <Check size={18} aria-hidden="true" />} {label}</span>
-        <Elapsed start={run.started_at ?? run.created_at} end={run.finished_at} live={busy} />
+    <section className="panel coach-research" aria-labelledby="research-h">
+      <div className="panel-head">
+        <h2 id="research-h">{working ? "Preparing your cards" : run.status === "failed" ? "Research stopped" : "Research finished"}</h2>
+        <span className="pill" data-state={status} data-testid="run-status">{STATUS[status] ?? "In progress"}</span>
       </div>
-      {busy && (
-        <div className={determinate ? "bar" : "bar indeterminate"} role="progressbar" aria-label="Research progress"
-          aria-valuemin={0} aria-valuemax={100} aria-valuenow={determinate ? pct : undefined} aria-valuetext={determinate ? `${p?.done} of ${p?.total}` : "Working"}>
-          <i style={determinate ? { width: `${pct}%` } : undefined} />
+      <div className="timeline" data-testid="research-progress" data-stage={stage} data-shown={show}>
+        <p className="sr-only" aria-live="polite">Research: {label}</p>
+        <div className="timeline-head">
+          <span className="timeline-title">{working && show !== "failed" ? <Loader2 size={18} className="spin" aria-hidden="true" /> : show === "failed" ? <X size={18} aria-hidden="true" /> : <Check size={18} aria-hidden="true" />} {label}</span>
+          <Elapsed start={run.started_at ?? run.created_at} end={run.finished_at} live={busy} />
+        </div>
+        {working && show !== "failed" && (
+          <div className={show === "queued" ? "bar indeterminate" : "bar"} role="progressbar" aria-label="Research progress"
+            aria-valuemin={0} aria-valuemax={100} aria-valuenow={show === "queued" ? undefined : pct}
+            aria-valuetext={show === "queued" ? "Waiting" : determinate ? `${label}: ${p?.done} of ${p?.total}` : label}>
+            <i style={show === "queued" ? undefined : { width: `${pct}%` }} />
+          </div>
+        )}
+        <ol className="tl">
+          {steps.map((s, i) => {
+            const state = show === "failed"
+              ? (i < failedAt ? "complete" : i === failedAt ? "failed" : "pending")
+              : skipped(i) ? "skipped"
+              : i < cur || (show === "done" && i === cur) ? "complete"
+              : i === cur ? "current" : "pending";
+            return (
+              <li key={`${s.id}-${state}`} data-state={state} aria-current={state === "current" ? "step" : undefined}>
+                <span className="tl-dot" aria-hidden="true">{state === "complete" ? <Check size={12} strokeWidth={3} /> : state === "failed" ? <X size={12} strokeWidth={3} /> : null}</span>
+                <span className="tl-text">
+                  <strong>{s.title}</strong>
+                  {(state === "current" || state === "failed") && <small>{s.note}{determinate && state === "current" ? ` · ${fmt(done)} of ${fmt(n0(p?.total))}` : ""}</small>}
+                </span>
+                <span className="sr-only">{state === "complete" ? "done" : state === "current" ? "in progress" : state}</span>
+              </li>
+            );
+          })}
+        </ol>
+        {queued && <p className="queue-line" data-testid="queue-line">{queued}</p>}
+        {(cards > 0 || sources.length > 0) && (
+          <p className="meta tl-counts">
+            {cards > 0 && <span><Counted text={plural(cards, "card")} reduced={reduced} /></span>}
+            {sources.map((x) => <span key={x.replace(/^[\d,]+\s*/, "")}><Counted text={x} reduced={reduced} /></span>)}
+          </p>
+        )}
+      </div>
+      {run.status === "failed" && settled && <p className="error">Research stopped before it finished. Try Research more in a few minutes.</p>}
+      {working && show !== "failed" && (
+        <div className="wait">
+          <h3>While you wait</h3>
+          <p><Crossfade text={WAIT[show] ?? WAIT.saving} reduced={reduced} testId="wait-copy" /></p>
+          {topics.length > 0 && <p>Your syllabus so far: {topics.slice(0, 6).map((t) => clean(t)).join(" · ")}.</p>}
+          <p className="muted">{items > 0 ? "Cards are already arriving: you can start now and new ones join your next session." : "You can leave this page; research keeps going."}</p>
         </div>
       )}
-      <ol className="tl">
-        {steps.map((s, i) => {
-          const state = stage === "failed"
-            ? (i < failedAt ? "complete" : i === failedAt ? "failed" : "pending")
-            : run.mode === "library" && stage === "done" && i > 1 && i < steps.length - 1 ? "skipped"
-            : i < cur || (stage === "done" && i === cur) ? "complete"
-            : i === cur ? "current" : "pending";
-          return (
-            <li key={`${s.id}-${state}`} data-state={state} aria-current={state === "current" ? "step" : undefined}>
-              <span className="tl-dot" aria-hidden="true">{state === "complete" ? <Check size={12} strokeWidth={3} /> : state === "failed" ? <X size={12} strokeWidth={3} /> : null}</span>
-              <span className="tl-text">
-                <strong>{s.title}</strong>
-                {(state === "current" || state === "failed") && <small>{s.note}{determinate && state === "current" ? ` · ${p?.done} of ${p?.total}` : ""}</small>}
-              </span>
-              <span className="sr-only">{state === "complete" ? "done" : state === "current" ? "in progress" : state}</span>
-            </li>
-          );
-        })}
-      </ol>
-      {queued && <p className="queue-line" data-testid="queue-line">{queued}</p>}
-      {sources.length > 0 && <p className="meta tl-counts">{sources.map((x) => <span key={x}>{x}</span>)}</p>}
-    </div>
+    </section>
   );
 }
 
@@ -373,22 +435,7 @@ export default function GoalPage() {
       )}
 
       {run && (busy || run.status === "failed" || (run.progress && Date.now() - Date.parse(run.finished_at ?? "") < 10 * 60_000)) ? (
-        <section className="panel coach-research" aria-labelledby="research-h">
-          <div className="panel-head">
-            <h2 id="research-h">{busy ? "Preparing your cards" : run.status === "failed" ? "Research stopped" : "Research finished"}</h2>
-            <span className="pill" data-state={run.status} data-testid="run-status">{STATUS[run.status] ?? "In progress"}</span>
-          </div>
-          <ResearchTimeline run={run} />
-          {run.status === "failed" && <p className="error">Research stopped before it finished. Try Research more in a few minutes.</p>}
-          {busy && (
-            <div className="wait">
-              <h3>While you wait</h3>
-              <p data-testid="wait-copy">{WAIT[run.progress?.stage ?? (run.status === "queued" ? "queued" : "planning")] ?? WAIT.planning}</p>
-              {topics.length > 0 && <p>Your syllabus so far: {topics.slice(0, 6).map((t) => clean(t)).join(" · ")}.</p>}
-              <p className="muted">{counts.items > 0 ? "Cards are already arriving: you can start now and new ones join your next session." : "You can leave this page; research keeps going."}</p>
-            </div>
-          )}
-        </section>
+        <ResearchPanel run={run} topics={topics} items={counts.items} />
       ) : run ? (
         <details className="run-details">
           <summary>

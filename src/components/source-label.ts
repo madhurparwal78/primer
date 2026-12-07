@@ -9,6 +9,7 @@ const KNOWN: [RegExp, string][] = [
   [/3blue1brown\.com$/, "3Blue1Brown"],
   [/news\.ycombinator\.com$/, "Hacker News"],
   [/stackoverflow\.com$/, "Stack Overflow"],
+  [/freecodecamp\.org$/, "freeCodeCamp"],
 ];
 
 /** A short, human source name for a card ("arXiv paper", "Wikipedia"); never ids or licenses. */

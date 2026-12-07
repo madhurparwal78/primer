@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import http from "node:http";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
@@ -150,7 +151,7 @@ export async function createTopicAnimations(ctx: {
     created.push({ id, t, objective, facts });
   }
 
-  if (!config.ANIMATOR_URL) return;
+  if (!videosEnabled()) return;
   const { system, fewShot } = manimProtocol();
   for (const a of created) {
     if (!isVisualTopic(`${goal.title} ${a.t.name} ${(a.t.objectives ?? []).join(" ")}`)) continue;
@@ -161,8 +162,8 @@ export async function createTopicAnimations(ctx: {
       const raw = extractManim(await ctx.llmText(system, [...fewShot, { role: "user", content: request }]));
       const code = raw && lintManim(raw);
       if (!code) continue;
-      await q(`UPDATE animations SET manim_code = $2, manim_request = $3, render_status = 'queued' WHERE id = $1`, [a.id, code, request]);
-      await (await getBoss()).send("animate", { animationId: a.id }, { retryLimit: 0, expireInSeconds: 1800 });
+      await q(`UPDATE animations SET manim_code = $2, manim_request = $3, render_status = 'queued', queued_at = now() WHERE id = $1`, [a.id, code, request]);
+      await sendRender(a.id);
       trace.manimQueued++;
     } catch (e) {
       console.warn(`[research] manim for "${a.t.name}" failed:`, e);
@@ -181,74 +182,135 @@ async function reserveLlmCall(runId: string | null, article: boolean): Promise<b
 }
 
 const RENDER_TIMEOUT_MS = 240_000; // sidecar renders take up to ~200s on a laptop CPU
+const JOB = { retryLimit: 0, expireInSeconds: 1800 };
 const lastLine = (s: string) => s.trim().split("\n").filter(Boolean).at(-1) ?? "";
+/**
+ * POST to the sidecar over node:http, one connection per request. Node's fetch (undici) crashed the whole worker with an
+ * internal assertion (Parser.finish) when the sidecar's Python server closed the socket; here socket errors just reject.
+ * An object so tests can stub it.
+ */
+export const sidecar = {
+  post: (url: string, body: string, timeoutMs: number): Promise<Response> => new Promise((resolve, reject) => {
+    const req = http.request(url, {
+      method: "POST", agent: false, timeout: timeoutMs,
+      headers: { "content-type": "application/json", "content-length": Buffer.byteLength(body) },
+    }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on("data", (c: Buffer) => chunks.push(c)).on("error", reject)
+        .on("end", () => resolve(new Response(Buffer.concat(chunks), { status: res.statusCode ?? 502 })));
+    });
+    req.on("timeout", () => req.destroy(new Error(`render timed out after ${timeoutMs / 1000}s`))).on("error", reject);
+    req.end(body);
+  }),
+};
+
+/** Video work is wanted: a sidecar is reachable here, or (WORKER_ROLE=llm) a render-only worker elsewhere renders it. */
+export const videosEnabled = () => !!config.ANIMATOR_URL || config.WORKER_ROLE === "llm";
+export const sendRender = async (animationId: string) => (await getBoss()).send("render", { animationId }, JOB);
+export const sendWrite = async (animationId: string) => (await getBoss()).send("animate", { animationId }, JOB);
 
 /**
- * Worker job 'animate': render in the sidecar. On 400 (validation, `error`) or 422 (Manim failed, `stderr_tail`) send
- * the error back as PROMPT.md's retry turn — at most 2 retries, stop early if the same error repeats, each charged to
- * the run's budget. 503 (busy) waits and tries again without an LLM call.
+ * Worker job 'animate' (LLM side, never renders): write the Manim code for a row queued with only its request, or —
+ * when the render job handed it back (needs_fix) — send render_error back as PROMPT.md's retry turn (charged to the
+ * run's budget). Then queue 'render'.
+ */
+export async function writeAnimation(animationId: string): Promise<void> {
+  const [row] = await q<{ manim_code: string | null; manim_request: string | null; run_id: string | null; item_id: string | null; topic: string; needs_fix: boolean; render_error: string | null }>(
+    `UPDATE animations SET render_status = 'writing', claimed_at = now(), started_at = coalesce(started_at, now())
+      WHERE id = $1 AND render_status = 'queued' AND (manim_code IS NULL OR needs_fix)
+     RETURNING manim_code, manim_request, run_id, item_id, topic, needs_fix, render_error`,
+    [animationId],
+  );
+  if (!row) return;
+  const fail = (error: string) =>
+    q(`UPDATE animations SET render_status = 'failed', needs_fix = false, render_error = $2 WHERE id = $1`, [animationId, error.slice(-2000)]);
+  if (!videosEnabled() || (!row.manim_code && !row.manim_request)) return void (await fail("animator not configured"));
+  const { system, fewShot, retry } = manimProtocol();
+  const request = row.manim_request ?? `[[MANIM]]\nTopic: ${row.topic}.`;
+  let code: string | null;
+  try {
+    if (row.needs_fix && row.manim_code) {
+      if (!(await reserveLlmCall(row.run_id, !!row.item_id))) return void (await fail(`${row.render_error ?? ""}\n(LLM budget exhausted; stopped)`));
+      const convo: ModelMessage[] = [...fewShot, { role: "user", content: request }, { role: "assistant", content: fence(row.manim_code) },
+        { role: "user", content: retry.replace("<stderr_tail>", row.render_error ?? "") }];
+      const next = extractManim((await llmText(system, convo)).text);
+      if (!next) return void (await fail(`${row.render_error ?? ""}\n(retry returned no Explainer scene)`));
+      code = lintManim(next);
+    } else {
+      const raw = extractManim((await llmText(system, [...fewShot, { role: "user", content: request }])).text);
+      code = raw && lintManim(raw);
+      if (!code) return void (await fail("code generation returned no Explainer scene"));
+    }
+  } catch (e) {
+    return void (await fail(e instanceof Error ? e.message : String(e)));
+  }
+  await q(`UPDATE animations SET manim_code = $2, needs_fix = false, render_status = 'queued', attempt = attempt + $3 WHERE id = $1`,
+    [animationId, code, row.needs_fix ? 1 : 0]);
+  await sendRender(animationId);
+}
+
+/**
+ * Worker job 'render' (no LLM): POST the code to the sidecar, save the MP4. On 400 (validation, `error`) or 422 (Manim
+ * failed, `stderr_tail`) the error goes back through the row (needs_fix) to the 'animate' job for a rewrite — at most 2
+ * rewrites, stop early when the same error repeats. 503 (busy) waits and tries again.
  */
 export async function renderAnimation(animationId: string, opts: { busyWaitMs?: number } = {}): Promise<void> {
-  const [row] = await q<{ manim_code: string | null; manim_request: string | null; run_id: string | null; item_id: string | null; topic: string }>(
-    `UPDATE animations SET render_status = 'rendering', render_error = NULL, claimed_at = now() WHERE id = $1 AND render_status = 'queued'
-     RETURNING manim_code, manim_request, run_id, item_id, topic`,
+  const [row] = await q<{ manim_code: string; render_error: string | null; attempt: number }>(
+    `UPDATE animations SET render_status = 'rendering', claimed_at = now(), started_at = coalesce(started_at, now())
+      WHERE id = $1 AND render_status = 'queued' AND manim_code IS NOT NULL AND NOT needs_fix
+     RETURNING manim_code, render_error, attempt`,
     [animationId],
   );
   if (!row) return;
   const fail = (error: string) =>
     q(`UPDATE animations SET render_status = 'failed', render_error = $2 WHERE id = $1`, [animationId, error.slice(-2000)]); // tail = the exception
-  if (!config.ANIMATOR_URL || (!row.manim_code && !row.manim_request)) return void (await fail("animator not configured"));
-  const { system, fewShot, retry } = manimProtocol();
-  const request = row.manim_request ?? `[[MANIM]]\nTopic: ${row.topic}.`;
-  let code = row.manim_code;
-  if (!code) {
-    // Article animations are queued with only the request: write the code here, in the job (keeps the article fast).
-    let raw: string | null = null;
-    try {
-      raw = extractManim((await llmText(system, [...fewShot, { role: "user", content: request }])).text);
-    } catch (e) {
-      return void (await fail(e instanceof Error ? e.message : String(e)));
-    }
-    code = raw && lintManim(raw);
-    if (!code) return void (await fail("code generation returned no Explainer scene"));
-    await q(`UPDATE animations SET manim_code = $2 WHERE id = $1`, [animationId, code]);
-  }
-  const convo: ModelMessage[] = [...fewShot, { role: "user", content: request }, { role: "assistant", content: fence(code) }];
-  let retries = 0;
-  let busy = 0;
-  let previous = "";
+  if (!config.ANIMATOR_URL) return void (await fail("animator not configured"));
   try {
-    for (;;) {
-      const res = await fetch(`${config.ANIMATOR_URL.replace(/\/$/, "")}/render`, {
-        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ code, quality: "l" }),
-        signal: AbortSignal.timeout(RENDER_TIMEOUT_MS),
-      });
+    for (let busy = 0; ; busy++) {
+      const res = await sidecar.post(`${config.ANIMATOR_URL.replace(/\/$/, "")}/render`, JSON.stringify({ code: row.manim_code, quality: "l" }), RENDER_TIMEOUT_MS);
       if (res.ok) {
         const file = videoFile(animationId);
         await mkdir(path.dirname(file), { recursive: true });
         await writeFile(file, Buffer.from(await res.arrayBuffer()));
-        await q(`UPDATE animations SET render_status = 'ready', video_path = $2, manim_code = $3 WHERE id = $1`, [animationId, `anim/${animationId}.mp4`, code]);
+        await q(`UPDATE animations SET render_status = 'ready', video_path = $2, render_error = NULL, finished_at = now() WHERE id = $1`,
+          [animationId, `anim/${animationId}.mp4`]);
         return;
       }
-      if (res.status === 503 && busy++ < 4) {
+      if (res.status === 503 && busy < 4) {
         await new Promise((r) => setTimeout(r, opts.busyWaitMs ?? 15_000));
         continue;
       }
       const err = (await res.json().catch(() => ({}))) as { error?: string; stderr_tail?: string };
       const message = condenseTraceback((res.status === 422 ? err.stderr_tail || err.error : err.error || err.stderr_tail) ?? `HTTP ${res.status}`);
-      const repeated = lastLine(message) === lastLine(previous);
-      if ((res.status !== 400 && res.status !== 422) || retries >= 2 || repeated || !(await reserveLlmCall(row.run_id, !!row.item_id))) {
+      const repeated = !!row.render_error && lastLine(message) === lastLine(row.render_error);
+      if ((res.status !== 400 && res.status !== 422) || row.attempt >= 2 || repeated) {
         return void (await fail(`${res.status}: ${message}${repeated ? "\n(same error repeated; stopped)" : ""}`));
       }
-      previous = message;
-      retries++;
-      convo.push({ role: "user", content: retry.replace("<stderr_tail>", message) });
-      const next = extractManim((await llmText(system, convo)).text);
-      if (!next) return void (await fail(`${message}\n(retry returned no Explainer scene)`));
-      convo.push({ role: "assistant", content: fence(next) });
-      code = lintManim(next);
+      await q(`UPDATE animations SET render_status = 'queued', needs_fix = true, render_error = $2 WHERE id = $1`, [animationId, message.slice(-2000)]);
+      await sendWrite(animationId);
+      return;
     }
   } catch (e) {
     await fail(e instanceof Error ? e.message : String(e));
   }
+}
+
+/**
+ * Video rows orphaned by a dead worker (claimed > 15 min ago, or never claimed but marked busy) and the old reaper's
+ * 'worker lost' failures go back to the queue: code present → 'render', else → 'animate'. `renderer`: called by the (single)
+ * render worker at startup, when none of the 'rendering' rows can still be in flight.
+ * ponytail: no cap on reaper requeues; add one if a render ever crashes its worker every time.
+ */
+export async function requeueStaleVideos(renderer = false): Promise<number> {
+  const rows = await q<{ id: string; write: boolean }>(
+    `UPDATE animations SET render_status = 'queued', claimed_at = NULL, queued_at = coalesce(queued_at, now()),
+            render_error = CASE WHEN render_error = 'worker lost' THEN NULL ELSE render_error END
+      WHERE (render_status IN ('writing', 'rendering') AND (claimed_at IS NULL OR claimed_at < now() - interval '15 minutes'))
+         OR (render_status = 'rendering' AND $1)
+         OR (render_status = 'failed' AND render_error = 'worker lost')
+     RETURNING id, (manim_code IS NULL OR needs_fix) AS write`,
+    [renderer],
+  );
+  for (const r of rows) await (r.write ? sendWrite(r.id) : sendRender(r.id));
+  return rows.length;
 }

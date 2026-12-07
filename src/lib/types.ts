@@ -1,6 +1,6 @@
 // Shared contracts. Every module codes against these; change them here only.
 
-export type ContentType = "paper" | "video" | "article" | "news" | "resource";
+export type ContentType = "paper" | "video" | "article" | "news" | "resource" | "practice";   // practice: hands-on exercises (freeCodeCamp)
 export type Level = "beginner" | "intermediate" | "advanced";
 
 /** What a connector returns before any LLM/embedding work. */
@@ -184,6 +184,16 @@ export interface DeepDive {
   flow: string[] | null;
   /** MP4 from the optional Manim sidecar; null until rendered (the slideshow plays meanwhile). */
   videoUrl: string | null;
+}
+
+/** GET /api/items/[id]/deepdive `video`: where the article's Manim video stands (null until the article is ready). */
+export interface VideoStatus {
+  status: "none" | "queued" | "writing" | "rendering" | "ready" | "failed";   // writing = the LLM writes/fixes the Manim code
+  startedAt: string | null;            // ISO: first picked up by a worker
+  queuedAt: string | null;             // ISO
+  etaSeconds: number | null;           // seconds left, from the median of the last 20 write+render durations; null if unknown
+  attempt: number;                     // error-feedback rewrites so far (0-2)
+  message: string;                     // friendly one-liner for the UI
 }
 
 /** One slide of the Watch slideshow. `focus` highlights DeepDive.flow[focus] or SceneStep[focus] when visual != "none". */

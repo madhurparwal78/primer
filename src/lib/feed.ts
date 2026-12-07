@@ -9,10 +9,11 @@ type AnimationCard = Extract<FeedCard, { kind: "animation" }>;
 type QuestionCard = Extract<FeedCard, { kind: "question" }>;
 
 /**
- * Lesson slot of an item: 0 concept → 1 visual (video, or anything with a step flow) → 2 example → 3 deep → 4 news.
- * Items stored before roles existed fall back on type.
+ * Lesson slot of an item: 0 concept → 1 visual (video, or anything with a step flow) → 2 example → 2.5 practice → 3 deep
+ * → 4 news. Items stored before roles existed fall back on type.
  */
 export function lessonSlot(c: FeedCandidate): number {
+  if (c.type === "practice") return 2.5;
   if (c.role === "visual" || c.type === "video" || (c.flow?.length ?? 0) > 0) return 1;
   const role = c.role ?? (c.type === "news" ? "news" : c.type === "paper" ? "deep" : "concept");
   return { concept: 0, visual: 1, example: 2, deep: 3, news: 4 }[role];
@@ -76,9 +77,12 @@ export function rankAndArrange(
   },
 ): FeedCandidate[] {
   const now = Date.now();
+  // Practice (hands-on exercises): only clearly relevant ones (vector sim alone), the best one per topic block.
+  const practiceTopics = new Set<string | null>();
   const scored = cands
     .map((c) => ({ c, s: score(c, affinity, now, opts.mastery) }))
-    .sort((a, b) => b.s - a.s);
+    .sort((a, b) => b.s - a.s)
+    .filter(({ c }) => c.type !== "practice" || (c.relevance >= REL.VEC && !practiceTopics.has(c.topic) && !!practiceTopics.add(c.topic)));
   const k = scored.length > opts.size ? Math.round(opts.size * (opts.exploreRate ?? 0.2)) : 0;
   const quota = Math.ceil(opts.size / Math.max(1, new Set(scored.map((x) => x.c.topic)).size));
   const picked = mmr(scored, Math.min(opts.size, scored.length) - k, {

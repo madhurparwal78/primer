@@ -9,14 +9,14 @@ import { PgBoss } from "pg-boss";
 import { q, pool, LOCAL_USER } from "@/lib/db";
 import { runResearch } from "@/lib/research/pipeline";
 import { REAP_STALE_JOBS_SQL, stopBoss } from "@/lib/research/enqueue";
-import { renderAnimation } from "@/lib/animate";
+import { renderAnimation, requeueStaleVideos, sidecar as animator, writeAnimation } from "@/lib/animate";
 import { runDeepDive } from "@/lib/research/deepdive-job";
 import { GET as videoRoute } from "@/app/api/animations/[id]/video/route";
 import { GET as getDeep, POST as postDeep } from "@/app/api/items/[id]/deepdive/route";
 import { POST as postGoal } from "@/app/api/goals/route";
 import { GET as getGoal } from "@/app/api/goals/[id]/route";
 import { getFeed } from "@/lib/feed";
-import type { DeepDive, RawItem, ResearchTrace, StoredTopic } from "@/lib/types";
+import type { DeepDive, RawItem, ResearchTrace, StoredTopic, VideoStatus } from "@/lib/types";
 
 // Route handlers need a session: these tests run as the single-user era's 'local' owner.
 vi.mock("@/lib/session", () => ({ currentUser: async () => ({ id: "local", email: "local@test", name: "Local", role: "owner" }) }));
@@ -123,33 +123,50 @@ describe("animations", () => {
   type Reply = { status: number; body?: object };
   function sidecar(replies: Reply[]) {
     const codes: string[] = [];
-    vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
-      codes.push(JSON.parse(String(init.body)).code);
+    vi.spyOn(animator, "post").mockImplementation(async (_url: string, body: string) => {
+      codes.push(JSON.parse(body).code);
       const r = replies.shift()!;
       return r.status === 200
         ? new Response(new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112, 1, 2, 3, 4]), { status: 200, headers: { "content-type": "video/mp4" } })
         : Response.json(r.body ?? {}, { status: r.status });
-    }));
+    });
     return codes;
   }
-  const render = (id: string) => withEnv({ ANIMATOR_URL: "http://animator.test" }, () => renderAnimation(id, { busyWaitMs: 1 }));
+  // Plays both workers: 'animate' (LLM writes/fixes the code) and 'render' (sidecar) until the row settles.
+  const render = (id: string, env: Record<string, string> = { ANIMATOR_URL: "http://animator.test" }) => withEnv(env, async () => {
+    for (let i = 0; i < 10; i++) {
+      const [r] = await q<{ render_status: string; write: boolean }>(`SELECT render_status, (manim_code IS NULL OR needs_fix) AS write FROM animations WHERE id = $1`, [id]);
+      if (r.render_status !== "queued") return;
+      await (r.write ? writeAnimation(id) : renderAnimation(id, { busyWaitMs: 1 }));
+    }
+  });
   const runCalls = async (id: string) => (await q<{ llm_calls: number }>(`SELECT llm_calls FROM research_runs WHERE id = $1`, [id]))[0].llm_calls;
   const animRow = async (id: string) =>
     (await q<{ render_status: string; render_error: string | null; video_path: string | null }>(`SELECT render_status, render_error, video_path FROM animations WHERE id = $1`, [id]))[0];
 
-  it("Manim: PROMPT.md few-shot request → 'animate' job; a 422 is sent back once as the retry turn, then it renders", async () => {
+  it("Manim: PROMPT.md few-shot request → 'render' job; a 422 goes back to 'animate' once as the retry turn, then it renders", async () => {
     const { run, anim } = await manimJob(`${TAG}matrix vectors ${TAG}m2`);
     expect(run.trace).toMatchObject({ animations: 1, manimQueued: 1 });
     expect(anim.render_status).toBe("queued");
     expect(anim.manim_code).toMatch(/^from manim import \*[\s\S]*class Explainer\(Scene\)/);
     expect(anim.manim_request).toMatch(/^\[\[MANIM\]\]\nTopic: .*Learner level: intermediate/);
-    expect(send).toHaveBeenCalledWith("animate", { animationId: anim.id }, { retryLimit: 0, expireInSeconds: 1800 });
+    expect(send).toHaveBeenCalledWith("render", { animationId: anim.id }, { retryLimit: 0, expireInSeconds: 1800 });
     expect((await videoRoute(new Request("http://t"), ctx(anim.id))).status).toBe(404); // not rendered yet
 
     const codes = sidecar([{ status: 422, body: { error: "render failed", stderr_tail: "NameError: name 'Foo' is not defined" } }, { status: 200 }]);
     const before = await runCalls(run.id);
+    // render-only step: no LLM call, the error is handed back through the row to the 'animate' (LLM) job
+    send.mockClear();
+    await withEnv({ ANIMATOR_URL: "http://animator.test" }, () => renderAnimation(anim.id));
+    expect((await q(`SELECT render_status, needs_fix FROM animations WHERE id = $1`, [anim.id]))[0]).toEqual({ render_status: "queued", needs_fix: true });
+    expect(send).toHaveBeenCalledWith("animate", { animationId: anim.id }, { retryLimit: 0, expireInSeconds: 1800 });
+    expect(await runCalls(run.id)).toBe(before);
+    // the LLM side has no sidecar (host worker, WORKER_ROLE=llm): it rewrites and queues 'render' again
+    await withEnv({ ANIMATOR_URL: "", WORKER_ROLE: "llm" }, () => writeAnimation(anim.id));
+    expect(send).toHaveBeenLastCalledWith("render", { animationId: anim.id }, { retryLimit: 0, expireInSeconds: 1800 });
     await render(anim.id);
     expect(await animRow(anim.id)).toEqual({ render_status: "ready", render_error: null, video_path: `anim/${anim.id}.mp4` });
+    expect((await q(`SELECT attempt, started_at IS NOT NULL AS s, finished_at >= started_at AS f FROM animations WHERE id = $1`, [anim.id]))[0]).toEqual({ attempt: 1, s: true, f: true });
     expect(codes).toHaveLength(2);
     expect(codes[1]).toContain("# fixed"); // the mock answered the retry turn ("failed with: …")
     expect(await runCalls(run.id)).toBe(before + 1); // the fix call is charged to the run's budget
@@ -290,10 +307,19 @@ describe("deep dive", () => {
     expect(anim.manim_request).toMatch(/^\[\[MANIM\]\]\nTopic: /);
     expect(send).toHaveBeenCalledWith("animate", { animationId: anim.id }, { retryLimit: 0, expireInSeconds: 1800 });
     // render job writes the code itself (article rows are queued without it), then the GET resolves videoUrl live
-    vi.stubGlobal("fetch", vi.fn(async () => new Response(new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112]), { status: 200 })));
-    await withEnv({ ANIMATOR_URL: "http://animator.test" }, () => renderAnimation(anim.id));
-    const after = await (await getDeep(new Request("http://t"), ctx(itemId))).json() as { article: DeepDive };
+    vi.spyOn(animator, "post").mockResolvedValue(new Response(new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112]), { status: 200 }));
+    const status = async () => ((await (await getDeep(new Request("http://t"), ctx(itemId))).json()) as { video: VideoStatus }).video;
+    expect(await status()).toMatchObject({ status: "queued", attempt: 0, startedAt: null, message: "Video is waiting its turn." });
+    expect((await status()).queuedAt).not.toBeNull();
+    // ETA = median of recent write+render durations (the earlier tests' renders made some)
+    expect((await status()).etaSeconds).toBeGreaterThanOrEqual(10);
+    await withEnv({ ANIMATOR_URL: "", WORKER_ROLE: "llm" }, () => writeAnimation(anim.id)); // host LLM worker writes the code
+    expect(send).toHaveBeenLastCalledWith("render", { animationId: anim.id }, { retryLimit: 0, expireInSeconds: 1800 });
+    expect((await status()).startedAt).not.toBeNull();
+    await withEnv({ ANIMATOR_URL: "http://animator.test" }, () => renderAnimation(anim.id)); // render-only worker
+    const after = await (await getDeep(new Request("http://t"), ctx(itemId))).json() as { article: DeepDive; video: VideoStatus };
     expect(after.article.videoUrl).toBe(`/api/animations/${anim.id}/video`);
+    expect(after.video).toMatchObject({ status: "ready", etaSeconds: null, message: "Video ready." });
     expect((await q<{ manim_code: string }>(`SELECT manim_code FROM animations WHERE id = $1`, [anim.id]))[0].manim_code).toMatch(/class Explainer\(Scene\)/);
     // the feed's topic animations never include article-level rows
     expect((await getFeed(goalId)).some((c) => c.kind === "animation")).toBe(false);
@@ -301,19 +327,27 @@ describe("deep dive", () => {
 });
 
 describe("stale job reaper", () => {
-  it("fails deep dives / renders orphaned by a dead worker, leaves fresh and queued ones alone", async () => {
+  it("fails deep dives orphaned by a dead worker and requeues their videos; leaves fresh and queued ones alone", async () => {
     const goalId = await goal(`${TAG}x1 ${TAG}x2`);
     await research(goalId, { fetchers: { arxiv: fixture(), hn: none, youtube: none, searxng: none, wikipedia: none } });
     const items = (await q<{ id: string }>(`SELECT item_id AS id FROM goal_items WHERE goal_id = $1 ORDER BY item_id LIMIT 3`, [goalId])).map((r) => r.id);
     await q(`INSERT INTO deepdives (item_id, status, updated_at) VALUES ($1, 'running', now() - interval '2 hours'), ($2, 'running', now()), ($3, 'queued', now() - interval '2 hours')`, items);
     const scene = JSON.stringify({ title: "t", elements: [], steps: [] });
-    const [old] = await q<{ id: string }>(`INSERT INTO animations (item_id, topic, title, scene, render_status, claimed_at) VALUES ($1, 't', 't', $2, 'rendering', now() - interval '2 hours') RETURNING id`, [items[0], scene]);
+    const [old] = await q<{ id: string }>(`INSERT INTO animations (item_id, topic, title, scene, manim_code, render_status, claimed_at) VALUES ($1, 't', 't', $2, 'code', 'rendering', now() - interval '2 hours') RETURNING id`, [items[0], scene]);
+    const [lost] = await q<{ id: string }>(`INSERT INTO animations (item_id, topic, title, scene, render_status, render_error) VALUES ($1, 't', 't', $2, 'failed', 'worker lost') RETURNING id`, [items[2], scene]);
     const [fresh] = await q<{ id: string }>(`INSERT INTO animations (item_id, topic, title, scene, render_status, claimed_at, created_at) VALUES ($1, 't', 't', $2, 'rendering', now(), now() - interval '3 hours') RETURNING id`, [items[1], scene]);
     for (const sql of REAP_STALE_JOBS_SQL) await q(sql);
+    send.mockClear();
+    expect(await requeueStaleVideos()).toBe(2);
+    expect(send.mock.calls.map((c) => [c[0], (c[1] as { animationId: string }).animationId]).sort())
+      .toEqual([["animate", lost.id], ["render", old.id]].sort()); // no code yet → the LLM job; code → render
     const dd = await q<{ item_id: string; status: string }>(`SELECT item_id, status FROM deepdives WHERE item_id = ANY($1::uuid[])`, [items]);
     expect(Object.fromEntries(dd.map((r) => [r.item_id, r.status]))).toEqual({ [items[0]]: "failed", [items[1]]: "running", [items[2]]: "queued" });
     const an = await q<{ id: string; render_status: string }>(`SELECT id, render_status FROM animations WHERE id = ANY($1::uuid[])`, [[old.id, fresh.id]]);
-    expect(Object.fromEntries(an.map((r) => [r.id, r.render_status]))).toEqual({ [old.id]: "failed", [fresh.id]: "rendering" });
+    expect(Object.fromEntries(an.map((r) => [r.id, r.render_status]))).toEqual({ [old.id]: "queued", [fresh.id]: "rendering" });
+    // a render worker that just started has nothing in flight: its fresh 'rendering' rows are orphans too
+    expect(await requeueStaleVideos(true)).toBe(1);
+    expect((await q(`SELECT render_status FROM animations WHERE id = $1`, [fresh.id]))[0]).toEqual({ render_status: "queued" });
   });
 });
 

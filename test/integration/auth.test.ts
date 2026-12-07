@@ -79,6 +79,14 @@ describe("auth basics", () => {
   it("signup inserts our users row with the same id", async () => {
     expect(await q(`SELECT role FROM users WHERE id = $1`, [B.id])).toEqual([{ role: "user" }]);
   });
+  it("POST /api/goals: minutesPerDay defaults to 20 and formats to every kind when omitted", async () => {
+    const res = await postGoal(post(B.cookie, { title: `${TAG} defaults goal`, level: "beginner", autoResearch: false }));
+    expect(res.status).toBe(201);
+    const { id } = await res.json();
+    expect(await q(`SELECT minutes_per_day, formats FROM goals WHERE id = $1`, [id]))
+      .toEqual([{ minutes_per_day: 20, formats: ["paper", "video", "article", "news", "resource", "practice"] }]);
+    await q(`DELETE FROM goals WHERE id = $1`, [id]);
+  });
 });
 
 describe("two-user isolation", () => {

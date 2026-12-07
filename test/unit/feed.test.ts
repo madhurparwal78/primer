@@ -156,6 +156,22 @@ describe("lesson-shaped sessions", () => {
       T("c", { role: "concept" }), T("f", { role: "concept", flow: ["a", "b", "c"] }), cand("v", "video", 0.5), T("e", { role: "example" }),
       T("d", { role: "deep" }), cand("n", "news", 0.5), cand("p", "paper", 0.5), T("x", {}),
     ].map(lessonSlot)).toEqual([0, 1, 1, 2, 3, 4, 3, 0]);
+    expect(lessonSlot(T("pr", { type: "practice", role: "concept" }))).toBe(2.5); // practice: after the example
+  });
+
+  it("practice: at most 1 per topic block, only clearly relevant, placed after the example card", () => {
+    const pool = [
+      T("c1", { role: "concept", relevance: 0.9 }), T("e1", { role: "example", relevance: 0.8 }), T("d1", { role: "deep", relevance: 0.7 }),
+      T("p1", { type: "practice", relevance: 0.85 }), T("p2", { type: "practice", relevance: 0.84 }),
+      cand("u1", "article", 0.9, { topic: "U", role: "concept" }), cand("pu", "practice", 0.45, { topic: "U" }), // below REL.VEC
+    ];
+    for (const seed of [1, 2, 3]) {
+      const out = rankAndArrange(pool, {}, { rng: seeded(seed), size: 7, exploreRate: 0.5, topicOrder: ["T", "U"] });
+      const ids = out.map((c) => c.id);
+      expect(ids.filter((id) => id.startsWith("p"))).toEqual(["p1"]);
+      expect(ids.indexOf("p1")).toBeGreaterThan(ids.indexOf("e1"));
+      expect(ids.indexOf("p1")).toBeLessThan(ids.indexOf("d1"));
+    }
   });
 
   it("orders each topic block concept → visual → example → deep → news, blocks in curriculum order", () => {

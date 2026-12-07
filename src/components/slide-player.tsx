@@ -9,6 +9,7 @@ import dynamic from "next/dynamic";
 // KaTeX + the scene engine load only when a scene slide is shown.
 const SceneRenderer = dynamic(() => import("./scene-renderer").then((m) => m.SceneRenderer), { ssr: false });
 import { clean, cleanAll } from "./text";
+import { VideoProgress, videoBusy, type VideoInfo, type VideoStatus } from "./video-status";
 
 export interface PlayerSlide { title: string; points: string[]; visual: "none" | "flow" | "scene"; focus?: number }
 
@@ -47,8 +48,8 @@ function posterFor(title: string) {
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 }
 
-export function SlidePlayer({ slides: raw, flow, scene, videoUrl, title, note }: {
-  slides: PlayerSlide[]; flow: string[] | null; scene: Scene | null; videoUrl?: string | null; title: string; note?: string;
+export function SlidePlayer({ slides: raw, flow, scene, videoUrl, video, title, note }: {
+  slides: PlayerSlide[]; flow: string[] | null; scene: Scene | null; videoUrl?: string | null; video?: VideoInfo | null; title: string; note?: string;
 }) {
   const reduced = useReducedMotion();
   const steps = cleanAll(flow ?? []);
@@ -61,14 +62,30 @@ export function SlidePlayer({ slides: raw, flow, scene, videoUrl, title, note }:
   const [i, setI] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [token, setToken] = useState(0);
-  const [tab, setTab] = useState<"slides" | "video">(videoUrl ? "video" : "slides");
+  // The slideshow is always the default; a video is offered in its own tab and never switched to automatically.
+  // Older responses have only videoUrl (= ready); a "ready" status without a URL has nothing to play.
+  const vstatus: VideoStatus = video ? (video.status === "ready" && !videoUrl ? "none" : video.status) : videoUrl ? "ready" : "none";
+  const vbusy = videoBusy(vstatus);
+  const hasVideoTab = vbusy || (vstatus === "ready" && !!videoUrl);
+  const [tab, setTab] = useState<"slides" | "video">("slides");
+  const [fresh, setFresh] = useState(false);
+  const [toast, setToast] = useState(false);
+  const [wasBusy, setWasBusy] = useState(vbusy);
+  if (wasBusy !== vbusy) {
+    setWasBusy(vbusy);
+    if (!vbusy && vstatus === "ready") { setFresh(true); setToast(true); }
+  }
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(false), 6000);
+    return () => clearTimeout(t);
+  }, [toast]);
   const [fs, setFs] = useState<"off" | "native" | "pseudo">("off");
   const root = useRef<HTMLDivElement>(null);
   const touch = useRef<{ x: number; y: number } | null>(null);
   const playBtn = useRef<HTMLButtonElement>(null);
 
   useEffect(() => { if (!reduced) setPlaying(true); }, [reduced]);
-  useEffect(() => { if (videoUrl) setTab("video"); }, [videoUrl]);
   useEffect(() => {
     const sync = () => setFs((f) => (document.fullscreenElement === root.current ? "native" : f === "native" ? "off" : f));
     document.addEventListener("fullscreenchange", sync);
@@ -100,7 +117,8 @@ export function SlidePlayer({ slides: raw, flow, scene, videoUrl, title, note }:
     else if (e.key === "Escape" && fs === "pseudo") setFs("off");
   };
 
-  if (!n && !videoUrl) return null;
+  if (!n && !videoUrl && !vbusy) return null;
+  const showVideo = tab === "video" && hasVideoTab;
   const s = slides[Math.min(i, n - 1)];
   const focus = Math.max(0, Math.min((s?.focus ?? 0), (s?.visual === "flow" ? steps.length : sceneSteps.length) - 1));
   const visualCaption = s?.visual === "flow" ? "" : s?.visual === "scene" ? clean(sceneSteps[focus]?.caption) : "";
@@ -111,16 +129,29 @@ export function SlidePlayer({ slides: raw, flow, scene, videoUrl, title, note }:
       data-testid="watch-player" ref={root} tabIndex={0} onKeyDown={onKey}>
       <div className="watch-head">
         <h2 className="watch-h">Watch</h2>
-        {videoUrl && (
-          <div className="seg" role="tablist" aria-label="Format">
-            <button role="tab" aria-selected={tab === "slides"} onClick={() => setTab("slides")}><Presentation size={16} aria-hidden="true" /> Slides</button>
-            <button role="tab" aria-selected={tab === "video"} onClick={() => { setTab("video"); setPlaying(false); }}><Video size={16} aria-hidden="true" /> Video</button>
+        {vstatus !== "none" && (
+          <div className="watch-video" data-testid="watch-video-status" data-status={vstatus}>
+            {hasVideoTab ? (
+              <div className="seg" role="tablist" aria-label="Format">
+                <button role="tab" aria-selected={!showVideo} onClick={() => setTab("slides")}><Presentation size={16} aria-hidden="true" /> Slides</button>
+                <button role="tab" aria-selected={showVideo} data-testid="watch-video-tab" onClick={() => { setTab("video"); setPlaying(false); setFresh(false); setToast(false); }}>
+                  <Video size={16} aria-hidden="true" /> Video
+                  {vbusy && <span className="tab-note">In progress</span>}
+                  {fresh && <span className="tab-badge" data-testid="watch-video-badge">New</span>}
+                </button>
+              </div>
+            ) : vstatus === "failed" ? (
+              <p className="meta">No video this time; the slideshow covers it.</p>
+            ) : null}
           </div>
         )}
         {note && <span className="meta">{note}</span>}
       </div>
+      {toast && <p className="toast" role="status" data-testid="watch-video-toast"><Check size={16} aria-hidden="true" /> Video ready. Open the Video tab when you like.</p>}
 
-      {tab === "video" && videoUrl ? (
+      {showVideo && vbusy && video ? (
+        <div className="stage stage-gen"><VideoProgress video={video} reduced={reduced} /></div>
+      ) : showVideo && videoUrl ? (
         <div className="stage stage-video">
           <video src={videoUrl} controls playsInline preload="metadata" data-testid="watch-video" width={1280} height={720} poster={posterFor(title)} />
         </div>

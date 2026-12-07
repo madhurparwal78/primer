@@ -8,19 +8,19 @@ import { startResearch } from "@/lib/research/enqueue";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const ContentTypeEnum = z.enum(["paper", "video", "article", "news", "resource"]);
+const ContentTypeEnum = z.enum(["paper", "video", "article", "news", "resource", "practice"]);
 const Body = z.object({
   title: z.string().trim().min(3).max(200),
   level: z.enum(["beginner", "intermediate", "advanced"]),
-  minutesPerDay: z.number().int().min(5).max(240),
-  formats: z.array(ContentTypeEnum).max(5),
+  minutesPerDay: z.number().int().min(5).max(240).default(20),
+  formats: z.array(ContentTypeEnum).max(ContentTypeEnum.options.length).default(() => [...ContentTypeEnum.options]),
   autoResearch: z.boolean().default(true),
 });
 export const GOAL_FIELDS = {
   title: "Describe what you want to learn in 3 to 200 characters.",
   level: "Pick a level: beginner, intermediate or advanced.",
   minutesPerDay: "Pick between 5 and 240 minutes.",
-  formats: "Pick up to 5 kinds of content.",
+  formats: "Pick from the listed kinds of content.",
 };
 
 export const GET = authed(async (user) => {

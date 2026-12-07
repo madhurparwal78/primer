@@ -48,6 +48,8 @@ On first start the worker indexes resource links from these lists and checks the
 
 free-programming-books (subjects, courses), build-your-own-x, coding-interview-university, system-design-primer, awesome-python, the-book-of-secret-knowledge, ossu/computer-science, awesome-llm-apps, tech-interview-handbook, free-for-dev, papers-we-love, every-programmer-should-know, awesome-interview-questions, ai-engineering-from-scratch, 30-Days-Of-Python, Best-websites-a-programmer-should-visit, and the interview banks kdn251/interviews (MIT), Olshansk/interview (WTFPL), awesome-data-analysis (CC0). `npm run sync-curated -- owner/repo` indexes a newly added list without waiting for the weekly sync. (b7leung/MLE-Flashcards, GPL-3.0, is not indexed: its cards are PowerPoint decks and its README has no link list.)
 
+**freeCodeCamp practice (BSD-3-Clause):** every workshop, lab and legacy challenge set of the English curriculum is indexed as a *practice* card (title, certification > block path, a link to its first challenge on freecodecamp.org; no challenge text). The feed shows at most one per topic, after the example card, and only when it closely matches the topic. `npm run sync-curated -- freecodecamp` indexes it on its own.
+
 **3Blue1Brown videos (no API key):** every video listed in [3b1b/captions](https://github.com/3b1b/captions) is indexed for matching. The transcript only shapes the search vector and is never stored or shown; the feed plays the official YouTube embed.
 
 ## Run it
@@ -81,6 +83,61 @@ npm run dev                     # terminal 2
   - This works only when the **worker runs on the host** (`npm run worker`), where the CLI and its login live — not inside Docker.
   - Usage counts against that plan's limits and is subject to its terms; intended for personal, self-hosted use.
   - Tested with Claude Code 2.1.x and codex-cli 0.164. A `gemini-cli` provider is documented-but-untested and therefore not implemented (the Gemini CLI was not available to verify its flags).
+
+### Connect Claude Code or Codex (use your subscription)
+
+Research quality and speed improve a lot with a bigger model. If you already pay for Claude (Pro/Max) or ChatGPT (Plus/Pro), Primer can use it through the **official** command-line tools, signed in as you. No API key needed.
+
+**1. Install and sign in once** (on the machine that runs Primer):
+
+| | Claude Code | Codex |
+|---|---|---|
+| Install | `npm install -g @anthropic-ai/claude-code` | `npm install -g @openai/codex` |
+| Sign in | run `claude` once and follow the login | `codex login` (choose "Sign in with ChatGPT") |
+| Check | `claude --version` | `codex login status` shows "Logged in using ChatGPT" |
+
+**2. Point Primer at it** in `.env`:
+
+```bash
+LLM_PROVIDER=claude-cli     # or: codex-cli
+CLI_MODEL=                  # optional: e.g. haiku / sonnet (Claude) or a Codex model name; empty = the CLI default
+CLI_TIMEOUT_SEC=300
+SEARXNG_URL=http://localhost:8888      # host addresses for the optional search/crawl sidecars
+CRAWL4AI_URL=http://localhost:11235
+```
+
+**3. Run the worker on your machine, not in Docker** (the CLI and its login live on your machine; Primer never copies your login into a container):
+
+```bash
+docker compose stop worker      # the app, db and sidecars keep running in Docker
+npm install                     # first time only
+npm run worker                  # leave this running (or: nohup npm run worker > worker.log 2>&1 &); videos: see "Good to know"
+```
+
+**4. Check it:** press Research on any goal. The goal page shows the stages moving; the worker log shows each step.
+
+To switch back to the local model: set `LLM_PROVIDER=ollama`, stop the host worker (Ctrl+C) and run `docker compose --profile app up -d worker`.
+
+What we measured on an M1 Pro (one structured planning call, and one full research run):
+
+| Provider | Planning call | Full research run ("How compound interest works") |
+|---|---|---|
+| `codex-cli` (ChatGPT login) | 6.5 s | 8 min, 23/23 cards fully summarized, 0 fallbacks |
+| `claude-cli` default model | 6.0 s | not run |
+| `claude-cli` with `CLI_MODEL=haiku` | 9.3 s | not run |
+| Ollama `qwen3:4b` (local) | not measured | 15-27 min, about 40% of cards fell back to extracts |
+
+Good to know:
+- Calls count against your plan's usage limits and follow its terms. This is meant for **personal, self-hosted** use, not for selling access to your subscription.
+- **Videos:** the host worker can't reach the optional Manim renderer (it sits on a private Docker network, on purpose). Split the work: the host worker does everything that needs the LLM (it writes the Manim code), a render-only worker in Docker sends that code to the renderer:
+
+  ```bash
+  nohup env WORKER_ROLE=llm npm run worker > worker.log 2>&1 &                       # host: research, articles, Manim code
+  WORKER_ROLE_DOCKER=render docker compose --profile app --profile animate up -d worker   # Docker: renders only, no LLM
+  ```
+
+  `WORKER_ROLE` is `all` (default: one worker does everything), `llm` (everything except rendering) or `render` (only renders). Render errors go back to the LLM worker for a fix (at most 2, stops when the same error repeats). Your CLI login never enters a container, and the renderer stays off the network.
+- Keep the machine awake while research runs.
 
 ### Choosing a model
 

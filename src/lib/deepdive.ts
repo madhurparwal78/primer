@@ -3,7 +3,7 @@ import { q, pool } from "@/lib/db";
 import { ITEM_COLS, getFeed } from "@/lib/feed";
 import { clip, jaccard, lexicalMatch, publisherLabel, terms } from "@/lib/rag";
 import { getBoss } from "@/lib/research/enqueue";
-import type { DeepDive, FeedCandidate, Slide } from "@/lib/types";
+import type { DeepDive, FeedCandidate, Slide, VideoStatus } from "@/lib/types";
 
 // pg-boss fetches by priority DESC: a learner's click jumps ahead of pre-generation.
 const ON_DEMAND = 10;
@@ -69,7 +69,7 @@ export async function requestDeepDive(itemId: string, userId: string): Promise<{
 }
 
 /** GET: status + article (when ready) + the item card itself; null when the item doesn't exist. */
-export async function getDeepDive(itemId: string): Promise<{ status: DeepDiveStatus; error?: string; article?: DeepDive; item: FeedCandidate } | null> {
+export async function getDeepDive(itemId: string): Promise<{ status: DeepDiveStatus; error?: string; article?: DeepDive; video?: VideoStatus | null; item: FeedCandidate } | null> {
   // One round trip: item card + deep-dive row + its rendered video (the Manim video renders after the text).
   const [found] = await q<FeedCandidate & { dd_status: DeepDiveStatus | null; dd_article: DeepDive | null; dd_error: string | null; anim_id: string | null }>(
     `SELECT ${ITEM_COLS}, ci.topic, 0::real AS relevance, d.status AS dd_status, d.article AS dd_article, d.error AS dd_error,
@@ -91,7 +91,37 @@ export async function getDeepDive(itemId: string): Promise<{ status: DeepDiveSta
       sources: row.article.sources.map((x) => ({ ...x, source: publisherLabel(x.url, x.source) })),
     };
   }
-  return { status: row.status, ...(row.error ? { error: row.error } : {}), ...(article ? { article } : {}), item };
+  return { status: row.status, ...(row.error ? { error: row.error } : {}), ...(article ? { article, video: await videoStatus(itemId) } : { video: null }), item };
+}
+
+const VIDEO_MESSAGES: Record<VideoStatus["status"], string> = {
+  none: "No video for this article. The slideshow walks through it.",
+  queued: "Video is waiting its turn.",
+  writing: "Writing the animation.",
+  rendering: "Rendering the video.",
+  ready: "Video ready.",
+  failed: "Couldn't make a video for this article. The slideshow covers the same steps.",
+};
+
+/** The article's latest video row + an ETA from the median of the last 20 successful write+render durations. */
+export async function videoStatus(itemId: string): Promise<VideoStatus> {
+  const [a] = await q<{ render_status: VideoStatus["status"]; queued_at: Date | null; started_at: Date | null; attempt: number; median: number | null }>(
+    `SELECT a.render_status, a.queued_at, a.started_at, a.attempt,
+            (SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM x.finished_at - x.started_at))::float8
+               FROM (SELECT finished_at, started_at FROM animations WHERE render_status = 'ready' AND started_at IS NOT NULL AND finished_at IS NOT NULL
+                      ORDER BY finished_at DESC LIMIT 20) x) AS median
+       FROM animations a WHERE a.item_id = $1 ORDER BY a.created_at DESC LIMIT 1`,
+    [itemId],
+  );
+  const status = a?.render_status ?? "none";
+  const active = status === "queued" || status === "writing" || status === "rendering";
+  const elapsed = a?.started_at ? (Date.now() - a.started_at.getTime()) / 1000 : 0;
+  const message = status === "writing" && a!.attempt > 0 ? `Fixing the animation (attempt ${a!.attempt + 1} of 3).` : VIDEO_MESSAGES[status];
+  return {
+    status, message, attempt: a?.attempt ?? 0,
+    queuedAt: a?.queued_at?.toISOString() ?? null, startedAt: a?.started_at?.toISOString() ?? null,
+    etaSeconds: active && a!.median != null ? Math.max(10, Math.round(a!.median - elapsed)) : null,
+  };
 }
 
 /**

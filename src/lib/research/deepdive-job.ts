@@ -1,5 +1,4 @@
 import { z } from "zod";
-import { config } from "@/lib/config";
 import { q, toVec } from "@/lib/db";
 import { llmObject } from "@/lib/llm";
 import { clip, terms, cleanSourceText, groundedFlow, isVisualTopic, stripEmoji, publisherLabel } from "@/lib/rag";
@@ -7,8 +6,7 @@ import { rerankScores } from "@/lib/rerank";
 import { parseScene, sanitizeMermaid } from "@/lib/scene";
 import { DEEPDIVE_FAILED, citeParagraphs, distinctSubtitle, gradeSlides, groundMarkdown, slidesFromArticle } from "@/lib/deepdive";
 export { distinctSubtitle } from "@/lib/deepdive";
-import { SceneOutSchema, groundedScene, sceneBrief, scenePrompt } from "@/lib/animate";
-import { getBoss } from "@/lib/research/enqueue";
+import { SceneOutSchema, groundedScene, sceneBrief, scenePrompt, sendWrite, videosEnabled } from "@/lib/animate";
 import { fetchPageText } from "@/lib/connectors/crawl";
 import { fetchWikipediaText } from "@/lib/connectors/wikipedia";
 import { fetchArxivById } from "@/lib/connectors/arxiv";
@@ -158,17 +156,17 @@ export async function runDeepDive(itemId: string): Promise<void> {
     };
     await q(`UPDATE deepdives SET status = 'ready', article = $2, error = NULL, updated_at = now() WHERE item_id = $1`, [itemId, JSON.stringify(article)]);
 
-    // Article video (optional sidecar): process or math → an item-level animation, rendered by the 'animate' job.
-    if (config.ANIMATOR_URL && scene && (flow || hasMath(markdown) || isVisualTopic(it.title))) {
-      const [existing] = await q(`SELECT 1 FROM animations WHERE item_id = $1 AND render_status IN ('queued', 'rendering', 'ready')`, [itemId]);
+    // Article video (optional sidecar): process or math → an item-level animation, written by the 'animate' job, rendered by 'render'.
+    if (videosEnabled() && scene && (flow || hasMath(markdown) || isVisualTopic(it.title))) {
+      const [existing] = await q(`SELECT 1 FROM animations WHERE item_id = $1 AND render_status IN ('queued', 'writing', 'rendering', 'ready')`, [itemId]);
       if (!existing) {
         const request = `[[MANIM]]\nTopic: ${it.title}. Learner level: ${it.level ?? "beginner"}.\nGoal: Explain ${it.title}.\n` +
           `Key facts:\n${(flow ?? facts).slice(0, 8).map((f) => `- ${f}`).join("\n")}`;
         const [{ id }] = await q<{ id: string }>(
-          `INSERT INTO animations (item_id, topic, title, scene, manim_request, render_status) VALUES ($1, $2, $3, $4, $5, 'queued') RETURNING id`,
+          `INSERT INTO animations (item_id, topic, title, scene, manim_request, render_status, queued_at) VALUES ($1, $2, $3, $4, $5, 'queued', now()) RETURNING id`,
           [itemId, it.topic ?? it.title, scene.title, JSON.stringify(scene), request],
         );
-        await (await getBoss()).send("animate", { animationId: id }, { retryLimit: 0, expireInSeconds: 1800 });
+        await sendWrite(id);
       }
     } else if (madeScene) {
       await q(`INSERT INTO animations (item_id, topic, title, scene) VALUES ($1, $2, $3, $4)`, [itemId, it.topic ?? it.title, scene!.title, JSON.stringify(scene)]);

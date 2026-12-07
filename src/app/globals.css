@@ -257,7 +257,7 @@ body:has(.feed) .container { padding: 0; max-width: none; }
 .timeline[data-stage="failed"] .timeline-title { color: var(--danger); }
 .timeline .meta { font-family: var(--mono); }
 .bar { position: relative; height: 4px; border-radius: 2px; background: var(--surface-2); overflow: hidden; }
-.bar i { position: absolute; inset: 0 auto 0 0; background: var(--accent-bg); border-radius: 2px; transition: width 400ms var(--ease); }
+.bar i { position: absolute; inset: 0 auto 0 0; background: var(--accent-bg); border-radius: 2px; transition: width 700ms var(--ease); }
 .bar.indeterminate i { width: 34%; animation: sweep 1.4s var(--ease) infinite; }
 @keyframes sweep { from { left: -34%; } to { left: 100%; } }
 .tl { list-style: none; margin: 0; padding: 0; display: grid; }
@@ -276,7 +276,9 @@ body:has(.feed) .container { padding: 0; max-width: none; }
 .tl li[data-state="failed"] { color: var(--danger); }
 .tl li[data-state="failed"] .tl-dot { border-color: var(--danger); color: var(--danger); }
 .tl li[data-state="skipped"] .tl-text strong { text-decoration: line-through; }
-.tl-counts { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; }
+.tl-counts { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; font-variant-numeric: tabular-nums; }
+.xfade { display: inline-grid; }
+.xfade > * { grid-area: 1 / 1; }
 .wait { display: grid; gap: 0.4rem; padding-top: 1rem; border-top: 1px solid var(--line); }
 .wait h3 { font-size: 0.9375rem; }
 .run-details { border: 1px solid var(--line); border-radius: var(--r); padding: 0 1rem; }
@@ -494,6 +496,28 @@ body:has(.feed) .container { padding: 0; max-width: none; }
 }
 .stage-video { container-type: normal; background: #000; }
 .stage-video video { width: 100%; height: 100%; display: block; object-fit: contain; }
+.watch-video { margin-left: auto; }
+.watch-video > .meta { margin: 0; }
+.seg .tab-note { font-weight: 500; font-size: 0.75rem; color: var(--muted); }
+.seg .tab-badge { padding: 0.15rem 0.4rem; border-radius: 6px; background: var(--accent-bg); color: var(--on-accent); font-size: 0.6875rem; font-weight: 700; }
+.stage-gen { display: grid; place-items: center; padding: 1.25rem; }
+.vgen { display: flex; align-items: center; gap: 1.5rem; max-width: 34rem; }
+.vgen-ring { position: relative; flex: none; width: 112px; height: 112px; display: grid; place-items: center; }
+.vgen-ring svg { position: absolute; inset: 0; width: 100%; height: 100%; transform: rotate(-90deg); }
+.vgen-ring svg.spin { animation: spin-ring 1.6s linear infinite; }
+.vgen-fill { fill: none; stroke: var(--accent-bg); stroke-width: 8; stroke-linecap: round; transition: stroke-dashoffset 1s linear; }
+.vgen-time { font: 600 1.25rem/1 var(--mono); font-variant-numeric: tabular-nums; color: var(--ink); }
+.vgen-text { display: grid; gap: 0.5rem; min-width: 0; }
+.vgen-text p { margin: 0; }
+.vgen-msg { color: var(--ink); }
+.vgen-steps { list-style: none; margin: 0 0 0.25rem; padding: 0; display: grid; gap: 0.35rem; color: var(--muted); font-size: 0.875rem; }
+.vgen-steps li { display: flex; align-items: center; gap: 0.5rem; }
+.vgen-steps li[data-state="current"] { color: var(--ink); font-weight: 700; }
+.vgen-steps li[data-state="complete"] { color: var(--ink); }
+.vgen-dot { flex: none; width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--line); display: grid; place-items: center; }
+.vgen-steps li[data-state="complete"] .vgen-dot { background: var(--accent-bg); border-color: var(--accent-bg); color: var(--on-accent); }
+.vgen-steps li[data-state="current"] .vgen-dot { border-color: var(--accent-bg); box-shadow: inset 0 0 0 3px var(--surface), inset 0 0 0 8px var(--accent-bg); }
+@container (max-width: 520px) { .vgen { flex-direction: column; align-items: flex-start; gap: 1rem; } .vgen-ring { width: 88px; height: 88px; } }
 .stage-progress { position: absolute; z-index: 2; top: 3.2cqh; left: 3cqw; right: 3cqw; display: flex; gap: 0.8cqw; }
 .stage-progress i { flex: 1; height: max(3px, 0.9cqh); border-radius: 2px; background: var(--line); overflow: hidden; }
 .stage-progress i.done { background: var(--ink); opacity: 0.55; }
@@ -717,8 +741,15 @@ body:has(.feed) .container { padding: 0; max-width: none; }
   .lesson-done, .verdict { animation: pop 380ms var(--ease) both; }
   .feed .card.is-in .flowchart li { animation: rise 420ms var(--ease) both; animation-delay: calc(var(--i) * 380ms + 250ms); }
   .feed .card.is-in .flowchart li::before { animation: draw 380ms var(--ease) both; animation-delay: calc(var(--i) * 380ms + 520ms); }
-  .tl li[data-state="current"] .tl-dot { animation: pop 420ms var(--ease) both; }
+  /* advance, per step: the finished dot gets its check, the connector below it fills, then the next dot lights up and pulses */
   .tl li[data-state="complete"] .tl-dot { animation: pop 300ms var(--ease) both; }
+  .tl li[data-state="current"]::before, .tl li[data-state="complete"]:last-child::before { transform-origin: top; animation: draw 300ms var(--ease) 120ms both; }
+  .tl li[data-state="current"] .tl-dot { animation: pop 420ms var(--ease) 380ms both, pulse-step 1.4s var(--ease) 800ms infinite; }
+  .tl li[data-state="current"] .tl-text { animation: rise 360ms var(--ease) 380ms both; }
+  .vgen-steps li[data-state="current"] .vgen-dot { animation: pulse-vstep 1.4s var(--ease) infinite; }
+  .vgen-steps li[data-state="complete"] .vgen-dot { animation: pop 300ms var(--ease) both; }
+  .xfade-in { animation: fade-in 360ms var(--ease) both; }
+  .xfade-out { animation: fade-out 360ms var(--ease) both; }
   .ring-fill { animation: ring 900ms var(--ease) 120ms both; }
   .slide .slide-num, .slide .slide-title { animation: slide-in 520ms var(--ease) both; }
   .slide .slide-title { animation-delay: 80ms; }
@@ -742,9 +773,15 @@ body:has(.feed) .container { padding: 0; max-width: none; }
 @keyframes slide-in { from { opacity: 0; transform: translateX(6%); } to { opacity: 1; transform: none; } }
 @keyframes pulse-node { 0%, 100% { box-shadow: 0 0 0 0 var(--accent-soft); } 50% { box-shadow: 0 0 0 8px var(--accent-soft); } }
 @keyframes pulse-stroke { 0%, 100% { stroke-width: 0.9; } 50% { stroke-width: 1.8; } }
+@keyframes pulse-step { 0%, 100% { box-shadow: inset 0 0 0 4px var(--surface), inset 0 0 0 11px var(--accent-bg), 0 0 0 0 var(--accent-soft); } 50% { box-shadow: inset 0 0 0 4px var(--surface), inset 0 0 0 11px var(--accent-bg), 0 0 0 7px var(--accent-soft); } }
+@keyframes pulse-vstep { 50% { box-shadow: inset 0 0 0 3px var(--surface), inset 0 0 0 8px var(--accent-bg), 0 0 0 5px var(--accent-soft); } }
+@keyframes spin-ring { to { transform: rotate(270deg); } }
+@keyframes fade-in { from { opacity: 0; } }
+@keyframes fade-out { to { opacity: 0; } }
 @keyframes ring { from { stroke-dashoffset: var(--full); } to { stroke-dashoffset: var(--off); } }
 @media (prefers-reduced-motion: reduce) {
   .spin, .bar.indeterminate i { animation: none; }
+  .bar i, .vgen-fill { transition: none; }
   .bar.indeterminate i { left: 0; width: 100%; opacity: 0.5; }
   .sc-el, .sc-arrow, .flow li, .flow li::before, .chain-node { transition: none; }
 }
@@ -1006,3 +1043,6 @@ body:has(.feed) .net-status { position: fixed; left: 0; right: 0; }
 .import-more[open] > summary { margin-bottom: 0.6rem; }
 .import-review { position: sticky; top: 0; z-index: 25; display: grid; gap: 0.5rem; margin-top: 1rem; padding: 0.9rem 1rem; border: 1px solid var(--accent); border-radius: var(--r); background: var(--accent-soft); }
 .import-review ul { margin: 0; padding-left: 1.2rem; font-size: 0.9rem; }
+.practice { display: grid; gap: 0.75rem; }
+.practice .kicker { display: inline-flex; align-items: center; gap: 0.4rem; font-weight: 700; }
+.practice .lesson-actions { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; }

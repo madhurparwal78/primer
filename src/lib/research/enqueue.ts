@@ -10,8 +10,8 @@ export const REAP_STALE_RUNS_SQL = `UPDATE research_runs SET status = 'failed', 
   WHERE status IN ('queued', 'running') AND created_at < now() - interval '1 hour'`;
 
 /**
- * Deep dives / renders claimed by a worker that died (container recreated mid-job) never finish: past the jobs' 30 min
- * expiry they are failed so a later request (or pregen) can retry them. Queued rows are left alone (their job waits).
+ * Deep dives / tailor / import jobs claimed by a worker that died (container recreated mid-job) never finish: past the jobs' 30 min
+ * expiry they are failed so a later request (or pregen) can retry them (videos: requeueStaleVideos). Queued rows are left alone (their job waits).
  */
 export const REAP_STALE_JOBS_SQL = [
   `UPDATE deepdives SET status = 'failed', error = 'Couldn''t write this article right now. Try again in a few minutes.', error_detail = 'worker lost', updated_at = now()
@@ -20,8 +20,6 @@ export const REAP_STALE_JOBS_SQL = [
     WHERE status IN ('queued', 'running') AND updated_at < now() - interval '40 minutes'`,
   `UPDATE resume_imports SET status = 'failed', text = NULL, error = 'Couldn''t read your resume right now. Try again in a few minutes.', error_detail = 'worker lost', updated_at = now()
     WHERE status IN ('queued', 'running') AND updated_at < now() - interval '40 minutes'`,
-  `UPDATE animations SET render_status = 'failed', render_error = 'worker lost'
-    WHERE render_status = 'rendering' AND claimed_at < now() - interval '40 minutes'`,
 ];
 
 export function getBoss(): Promise<PgBoss> {
@@ -31,7 +29,7 @@ export function getBoss(): Promise<PgBoss> {
     const boss = new PgBoss({ connectionString: config.DATABASE_URL, connectionTimeoutMillis: 30_000, useListenNotify: true });
     boss.on("error", (e) => console.error("[pg-boss]", e));
     await boss.start();
-    for (const name of ["research", "animate", "deepdive", "media-gc", "tailor", "resume-import"]) { // pg-boss v10+: queues must exist
+    for (const name of ["research", "animate", "render", "deepdive", "media-gc", "tailor", "resume-import"]) { // pg-boss v10+: queues must exist
       await boss.createQueue(name, { notify: true });
       await boss.updateQueue(name, { notify: true }); // queues created before notify existed
     }

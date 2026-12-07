@@ -28,6 +28,7 @@ const Env = z.object({
   MAX_LLM_CALLS: z.coerce.number().int().default(10),
   MAX_ANIMATIONS: z.coerce.number().int().default(3),   // Scenes per research run (1 LLM call each)
   ANIMATOR_URL: opt,                                    // Manim sidecar; unset = scenes only, no MP4s
+  WORKER_ROLE: z.enum(["all", "render", "llm"]).default("all"), // render: only the 'render' queue; llm: everything else
   MEDIA_DIR: opt,                                       // default: /app/media if present, else ./.media
   DEEPDIVE_DAILY_CAP: z.coerce.number().int().default(20),   // on-demand "Go deeper" articles per 24h
   DEEPDIVE_PREGEN: z.coerce.number().int().default(8),       // articles pre-written per research run (feed order)

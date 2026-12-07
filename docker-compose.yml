@@ -59,6 +59,7 @@ services:
       SEARXNG_URL: ${SEARXNG_URL_DOCKER:-}
       CRAWL4AI_URL: ${CRAWL4AI_URL_DOCKER:-}
       ANIMATOR_URL: ${ANIMATOR_URL_DOCKER:-}
+      WORKER_ROLE: ${WORKER_ROLE_DOCKER:-all}   # render = only renders videos (host worker runs WORKER_ROLE=llm; README)
     extra_hosts: ["host.docker.internal:host-gateway"]   # Linux: reach Ollama on the host
     volumes: [hfcache:/app/.cache, media:/app/media]
     networks: [default, sandbox]

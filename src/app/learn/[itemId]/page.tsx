@@ -13,6 +13,7 @@ import { sourceLabel } from "@/components/source-label";
 import type { PlayerSlide } from "@/components/slide-player";
 import { clean, cleanAll } from "@/components/text";
 import { QaThrow } from "@/components/error-view";
+import { readVideo, videoBusy } from "@/components/video-status";
 
 // The player and scene engine (KaTeX) are split out of the first load; the stage-sized skeleton avoids a layout jump.
 const SlidePlayer = dynamic(() => import("@/components/slide-player").then((m) => m.SlidePlayer), {
@@ -40,7 +41,8 @@ function interimSlides(it: FeedCandidate): PlayerSlide[] {
   (Array.isArray(it.keyPoints) ? it.keyPoints : []).forEach((p, k) => out.push({ title: `Key point ${k + 1}`, points: [p], visual: "none" }));
   return out;
 }
-interface Resp { status: Status; error?: string; article?: DeepDive; item?: FeedCandidate }
+interface Resp { status: Status; error?: string; article?: DeepDive & { video?: unknown }; item?: FeedCandidate; video?: unknown }
+const videoOf = (d: Resp | null) => readVideo(d?.video ?? d?.article?.video);
 
 // Turn bare [n] citations (also runs like [1][3]) into links to #source-n; skips real links such as [n](url).
 const linkCitations = (md: string) => md.replace(/\[(\d{1,3})\](?![(:])/g, "[$1](#source-$1)");
@@ -72,6 +74,8 @@ export default function ArticlePage() {
       setProblem("");
       if (d.status === "none" && !requested.current && !(await request())) return;
       if (d.status !== "ready" && d.status !== "failed") timer.current = setTimeout(poll, 2000);
+      // Article done but its video still being made: check back every 5 s until it is ready or failed.
+      else if (d.status === "ready" && videoBusy(videoOf(d)?.status ?? "none")) timer.current = setTimeout(poll, 5000);
     } catch {
       setProblem("network");
       timer.current = setTimeout(poll, 4000);
@@ -113,7 +117,7 @@ export default function ArticlePage() {
           </header>
 
           <SlidePlayer slides={Array.isArray(a.slides) && a.slides.length ? a.slides : slidesFromArticle(a)} flow={a.flow ?? null}
-            scene={a.scene ?? null} videoUrl={a.videoUrl ?? null} title={clean(a.title)} />
+            scene={a.scene ?? null} videoUrl={a.videoUrl ?? null} video={videoOf(data)} title={clean(a.title)} />
           {a.scene && Array.isArray(a.scene.elements) && a.scene.elements.length > 0 && !(Array.isArray(a.slides) && a.slides.some((x) => x.visual === "scene")) && <SceneRenderer scene={a.scene} />}
 
           <div className="prose" data-testid="article-body">

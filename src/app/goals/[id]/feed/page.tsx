@@ -5,7 +5,7 @@ import { memo, useCallback, useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useParams, useSearchParams } from "next/navigation";
-import { Bookmark, BookOpen, Check, ExternalLink, Flag, Heart, MoreHorizontal, PartyPopper, RotateCcw, X } from "lucide-react";
+import { Bookmark, BookOpen, Check, Code, ExternalLink, Flag, Heart, MoreHorizontal, PartyPopper, RotateCcw, X } from "lucide-react";
 import type { Animation, CardRole, FeedCandidate, FeedCard } from "@/lib/types";
 import { FlowChart, FlowDialogButton } from "@/components/flow-diagram";
 import { sourceLabel } from "@/components/source-label";
@@ -312,7 +312,9 @@ const ItemCard = memo(function ItemCard({ item, idx, post, goalId, deepReady, ne
   const isVideo = item.type === "video" && !!item.externalId;
   const isVisual = !isVideo && flow.length >= 2 && (item.role === "visual" || points.length === 0);
   const isResource = item.type === "resource";
-  const kind = isVideo ? "video" : isVisual ? "visual" : isResource ? "resource" : "concept";
+  // ContentType "practice" (freeCodeCamp) may land in the shared types after this; compare loosely until then.
+  const isPractice = (item.type as string) === "practice";
+  const kind = isPractice ? "practice" : isVideo ? "video" : isVisual ? "visual" : isResource ? "resource" : "concept";
 
   return (
     <article className={`card card-${kind}`} data-idx={idx} data-testid="feed-card" data-item-id={item.id} data-type={item.type} data-kind={kind}
@@ -323,7 +325,9 @@ const ItemCard = memo(function ItemCard({ item, idx, post, goalId, deepReady, ne
           {item.topic && <span>{clean(item.topic)}</span>}
         </p>
 
-        {isVideo ? (
+        {isPractice ? (
+          <Practice item={item} title={title} post={post} memory={memory} />
+        ) : isVideo ? (
           <>
             <h2 id={`t-${item.id}`} className="card-title">{title}</h2>
             <div className="video-frame">
@@ -359,6 +363,36 @@ const ItemCard = memo(function ItemCard({ item, idx, post, goalId, deepReady, ne
     </article>
   );
 });
+
+// A hands-on exercise hosted elsewhere: open it in a new tab, then mark it done here (a got_it).
+function Practice({ item, title, post, memory }: { item: Item; title: string; post: Post; memory: Memory }) {
+  const [done, setDone] = useState(memory.get(`practice:${item.id}`) === true);
+  // The eyebrow already shows the topic; a fuller path (if the backend sends one) goes under the title.
+  const path = clean((item as { topicPath?: unknown }).topicPath as string);
+  const attr = (item as { attribution?: unknown }).attribution;
+  const host = typeof attr === "string" && attr.trim() ? attr : "freeCodeCamp";
+  const safe = /^https:\/\//.test(item.url) ? item.url : undefined;
+  return (
+    <div className="practice" data-testid="practice-card">
+      <p className="kicker"><Code size={16} aria-hidden="true" /> Practice</p>
+      <h2 id={`t-${item.id}`} className="card-title">{title}</h2>
+      {path && path !== clean(item.topic) && <p className="card-sub">{path}</p>}
+      <p className="muted">Hands-on exercise on {clean(host)}</p>
+      <div className="lesson-actions">
+        {safe && (
+          <a className="btn primary lg" data-testid="practice-start" href={safe} target="_blank" rel="noopener noreferrer" onClick={() => post(item.id, "view")}>
+            Start practice <ExternalLink size={16} aria-hidden="true" /><span className="sr-only"> (opens in a new tab)</span>
+          </a>
+        )}
+        {done ? (
+          <p className="lesson-done" role="status"><Check size={18} aria-hidden="true" /> Marked as done.</p>
+        ) : (
+          <button className="btn lg" data-testid="practice-done" onClick={() => { setDone(true); memory.set(`practice:${item.id}`, true); post(item.id, "got_it"); }}>Done</button>
+        )}
+      </div>
+    </div>
+  );
+}
 
 type Verdict = "got_it" | "not_yet" | null;
 function Lesson({ itemId, points, summary, post, memory }: { itemId: string; points: string[]; summary: string; post: Post; memory: Memory }) {
