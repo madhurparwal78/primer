@@ -136,6 +136,12 @@ Good to know:
   WORKER_ROLE_DOCKER=render docker compose --profile app --profile animate up -d worker   # Docker: renders only, no LLM
   ```
 
+- **Keep the host worker running (macOS):** a worker started from a terminal stops when that terminal closes. Install it as a login service instead; it starts at login, runs with `WORKER_ROLE=llm`, and restarts itself if it stops:
+
+  ```bash
+  ./scripts/install-host-worker.sh     # logs: .worker.log   remove: launchctl bootout gui/$(id -u)/com.primer.worker
+  ```
+
   `WORKER_ROLE` is `all` (default: one worker does everything), `llm` (everything except rendering) or `render` (only renders). Render errors go back to the LLM worker for a fix (at most 2, stops when the same error repeats). Your CLI login never enters a container, and the renderer stays off the network.
 - Keep the machine awake while research runs.
 

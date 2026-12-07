@@ -141,8 +141,11 @@ export async function queueInfo(runId: string, viewerId?: string): Promise<{ que
   // Other learners' goal titles are private: only the viewer's own goals are named.
   const ahead = await q<{ title: string | null; status: string; started_at: Date | null }>(
     `SELECT CASE WHEN g.user_id = $2 THEN g.title END AS title, r.status, r.started_at FROM research_runs r JOIN goals g ON g.id = r.goal_id
-      WHERE r.status IN ('queued', 'running') AND r.created_at < $1 ORDER BY r.created_at`,
-    [r.created_at, viewerId ?? null],
+      WHERE r.status IN ('queued', 'running') AND r.id <> $1
+        -- compare in SQL: a JS Date drops Postgres's microseconds, so runs created in the same millisecond looked "not ahead"
+        AND (r.created_at, r.id) < (SELECT created_at, id FROM research_runs WHERE id = $1)
+      ORDER BY r.created_at, r.id`,
+    [runId, viewerId ?? null],
   );
   const runningLeft = ahead.filter((a) => a.status === "running")
     .reduce((t, a) => t + Math.max(30, typical - (Date.now() - (a.started_at?.getTime() ?? Date.now())) / 1000), 0);
