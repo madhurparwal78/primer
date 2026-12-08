@@ -92,11 +92,17 @@ export function groundDraft(d: Draft, text: string): { resume: Resume; dropped: 
     education: (d.education ?? []).map((e) => ({
       school: keep(e.school, 160), degree: keep(e.degree, 160), start: keep(e.start, 30), end: keep(e.end, 30), details: keep(e.details, 600),
     })).filter((e) => e.school || e.degree).slice(0, 10),
-    skills: list(d.skills, 100, 60),
+    // Models often return grouped lines ("Backend: Node.js, Express, Redis"): one skill per item, label stripped, never cut.
+    skills: [...new Set(list(splitSkills(d.skills ?? []), 100, 80))],
     projects: (d.projects ?? []).map((p) => ({ name: keep(p.name, 120), url: url(p.url), bullets: list(p.bullets, 8, 400) }))
       .filter((p) => p.name || p.bullets.length).slice(0, 20),
   };
   return { resume, dropped };
+}
+
+/** "Languages: Go, SQL; Cloud (AWS, GCP)" → ["Go", "SQL", "Cloud (AWS, GCP)"]: split on , ; | • outside parentheses, drop "Label:" prefixes. */
+export function splitSkills(lines: string[]): string[] {
+  return lines.flatMap((l) => l.split(/[,;|•·](?![^()]*\))/)).map((x) => x.replace(/^[^:()]{1,30}:\s*/, "").trim()).filter(Boolean);
 }
 
 const HEADINGS: [RegExp, "summary" | "experience" | "education" | "skills" | "projects"][] = [
@@ -130,7 +136,7 @@ export function fallbackParse(text: string): Resume {
       if (!r.name) r.name = line.slice(0, 120);
       else if (!r.headline && !line.includes("@") && !/\d{5,}/.test(line)) r.headline = line.slice(0, 200);
     } else if (section === "summary") r.summary = `${r.summary} ${line}`.trim().slice(0, 2000);
-    else if (section === "skills") r.skills.push(...(bullet ?? line).split(/[,;|•·]/).map((x) => x.replace(/^[^:]{1,30}:\s*/, "").trim()).filter(Boolean));
+    else if (section === "skills") r.skills.push(...splitSkills([bullet ?? line]));
     else if (section === "experience") {
       if (bullet && r.experience.length) r.experience.at(-1)!.bullets.push(bullet.slice(0, 400));
       else if (!bullet) {

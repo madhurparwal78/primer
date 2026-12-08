@@ -11,11 +11,12 @@ import { ProgressRing } from "@/components/progress-ring";
 import { clean } from "@/components/text";
 import { readAttempt, clock, type Attempt, type SelfRating, type TQ } from "@/components/tests";
 
-type Kind = "mixed" | "topic" | "interview";
+type Kind = "mixed" | "topic" | "interview" | "aptitude";
 const KINDS: { value: Kind; label: string; note: string }[] = [
   { value: "mixed", label: "Mixed", note: "Multiple choice and interview questions" },
   { value: "topic", label: "Topic quiz", note: "Multiple choice from your cards" },
   { value: "interview", label: "Interview", note: "Write your answer, then rate it against an outline" },
+  { value: "aptitude", label: "Aptitude", note: "Quant and logical reasoning, like online assessments" },
 ];
 const TIMES = [5, 10, 15, 20, 30, 45, 60];
 const RATE: { value: SelfRating; label: string }[] = [{ value: "got_it", label: "Got it" }, { value: "partly", label: "Partly" }, { value: "missed", label: "Missed" }];
@@ -64,6 +65,9 @@ function Setup({ goalId, onStart }: { goalId: string; onStart: (a: Attempt) => v
   const [msg, setMsg] = useState("");
   const [short, setShort] = useState<number | null>(null);
   const [gen, setGen] = useState<"" | "working" | "done" | "slow" | "failed">("");
+  const [added, setAdded] = useState(0);
+  const alive = useRef(true);
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
 
   async function start(n = count) {
     setBusy(true); setMsg(""); setShort(null);
@@ -77,14 +81,23 @@ function Setup({ goalId, onStart }: { goalId: string; onStart: (a: Attempt) => v
 
   // Writes more multiple-choice questions, then polls the job until the job reports back (or 3 minutes pass).
   async function generate() {
-    setGen("working");
-    const { ok, data } = await send(`/api/goals/${goalId}/questions/generate`, "POST", {});
-    if (!ok) { setGen("failed"); setMsg(friendlyError(data.error, "Could not start writing questions.")); return; }
+    setGen("working"); setMsg("");
+    const { ok, status, data } = await send<{ id?: string }>(`/api/goals/${goalId}/questions/generate`, "POST", {});
+    if (!ok) {
+      setGen("failed");
+      setMsg(status === 429 ? friendlyError(data.error, "You have generated questions too many times today. Try again tomorrow.")
+        : status >= 500 || status === 0 ? "Something went wrong on our side while writing questions. Try again in a few minutes."
+        : friendlyError(data.error, "Could not start writing questions."));
+      return;
+    }
     const until = Date.now() + 180_000;
     const tick = async () => {
-      const g = await fetch(`/api/goals/${goalId}/questions/generate`).then((r) => (r.ok ? r.json() : null)).catch(() => null) as { status?: string } | null;
-      if (g?.status === "ready") { setGen("done"); setShort(null); return; }
-      if (g?.status === "failed") { setGen("failed"); return; }
+      if (!alive.current) return;
+      const g = await fetch(`/api/goals/${goalId}/questions/generate`).then((r) => (r.ok ? r.json() : null)).catch(() => null) as { id?: string; status?: string; added?: number; error?: string } | null;
+      if (!alive.current) return;
+      const mine = !data.id || !g?.id || g.id === data.id;
+      if (mine && g?.status === "ready") { setAdded(Number(g.added) || 0); setGen(Number(g.added) > 0 ? "done" : "failed"); if (Number(g.added) > 0) setShort(null); else setMsg("No new questions could be written from this goal's material. Research the goal further, then try again."); return; }
+      if (mine && g?.status === "failed") { setGen("failed"); setMsg(friendlyError(g.error, "Could not write more questions. Try again later.")); return; }
       if (Date.now() > until) { setGen("slow"); return; }
       setTimeout(tick, 4000);
     };
@@ -129,7 +142,12 @@ function Setup({ goalId, onStart }: { goalId: string; onStart: (a: Attempt) => v
           </div>
         </div>
       )}
-      {gen === "done" && <p className="notice" role="status">New questions are ready. Start the test again.</p>}
+      {gen === "done" && (
+        <div className="notice test-short" role="status" data-testid="test-gen-done">
+          <p>{added ? `${plural(added, "new question")} added.` : "New questions are ready."}</p>
+          <button type="button" className="btn primary" disabled={busy} onClick={() => { setGen(""); start(); }}>Start test</button>
+        </div>
+      )}
       {gen === "slow" && <p className="meta" role="status">Still writing. Try starting again in a minute.</p>}
       {gen === "failed" && !msg && <p className="error" role="alert">Could not write more questions. Try again later.</p>}
     </section>

@@ -4,6 +4,7 @@ import { createAnthropic } from "@ai-sdk/anthropic";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { createOllama } from "ollama-ai-provider-v2";
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { z } from "zod";
 import { config } from "./config";
 import { cliObject, cliText, isCliProvider } from "./cli-llm";
@@ -184,15 +185,21 @@ function mockJson(prompt: string): unknown {
       })),
     };
   }
-  // [[MOCK_SCORE followUp=yes|no]]: long answers (> 80 chars) score 4s, short ones 2s; the better answer echoes the first
-  // background line plus a fabricated sentence (Netflix, 40) the server must drop; a follow-up only when allowed.
-  const mock = prompt.match(/^\[\[MOCK_SCORE followUp=(yes|no)\]\]/);
+  // [[MOCK_SCORE followUp=yes|no dims=a,b,...]]: long answers (> 80 chars) score 4s, short ones 2s (the "metrics" dim one
+  // less); relevance s+1, or 1 when a long answer shares no content word (5+ letters) with the question (off-topic). The
+  // better answer echoes the first background line plus a fabricated sentence (Netflix, 40) the server must drop.
+  const mock = prompt.match(/^\[\[MOCK_SCORE followUp=(yes|no)(?: dims=([\w,]+))?\]\]/);
   if (mock) {
     const answer = prompt.match(/Answer:\n"""\n([\s\S]*?)\n"""/)?.[1] ?? "";
+    const question = prompt.match(/^Question: (.*)$/m)?.[1] ?? "";
     const bg = (prompt.match(/background \(resume and stories\):\n"""\n([\s\S]*?)\n"""/)?.[1] ?? "").split("\n").find((l) => l.trim().length > 10)?.trim() ?? "";
     const s = answer.length > 80 ? 4 : 2;
+    const content = (t: string) => new Set(t.toLowerCase().match(/[a-z]{5,}/g) ?? []);
+    const qw = content(question);
+    const offTopic = answer.length > 80 && ![...content(answer)].some((w) => qw.has(w));
+    const dims = (mock[2] ?? "structure,specifics,metrics,relevance,communication").split(",");
     return {
-      structure: s, specifics: s, metrics: s - 1, relevance: s + 1, communication: s,
+      ...Object.fromEntries(dims.map((k) => [k, k === "metrics" ? s - 1 : s])), relevance: offTopic ? 1 : s + 1,
       strengths: ["Clear structure"], improve: ["Add a measurable result", "Say what you did yourself"],
       betterAnswer: `In my work as described: ${bg}. I then focused on the outcome for the team. I led 40 engineers at Netflix.`,
       followUp: mock[1] === "yes" ? "What was the measurable result of your work?" : null,
@@ -265,15 +272,27 @@ export function getModel(): LanguageModel {
 // requests queued inside Ollama and, being non-streaming, got no response headers until generation finished: Node's
 // fetch aborted them after 300 s ("Headers Timeout Error"). For Ollama we therefore (1) run one LLM call at a time per
 // process (FIFO) and (2) stream, so headers arrive with the first token. Hosted providers keep plain generateText.
-let llmChain: Promise<unknown> = Promise.resolve();
+// Two lanes: a waiting user's job (mock scoring, story drafts…, run inside llmLane.run("interactive")) takes the next
+// free slot ahead of queued background calls (research, deep dives, animations); the call in flight is never preempted.
+export type LlmLane = "interactive" | "background";
+export const llmLane = new AsyncLocalStorage<LlmLane>();
 const local = () => config.LLM_PROVIDER === "ollama";
-// Subscription CLIs are also run one at a time (plan rate limits; one process per call).
-function oneAtATime<T>(fn: () => Promise<T>): Promise<T> {
-  if (!local() && !isCliProvider(config.LLM_PROVIDER)) return fn();
-  const run = llmChain.then(fn, fn);
-  llmChain = run.catch(() => undefined);
-  return run;
+const waiting: Record<LlmLane, (() => void)[]> = { interactive: [], background: [] };
+let busy = false;
+/** One call at a time per process, interactive lane first. Exported for tests; Ollama and subscription CLIs use it. */
+export async function llmGate<T>(fn: () => Promise<T>): Promise<T> {
+  if (busy) await new Promise<void>((resolve) => waiting[llmLane.getStore() ?? "background"].push(resolve));
+  else busy = true;
+  try {
+    return await fn();
+  } finally {
+    const next = waiting.interactive.shift() ?? waiting.background.shift();
+    if (next) next(); // the slot passes straight to the next caller
+    else busy = false;
+  }
 }
+// Subscription CLIs are also run one at a time (plan rate limits; one process per call).
+const oneAtATime = <T>(fn: () => Promise<T>): Promise<T> => (local() || isCliProvider(config.LLM_PROVIDER) ? llmGate(fn) : fn());
 const toUsage = (u: LanguageModelUsage): LlmUsage => ({ calls: 1, inputTokens: u.inputTokens ?? 0, outputTokens: u.outputTokens ?? 0 });
 
 export async function llmObject<T>(schema: z.ZodType<T>, system: string, prompt: string): Promise<{ output: T; usage: LlmUsage }> {

@@ -1,20 +1,22 @@
 // Rubric scored by the worker for one mock answer (or a whole session): five 1-5 dimensions and a 0-100 total.
-export type Rubric = { structure: number; specifics: number; metrics: number; relevance: number; communication: number; total: number; strengths: string[]; improve: string[]; betterAnswer: string };
+// `dimensions` (when the API sends it) relabels the five scores in order, e.g. for technical or system design rounds.
+export type Rubric = { scores: number[]; labels: string[]; total: number; strengths: string[]; improve: string[]; betterAnswer: string };
 
-const DIMS = [
-  ["structure", "Structure"], ["specifics", "Specifics"], ["metrics", "Numbers"], ["relevance", "Relevance"], ["communication", "Communication"],
-] as const;
+const KEYS = ["structure", "specifics", "metrics", "relevance", "communication"] as const;
+const LABELS = ["Structure", "Specifics", "Numbers", "Relevance", "Communication"];
 const num = (x: unknown, max: number) => (typeof x === "number" && Number.isFinite(x) ? Math.min(max, Math.max(0, x)) : 0);
 const strs = (x: unknown) => (Array.isArray(x) ? x.filter((v): v is string => typeof v === "string" && !!v.trim()) : []);
+const cap = (x: string) => x.charAt(0).toUpperCase() + x.slice(1);
 
-export function readRubric(v: unknown): Rubric | null {
+export function readRubric(v: unknown, dimensions?: unknown): Rubric | null {
   if (!v || typeof v !== "object") return null;
   const o = v as Record<string, unknown>;
   if (typeof o.total !== "number") return null;
-  return {
-    structure: num(o.structure, 5), specifics: num(o.specifics, 5), metrics: num(o.metrics, 5), relevance: num(o.relevance, 5), communication: num(o.communication, 5),
-    total: Math.round(num(o.total, 100)), strengths: strs(o.strengths), improve: strs(o.improve), betterAnswer: typeof o.betterAnswer === "string" ? o.betterAnswer : "",
-  };
+  const dims = strs(o.dimensions).length ? strs(o.dimensions) : strs(dimensions);
+  const labels = dims.length === KEYS.length ? dims.map(cap) : LABELS;
+  // ponytail: positional mapping onto the five stored keys; switch to keyed scores if the API ever sends them per label.
+  const scores = Array.isArray(o.scores) && o.scores.length === KEYS.length ? o.scores.map((x) => num(x, 5)) : KEYS.map((k) => num(o[k], 5));
+  return { scores, labels, total: Math.round(num(o.total, 100)), strengths: strs(o.strengths), improve: strs(o.improve), betterAnswer: typeof o.betterAnswer === "string" ? o.betterAnswer : "" };
 }
 
 export function RubricCard({ r, title = "Score" }: { r: Rubric; title?: string }) {
@@ -25,12 +27,12 @@ export function RubricCard({ r, title = "Score" }: { r: Rubric; title?: string }
         <p className="mock-total"><strong>{r.total}</strong><span className="meta"> / 100</span></p>
       </div>
       <dl className="mock-bars">
-        {DIMS.map(([k, label]) => (
-          <div key={k}>
+        {r.labels.map((label, i) => (
+          <div key={i}>
             <dt>{label}</dt>
             <dd>
-              <span className="mock-bar" aria-hidden="true"><i style={{ width: `${(r[k] / 5) * 100}%` }} /></span>
-              <span className="meta">{r[k]} of 5</span>
+              <span className="mock-bar" aria-hidden="true"><i style={{ width: `${(r.scores[i] / 5) * 100}%` }} /></span>
+              <span className="meta">{r.scores[i]} of 5</span>
             </dd>
           </div>
         ))}

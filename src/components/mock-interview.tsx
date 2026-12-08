@@ -24,13 +24,23 @@ const sn = (x: unknown) => (typeof x === "string" && x ? x : null);
 function readSession(v: unknown): Session | null {
   const o0 = obj(v), o = o0.session ? obj(o0.session) : o0;
   if (!s(o.id)) return null;
+  const d = o.dimensions;
   return {
-    id: s(o.id), goalId: sn(o.goalId), applicationId: sn(o.applicationId), roundType: s(o.roundType), status: o.status === "done" ? "done" : "active", createdAt: s(o.createdAt), overall: readRubric(o.overall),
+    id: s(o.id), goalId: sn(o.goalId), applicationId: sn(o.applicationId), roundType: s(o.roundType), status: o.status === "done" ? "done" : "active", createdAt: s(o.createdAt), overall: readRubric(o.overall, d),
     turns: (Array.isArray(o.turns) ? o.turns : []).map(obj).filter((t) => s(t.question)).map((t) => ({
-      question: s(t.question), answer: sn(t.answer), score: readRubric(t.score), followUp: sn(t.followUp), followUpAnswer: sn(t.followUpAnswer), followUpScore: readRubric(t.followUpScore), scoring: t.scoring === true,
+      question: s(t.question), answer: sn(t.answer), score: readRubric(t.score, d), followUp: sn(t.followUp), followUpAnswer: sn(t.followUpAnswer), followUpScore: readRubric(t.followUpScore, d), scoring: t.scoring === true,
     })),
   };
 }
+// GET /api/mocks returns summaries ({ mocks: [{ id, roundType, total, createdAt }] }); full sessions are read the same way.
+type Summary = { id: string; roundType: string; total: number | null; createdAt: string; questions: number | null };
+function readSummary(v: unknown): Summary | null {
+  const o = obj(v);
+  if (!s(o.id)) return null;
+  const total = typeof o.total === "number" ? o.total : typeof obj(o.overall).total === "number" ? (obj(o.overall).total as number) : null;
+  return { id: s(o.id), roundType: s(o.roundType), total, createdAt: s(o.createdAt), questions: Array.isArray(o.turns) ? o.turns.length : null };
+}
+const minQuestions = (r: string) => (r === "system_design" ? 2 : 3);
 const turnDone = (t: Turn) => !!t.score && (!t.followUp || !!t.followUpScore);
 const getSession = (id: string) => fetch(`/api/mocks/${id}`).then((r) => (r.ok ? r.json() : Promise.reject(r.status))).then(readSession);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -41,7 +51,7 @@ export function MockInterview() {
   const [count, setCount] = useState(4);
   const [timer, setTimer] = useState(true);
   const [session, setSession] = useState<Session | null>(null);
-  const [history, setHistory] = useState<Session[] | null>(null);
+  const [history, setHistory] = useState<Summary[] | null>(null);
   const [msg, setMsg] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -56,10 +66,11 @@ export function MockInterview() {
   const loadHistory = useCallback(() => {
     if (!ctx) return;
     fetch(`/api/mocks${ctx.goalId ? `?goalId=${encodeURIComponent(ctx.goalId)}` : ""}`).then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
-      .then((x: unknown) => setHistory((Array.isArray(x) ? x : Array.isArray(obj(x).sessions) ? (obj(x).sessions as unknown[]) : []).map(readSession).filter((v): v is Session => !!v)))
+      .then((x: unknown) => { const o = obj(x); setHistory((Array.isArray(x) ? x : Array.isArray(o.mocks) ? o.mocks : Array.isArray(o.sessions) ? o.sessions : []).map(readSummary).filter((v): v is Summary => !!v)); })
       .catch(() => setHistory([]));
   }, [ctx]);
   useEffect(loadHistory, [loadHistory]);
+  useEffect(() => { if (count < minQuestions(round)) setCount(minQuestions(round)); }, [round, count]);
   const open = (x: Session | null) => {
     setSession(x);
     const p = new URLSearchParams(location.search);
@@ -84,7 +95,7 @@ export function MockInterview() {
     <div className="mock">
       <div>
         <h1 className="page-title">Mock interview</h1>
-        <p className="lede">Answer in writing, one question at a time. Each answer is scored on structure, specifics, numbers, relevance and communication, with one follow-up question.</p>
+        <p className="lede">Answer in writing, one question at a time. Each answer gets a rubric score and one follow-up question.</p>
       </div>
       <form className="panel mock-setup" onSubmit={start}>
         <fieldset>
@@ -96,7 +107,7 @@ export function MockInterview() {
         <fieldset>
           <legend>Questions</legend>
           <div className="chips">
-            {[3, 4, 5, 6].map((n) => <button key={n} type="button" className="chip mock-count" aria-pressed={count === n} aria-label={`${n} questions`} onClick={() => setCount(n)}>{n}</button>)}
+            {[2, 3, 4, 5, 6].filter((n) => n >= minQuestions(round)).map((n) => <button key={n} type="button" className="chip mock-count" aria-pressed={count === n} aria-label={`${n} questions`} onClick={() => setCount(n)}>{n}</button>)}
           </div>
         </fieldset>
         <label className="mock-check"><input type="checkbox" checked={timer} onChange={(e) => setTimer(e.target.checked)} /> Show a 2-minute timer per answer</label>
@@ -106,12 +117,12 @@ export function MockInterview() {
           {busy ? <><Loader2 size={18} className="spin" aria-hidden="true" /> Writing questions…</> : <>Start mock <ChevronRight size={18} aria-hidden="true" /></>}
         </button>
       </form>
-      <History items={history} onOpen={open} />
+      <History items={history} onOpen={(id) => getSession(id).then((v) => v && open(v)).catch(() => setMsg("Could not open that mock."))} />
     </div>
   );
 }
 
-function Run({ initial, timer, history, onDone, onExit }: { initial: Session; timer: boolean; history: Session[] | null; onDone: () => void; onExit: () => void }) {
+function Run({ initial, timer, history, onDone, onExit }: { initial: Session; timer: boolean; history: Summary[] | null; onDone: () => void; onExit: () => void }) {
   const [x, setX] = useState(initial);
   const first = x.turns.findIndex((t) => !turnDone(t));
   const [idx, setIdx] = useState(first < 0 ? Math.max(0, x.turns.length - 1) : first);
@@ -184,7 +195,7 @@ function Run({ initial, timer, history, onDone, onExit }: { initial: Session; ti
           ))}
         </ol>
       </details>
-      <History items={history} onOpen={() => {}} hideList />
+      <History items={history} current={readSummary(x)} onOpen={() => {}} hideList />
       <div className="row"><button type="button" className="btn primary" onClick={onExit}>Start another mock</button></div>
     </div>
   );
@@ -260,21 +271,23 @@ function Clock() {
   );
 }
 
-function History({ items, onOpen, hideList }: { items: Session[] | null; onOpen: (x: Session) => void; hideList?: boolean }) {
-  if (!items) return <div className="skeleton list-skel" aria-busy="true" />;
-  const scored = items.filter((x) => x.overall).sort((a, b) => a.createdAt.localeCompare(b.createdAt)).slice(-5);
+function History({ items: all, current, onOpen, hideList }: { items: Summary[] | null; current?: Summary | null; onOpen: (id: string) => void; hideList?: boolean }) {
+  if (!all) return <div className="skeleton list-skel" aria-busy="true" />;
+  // The history refetch can land before the finish is visible; always count the session on screen.
+  const items = current && current.total !== null ? [...all.filter((x) => x.id !== current.id), current] : all;
+  const scored = items.filter((x) => x.total !== null).sort((a, b) => a.createdAt.localeCompare(b.createdAt)).slice(-5);
   return (
     <section className="panel mock-history" aria-labelledby="mh-h">
       <h2 id="mh-h">Your mocks</h2>
       <p className="meta">3-5 mocks per target is the useful range. After that, spend the time on new stories and real interviews.</p>
-      {scored.length >= 2 ? <Trend points={scored.map((x) => x.overall!.total)} /> : <p className="muted">{scored.length ? "One scored mock so far. Do another to see a trend." : "No scored mocks yet."}</p>}
+      {scored.length >= 2 ? <Trend points={scored.map((x) => x.total!)} /> : <p className="muted">{scored.length ? "One scored mock so far. Do another to see a trend." : "No scored mocks yet."}</p>}
       {!hideList && items.length > 0 && (
         <ul className="dash-list">
           {[...items].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 8).map((x) => (
             <li key={x.id} className="dash-row">
-              <div className="dash-goal-text"><span className="dash-goal-title">{roundLabel(x.roundType)}</span><span className="meta">{when(x.createdAt)} · {x.turns.length} questions</span></div>
-              {x.overall ? <span className="dash-score">{x.overall.total}</span> : null}
-              <button type="button" className="btn ghost" onClick={() => onOpen(x)}>{x.status === "active" ? "Resume" : "Open"}</button>
+              <div className="dash-goal-text"><span className="dash-goal-title">{roundLabel(x.roundType)}</span><span className="meta">{when(x.createdAt)}{x.questions ? ` · ${x.questions} questions` : ""}</span></div>
+              {x.total !== null ? <span className="dash-score">{x.total}</span> : null}
+              <button type="button" className="btn ghost" onClick={() => onOpen(x.id)}>{x.total === null ? "Resume" : "Open"}</button>
             </li>
           ))}
         </ul>

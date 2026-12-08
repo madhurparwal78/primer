@@ -31,7 +31,7 @@ const Env = z.object({
   WORKER_ROLE: z.enum(["all", "render", "llm"]).default("all"), // render: only the 'render' queue; llm: everything else
   MEDIA_DIR: opt,                                       // default: /app/media if present, else ./.media
   DEEPDIVE_DAILY_CAP: z.coerce.number().int().default(20),   // on-demand "Go deeper" articles per 24h
-  DEEPDIVE_PREGEN: z.coerce.number().int().default(8),       // articles pre-written per research run (feed order)
+  DEEPDIVE_PREGEN: z.coerce.number().int().default(3),       // articles pre-written per research run (feed order)
   MAX_ROUNDS: z.coerce.number().int().default(2),
   TARGET_PER_TOPIC: z.coerce.number().int().default(6),
   MIN_PER_TOPIC: z.coerce.number().int().default(3),

@@ -1,13 +1,12 @@
 import { z } from "zod";
 import { config } from "@/lib/config";
 import { q } from "@/lib/db";
-import { cosine, embed } from "@/lib/embed";
 import { cappedJob } from "@/lib/jobs";
 import { llmObject } from "@/lib/llm";
-import { introducedTerms, resumeAllText, resumeText } from "@/lib/resume";
+import { introducedTerms, resumeAllText } from "@/lib/resume";
+import { recruiterSearchMatch } from "@/lib/resume-checks";
 import { applyTailor, tailorResume } from "@/lib/tailor";
 import type { ApplyPrepResult, Resume } from "@/lib/types";
-import { fitScore } from "./search";
 
 /**
  * Apply prep: a cover letter, screening answers and a tailored resume copy for one tracked application. The user
@@ -105,8 +104,8 @@ export async function runApplyPrep(id: string): Promise<void> {
   try {
     const [app] = await q<{ company: string; role: string }>(`SELECT company, role FROM applications WHERE id = $1 AND user_id = $2`, [job.application_id, job.user_id]);
     if (!app) throw new Error("application deleted");
-    const [rv, jv] = await embed([resumeText(job.resume).slice(0, 4000), job.job_text.slice(0, 2000)]);
-    const fit = fitScore(job.resume, { title: app.role, company: app.company, description: job.job_text }, cosine(rv, jv));
+    // Same number as /resume's "Recruiter search match" for this resume + job text.
+    const match = recruiterSearchMatch(job.resume, job.job_text);
     const { output } = await llmObject(PrepSchema, SYSTEM, prepPrompt(job.resume, job.job_text));
     const { coverLetter, answers, dropped } = buildPrep(job.resume, job.job_text, output, app);
     let resumeVersionId: string | null = null;
@@ -120,7 +119,9 @@ export async function runApplyPrep(id: string): Promise<void> {
     } catch (e) {
       console.warn(`[prep] ${id}: tailoring failed, continuing without a tailored resume:`, e); // letter + answers still useful
     }
-    const result: ApplyPrepResult = { fitScore: fit.score, reasons: fit.reasons, resumeVersionId, coverLetter, answers, applyUrl: job.apply_url };
+    const reasons = [match.matched.length ? `Your resume shows ${match.matched.slice(0, 6).join(", ")}.` : "Your resume shows few of this job's skills.",
+      ...(match.missing.length ? [`Not shown on your resume: ${match.missing.slice(0, 5).join(", ")}.`] : [])];
+    const result: ApplyPrepResult = { fitScore: match.score, searchMatch: match, reasons, resumeVersionId, coverLetter, answers, applyUrl: job.apply_url };
     console.log(`[prep] ${id}: ${answers.length} answers, dropped ${dropped} ungrounded sentences, resume version ${resumeVersionId ?? "none"}`);
     await q(`UPDATE apply_preps SET status = 'ready', result = $2, updated_at = now() WHERE id = $1`, [id, JSON.stringify(result)]);
   } catch (e) {

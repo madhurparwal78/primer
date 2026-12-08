@@ -89,15 +89,34 @@ const SYSTEM =
   "You help a job seeker turn their resume into STAR interview stories. Respond only with JSON matching the schema. " +
   "Use ONLY facts from their resume: never invent employers, titles, dates, numbers, tools, people or achievements.";
 
+export const ASK_HARD = "[what made this hard?]";
+export const ASK_DECISION = "[what did you decide and why?]";
+
 export function storiesPrompt(resume: Resume): string {
   return (
     `[[STORIES]]\nResume:\n"""\n${resumeAllText(resume).slice(0, 6000)}\n"""\n` +
-    `Draft 4-8 STAR interview stories from distinct pieces of work in this resume. For each: title (under 10 words), ` +
-    `situation, task, action, result (1-3 sentences each, first person), metrics (numbers stated in the resume, verbatim), ` +
-    `competencies (1-3 of: ${COMPETENCIES.join(", ")}). Use ONLY facts in the resume. Where a part of the story is not ` +
-    `in the resume, write exactly "${PLACEHOLDER}" for it instead of inventing anything.`
+    `Draft 4-8 STAR interview stories from distinct pieces of work in this resume, each built for a DIFFERENT competency ` +
+    `where the resume allows (ownership, conflict, failure, impact, learning...). A story is not a restated bullet: ` +
+    `situation = the context AND what made it hard (a constraint, conflict, risk, deadline or obstacle); task = what you ` +
+    `specifically were responsible for; action = the steps you took and the decision you made, with why; result = the ` +
+    `outcome. 1-3 sentences each, first person. title (under 10 words), metrics (numbers stated in the resume, verbatim), ` +
+    `competencies (1-3 of: ${COMPETENCIES.join(", ")}, the first one the main one). Use ONLY facts in the resume. If the ` +
+    `resume does not say what made it hard, write "${ASK_HARD}"; if it does not say what was decided and why, write ` +
+    `"${ASK_DECISION}"; for any other missing part write "${PLACEHOLDER}". Never invent anything.`
   );
 }
+
+const TENSION = /\b(hard|difficult|challeng\w*|constrain\w*|deadline|conflict|disagree\w*|fail\w*|outage|incident|broken|slow|legacy|risk\w*|pressure|limited|unclear|ambigu\w*|problem|bug|issue|despite|however|but|blocked|struggl\w*|tight)\b/i;
+const DECISION = /\b(decid\w*|chose|choose|opted|instead|trade-?offs?|because|so that|prioriti[sz]\w*|weigh\w*|propos\w*|convinc\w*|why)\b/i;
+/** Append the coaching prompt when a part lacks tension / a decision (the user fills it in; nothing invented). */
+const ask = (text: string, re: RegExp, prompt: string) => (re.test(text) || text.includes(prompt) ? text : text === PLACEHOLDER ? prompt : `${text} ${prompt}`);
+
+/** Competency a resume bullet most plausibly shows (a tag, not a fact). */
+const GUESS: [RegExp, Competency][] = [
+  [/\b(led|lead|mentor\w*|managed|coached)\b/i, "leadership"], [/\b(fix\w*|outage|incident|on-?call|debug\w*|own\w*)\b/i, "ownership"],
+  [/\b(customer|user|client)s?\b/i, "customer"], [/\b(learn\w*|migrat\w*|adopt\w*|new to)\b/i, "learning"],
+  [/\b(with|across|partner\w*|cross-?team|stakeholder)\b/i, "collaboration"], [/\d|\b(improv\w*|reduc\w*|increas\w*|cut|grew|sav\w*)\b/i, "impact"],
+];
 
 const STAR = ["situation", "task", "action", "result"] as const;
 
@@ -105,6 +124,7 @@ const STAR = ["situation", "task", "action", "result"] as const;
 export function buildDrafts(resume: Resume, raw: z.infer<typeof DraftSchema>["stories"]): { drafts: StoryDraft[]; dropped: number } {
   const ref = resumeAllText(resume);
   let dropped = 0;
+  const stripAsks = (t: string | undefined) => (t ?? "").replaceAll(ASK_HARD, "").replaceAll(ASK_DECISION, "").trim();
   const ground = (t: string | undefined) => {
     const g = groundText((t ?? "").trim(), ref);
     dropped += g.dropped;
@@ -112,8 +132,10 @@ export function buildDrafts(resume: Resume, raw: z.infer<typeof DraftSchema>["st
   };
   const drafts: StoryDraft[] = [];
   for (const s of raw) {
-    const star = Object.fromEntries(STAR.map((k) => [k, ground(s[k])])) as Record<(typeof STAR)[number], string>;
+    const star = Object.fromEntries(STAR.map((k) => [k, ground(stripAsks(s[k]))])) as Record<(typeof STAR)[number], string>;
     if (star.action === PLACEHOLDER && star.result === PLACEHOLDER) continue; // nothing grounded to tell
+    star.situation = ask(star.situation, TENSION, ASK_HARD);
+    star.action = ask(star.action, DECISION, ASK_DECISION);
     const title = ground(s.title);
     const metrics = (s.metrics ?? []).map((m) => m.trim().slice(0, 200)).filter((m) => m && /\d/.test(m) && !introducedTerms(m, ref).length);
     dropped += (s.metrics?.length ?? 0) - metrics.length;
@@ -126,18 +148,27 @@ export function buildDrafts(resume: Resume, raw: z.infer<typeof DraftSchema>["st
   }
   // Fewer than 4: one story per unused resume bullet (verbatim action, other parts left for the user).
   const used = drafts.map((d) => d.action.toLowerCase()).join("\n");
+  const covered = new Set(drafts.map((d) => d.competencies[0]).filter(Boolean));
   const bullets = [
     ...resume.experience.flatMap((e) => e.bullets.map((b) => ({ b, where: [e.title, e.company].filter(Boolean).join(" at ") }))),
     ...resume.projects.flatMap((p) => p.bullets.map((b) => ({ b, where: p.name }))),
   ].filter(({ b }) => b.trim().length >= 5 && !used.includes(b.toLowerCase()));
   for (const { b, where } of bullets) {
     if (drafts.length >= 4) break;
+    const tags = GUESS.filter(([re]) => re.test(b)).map(([, c]) => c);
+    // Prefer a competency no other draft covers yet, so the bank spreads across competencies.
+    const main = tags.find((c) => !covered.has(c)) ?? tags[0];
+    if (main) covered.add(main);
     drafts.push({
-      title: (where || b).slice(0, 160), situation: where || PLACEHOLDER, task: PLACEHOLDER, action: b.trim(), result: PLACEHOLDER,
-      metrics: /\d/.test(b) ? [b.trim().slice(0, 200)] : [], competencies: [], source: "resume_draft",
+      title: (where || b).slice(0, 160), situation: ask(where ? `${where}.` : PLACEHOLDER, TENSION, ASK_HARD), task: PLACEHOLDER,
+      action: ask(b.trim(), DECISION, ASK_DECISION), result: PLACEHOLDER,
+      metrics: /\d/.test(b) ? [b.trim().slice(0, 200)] : [], competencies: main ? [main] : [], source: "resume_draft",
     });
   }
-  return { drafts: drafts.slice(0, 8), dropped };
+  // Distinct main competencies first, so the first stories cover different ground.
+  const seen = new Set<string>();
+  const first = drafts.filter((d) => { const c = d.competencies[0] ?? ""; const fresh = !seen.has(c); seen.add(c); return fresh; });
+  return { drafts: [...first, ...drafts.filter((d) => !first.includes(d))].slice(0, 8), dropped };
 }
 
 export async function requestStoryDraft(userId: string, resume: Resume): Promise<{ id: string } | "daily_limit"> {

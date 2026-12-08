@@ -2,7 +2,7 @@ import { z } from "zod";
 import { q } from "@/lib/db";
 import { config } from "@/lib/config";
 import { apiError, authed, notFound, ownsGoal } from "@/lib/http";
-import { requestQuestionGen } from "@/lib/question-gen";
+import { GEN_FAILED, requestQuestionGen } from "@/lib/question-gen";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -16,7 +16,8 @@ export const POST = authed(async (user, _req, { params }: Ctx) => {
   if (!(await owned(user.id, id))) return notFound();
   const [{ n }] = await q<{ n: number }>(`SELECT count(*)::int AS n FROM goal_items WHERE goal_id = $1`, [id]);
   if (!n) return apiError("no_items", 422, "Research this goal first, then generate questions from what it found.");
-  const r = await requestQuestionGen(user.id, id);
+  const r = await requestQuestionGen(user.id, id).catch(() => "enqueue_failed" as const);
+  if (r === "enqueue_failed") return apiError("enqueue_failed", 503, GEN_FAILED);
   if (r === "daily_limit") return apiError("daily_limit", 429, `You can generate questions ${config.QUESTION_GEN_DAILY_CAP} times a day. Try again tomorrow.`);
   return Response.json(r, { status: 202 });
 });

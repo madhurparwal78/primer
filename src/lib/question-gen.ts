@@ -23,10 +23,22 @@ const SYSTEM = "You write recall quizzes for learners. Respond only with JSON ma
 
 type Src = { id: string; title: string; text: string };
 
-export const genPrompt = (items: Src[]) =>
+/** CS fundamentals and DSA topics (fresher technical rounds): question-gen writes concept MCQs for these first. */
+export const FUNDAMENTALS = /\b(oops?|object[- ]oriented|dbms|sql|database|operating systems?|os|computer networks?|networking|data structures?|algorithms?|dsa|arrays?|strings?|hash\w*|trees?|graphs?|recursion|sorting|linked lists?|stacks?|queues?|dynamic programming|complexity|big[- ]o)\b/i;
+
+// Postgres ARE: \y is a word boundary (JS \b); same terms, case-insensitive via ~*.
+const PG_FUNDAMENTALS = FUNDAMENTALS.source.replace(/\\b/g, "\\y");
+
+export const genPrompt = (items: Src[], fundamentals = false) =>
   `[[QUESTIONS n=${items.length}]]\nFor each item below write one multiple-choice question (3-4 choices, one correct) ` +
   `answerable from that item's text only, with a one-sentence explanation. Return {items: [{index, question, choices, ` +
-  `answerIndex, explanation}]}.\n\n${items.map((it, i) => `#${i} ${it.title}\n${it.text.replace(/\s+/g, " ").slice(0, 600)}`).join("\n\n")}`;
+  `answerIndex, explanation}]}.` +
+  (fundamentals
+    ? ` These are CS fundamentals / data structures and algorithms items for a technical interview: ask conceptual ` +
+      `questions (what a structure or concept does, its time complexity, when to use it, how it behaves on an example), the ` +
+      `way placement tests and interviewers ask them; never trivia about the article itself.`
+    : "") +
+  `\n\n${items.map((it, i) => `#${i} ${it.title}\n${it.text.replace(/\s+/g, " ").slice(0, 600)}`).join("\n\n")}`;
 
 /** Model output → grounded quizzes (same checks as research quizzes: the right answer must share a word with the item). Pure. */
 export function groundGenerated(items: Src[], out: z.infer<typeof GenSchema>) {
@@ -51,18 +63,22 @@ export function requestQuestionGen(userId: string, goalId: string): Promise<{ id
 
 /** Worker job: one LLM call over up to 10 of the goal's best items that have no quiz yet; grounded ones are stored. */
 export async function runQuestionGen(id: string): Promise<void> {
-  const [job] = await q<{ goal_id: string }>(
-    `UPDATE question_gens SET status = 'running', updated_at = now() WHERE id = $1 AND status = 'queued' RETURNING goal_id`, [id]);
+  const [job] = await q<{ goal_id: string; kind: string }>(
+    `UPDATE question_gens qg SET status = 'running', updated_at = now() FROM goals g
+      WHERE qg.id = $1 AND qg.status = 'queued' AND g.id = qg.goal_id RETURNING qg.goal_id, g.kind`, [id]);
   if (!job) return;
   try {
-    const items = await q<Src>(
-      `SELECT ci.id, ci.title, concat_ws(' ', ci.summary, array_to_string(ci.key_points, ' ')) AS text
+    // Job/interview goals: CS fundamentals and DSA items first (topic or title), as concept questions.
+    const hiring = job.kind !== "learn";
+    const items = await q<Src & { fundamentals: boolean }>(
+      `SELECT ci.id, ci.title, concat_ws(' ', ci.summary, array_to_string(ci.key_points, ' ')) AS text,
+              ($3 AND (coalesce(gi.topic, '') ~* $4 OR ci.title ~* $4)) AS fundamentals
          FROM goal_items gi JOIN content_items ci ON ci.id = gi.item_id
         WHERE gi.goal_id = $1 AND length(ci.summary) >= 80 AND NOT EXISTS (SELECT 1 FROM quiz_questions qq WHERE qq.item_id = ci.id)
-        ORDER BY gi.relevance DESC, ci.id LIMIT $2`, [job.goal_id, MAX_NEW]);
+        ORDER BY 4 DESC, gi.relevance DESC, ci.id LIMIT $2`, [job.goal_id, MAX_NEW, hiring, PG_FUNDAMENTALS]);
     let added = 0;
     if (items.length) {
-      const { output } = await llmObject(GenSchema, SYSTEM, genPrompt(items));
+      const { output } = await llmObject(GenSchema, SYSTEM, genPrompt(items, items.some((x) => x.fundamentals)));
       const quizzes = groundGenerated(items, output);
       if (quizzes.length) {
         await q(

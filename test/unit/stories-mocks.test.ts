@@ -18,7 +18,7 @@ describe("story drafts", () => {
       action: "Shipped machine learning features.", result: "I increased revenue 300% at Google.",
       metrics: ["300% revenue growth"], competencies: ["impact", "heroism"],
     }]);
-    expect(drafts[0]).toMatchObject({ action: "Shipped machine learning features.", result: PLACEHOLDER, task: PLACEHOLDER, metrics: [], competencies: ["impact"], source: "resume_draft" });
+    expect(drafts[0]).toMatchObject({ action: "Shipped machine learning features. [what did you decide and why?]", result: PLACEHOLDER, task: PLACEHOLDER, metrics: [], competencies: ["impact"], source: "resume_draft" });
     expect(dropped).toBeGreaterThanOrEqual(2);
     expect(drafts.length).toBe(3); // 1 model draft + the 2 unused bullets (Ran Kafka, B-tree); RESUME has only 3 bullets
     expect(JSON.stringify(drafts)).not.toMatch(/Google|300/);
@@ -103,7 +103,7 @@ describe("company brief guard", () => {
   });
   it("no sources: empty company section, never invented", () => {
     const { brief } = buildBrief({ summary: "Acme is huge [1].", products: ["Skates [1]"] }, { ...ctx, sources: [] });
-    expect(brief.company).toMatchObject({ summary: "", products: [], sources: [] });
+    expect(brief.company).toMatchObject({ summary: expect.stringMatching(/^Primer found little recent public information about Acme/), products: [], sources: [] });
     expect(brief.whyUs).toContain(PLACEHOLDER);
   });
 });

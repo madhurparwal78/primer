@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { interleave, interviewFirst, withAnimations, withQuestions } from "@/lib/feed";
+import { interleave, interviewFirst, offRole, roleRelevant, withAnimations, withQuestions } from "@/lib/feed";
+import { cosine, embed } from "@/lib/embed";
 import type { Animation, ContentType, FeedCandidate, FeedCard, InterviewQuestion } from "@/lib/types";
 
 type ItemCard = Extract<FeedCard, { kind: "item" }>;
@@ -35,9 +36,9 @@ describe("interview-first feed (job and interview goals)", () => {
     const out = interviewFirst(ITEMS, [anim("A")], [quiz("a-concept"), quiz("b-concept"), quiz("old-item")], [question("qa", "A"), question("qb", "Behavioral")]);
     expect(ids(out)).toEqual([
       "qa", "a-concept", "a-A", "a-practice", "q-a-concept", "a-news", // A: question, concept, animation, drill, check, 1 reading
+      "qb",                                                            // a behavioral question between blocks, not at the end
       "q-b-concept", "b-concept", "b-curated",                          // B: no question for B → recall quiz leads
       "q-old-item",                                                    // due review of an earlier item
-      "qb",                                                            // behavioral after the topic blocks
       "session_end",
     ]);
     expect(out.at(-1)).toEqual({ kind: "session_end", viewed: 5, quizzed: 3 });
@@ -59,5 +60,69 @@ describe("interview-first feed (job and interview goals)", () => {
     expect(order.indexOf("a-concept")).toBeLessThan(order.indexOf("q-a-concept"));
     expect(order.indexOf("a-concept")).toBeLessThan(order.indexOf("qa"));
     expect(learn.filter((c) => c.kind === "item")).toHaveLength(ITEMS.length); // no reading cap
+  });
+});
+
+const q2 = (id: string, category: InterviewQuestion["category"], topic: string, text = `${id}?`): InterviewQuestion => ({
+  id, category, topic, question: text, lookingFor: [], answerOutline: [], followUps: [], difficulty: "intermediate", sources: [],
+});
+
+describe("interview-first: question types spread across the session", () => {
+  const sdItems = [
+    item("c1", "Caching and databases", "resource", { curated: true }), item("c2", "Caching and databases", "article", { role: "deep" }),
+    item("k1", "Queues and async processing", "article", { role: "concept" }),
+    item("t1", "Go", "article", { role: "concept" }),
+  ];
+  const qs = [
+    q2("sd1", "system_design", "System design", "Design a URL shortener. Where would caching help?"),
+    q2("sd2", "system_design", "System design", "Design a notification service for 10M users."),
+    q2("b1", "behavioral", "Behavioral"), q2("b2", "behavioral", "Behavioral"), q2("r1", "resume", "Your resume"), q2("ro1", "role", "Role and company"),
+    q2("go1", "technical", "Go"),
+  ];
+
+  it("system design questions join their topic's block and are followed by a concept card; stories come early", () => {
+    const out = ids(interviewFirst(sdItems, [], [], qs, 20, 8));
+    // caching question leads the caching block, followed by its best card (promoted: the block has no plain concept card)
+    expect(out.slice(0, 2)).toEqual(["sd1", "c1"]);
+    // a behavioral question right after the first block, not bunched at the end
+    expect(out.indexOf("b1")).toBeLessThan(out.indexOf("k1"));
+    // loose questions rotate behavioral → resume → system design, one after each block
+    expect(out.indexOf("r1")).toBeLessThan(out.indexOf("t1"));
+    expect(out.indexOf("sd2")).toBe(out.indexOf("t1") + 1);
+    const types = out.filter((x) => qs.some((y) => y.id === x)).map((x) => qs.find((y) => y.id === x)!.category);
+    expect(types.slice(0, 4)).toContain("behavioral");
+    expect(new Set(types).size).toBeGreaterThanOrEqual(4);
+  });
+
+  it("keeps room for behavioral/resume questions even when topic questions could fill the cap", () => {
+    const many = [...Array.from({ length: 10 }, (_, i) => q2(`go${i}`, "technical", "Go")), q2("b1", "behavioral", "Behavioral"), q2("r1", "resume", "Your resume")];
+    const out = ids(interviewFirst([item("t1", "Go", "article", { role: "concept" })], [], [], many, 20, 4));
+    expect(out.filter((x) => x.startsWith("go"))).toHaveLength(2);
+    expect(out).toEqual(expect.arrayContaining(["b1", "r1"]));
+  });
+});
+
+describe("role-relevance gate (job goals)", () => {
+  const backend = { title: "Prepare for: Backend Engineer, Payments", job: "Backend Engineer, Payments\nBuild payment APIs in Go and PostgreSQL. Ledgers, idempotency, reconciliation. You will work with the frontend team." };
+  const frontend = { title: "Prepare for: Frontend Developer", job: "Frontend Developer\nReact, TypeScript and CSS. Build accessible UI with React." };
+
+  it("drops items from a contradicting specialisation", () => {
+    expect(offRole("Front end interview preparation", backend)).toBe("frontend");
+    expect(offRole("LedgerSMB: open-source accounting software", backend)).toBe("accounting software");
+    expect(offRole("Android interview questions", backend)).toBe("mobile");
+    expect(offRole("Designing idempotent payment APIs", backend)).toBeNull();
+    expect(offRole("Back end interview questions", backend)).toBeNull(); // the role names it
+    expect(offRole("Front end interview preparation", frontend)).toBeNull();
+    expect(offRole("Back-end interview questions", frontend)).toBe("backend");
+  });
+
+  it("drops non-curated items far from the job description (embedding similarity)", async () => {
+    const [jd, near, far] = await embed([`${backend.title} ${backend.job}`, "Payment APIs: idempotency keys and ledgers in PostgreSQL", "Medieval tapestry weaving techniques"]);
+    const sim = (v: number[]) => cosine(jd, v);
+    expect(roleRelevant({ title: "Payment APIs: idempotency keys", curated: false, jdSim: sim(near) }, backend)).toBe(true);
+    expect(roleRelevant({ title: "Medieval tapestry weaving", curated: false, jdSim: sim(far) }, backend)).toBe(false);
+    expect(roleRelevant({ title: "system-design-primer: Caching", curated: true, jdSim: sim(far) }, backend)).toBe(true); // bare titles
+    expect(roleRelevant({ title: "LedgerSMB: accounting software", curated: true, jdSim: 0.9 }, backend)).toBe(false);
+    expect(roleRelevant({ title: "Front end interview preparation", curated: true, jdSim: null }, backend)).toBe(false);
   });
 });

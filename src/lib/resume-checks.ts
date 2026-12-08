@@ -26,11 +26,25 @@ const label = (m: number) => `${MONTHS[m % 12][0].toUpperCase()}${MONTHS[m % 12]
 
 /** Experience periods (start..end, merged when they overlap), oldest first. Entries without a readable start are skipped. */
 function periods(r: Resume, now: Date): [number, number][] {
-  const ps = r.experience.flatMap((e) => {
+  return merge(r.experience.flatMap((e) => {
     const s = parseMonth(e.start, now);
     const end = e.end.trim() ? parseMonth(e.end, now) : monthIndex(now);
     return s === null || end === null ? [] : [[s, Math.max(s, end)] as [number, number]];
-  }).sort((a, b) => a[0] - b[0]);
+  }));
+}
+
+/** Education periods, clamped to now (a future end = still studying). No start: assume a 4-year course. */
+function studyPeriods(r: Resume, now: Date): [number, number][] {
+  return r.education.flatMap((e) => {
+    const end = e.end.trim() ? parseMonth(e.end, now) : null;
+    if (end === null) return [];
+    const s = parseMonth(e.start, now) ?? end - 48;
+    return [[Math.min(s, monthIndex(now)), Math.min(Math.max(s, end), monthIndex(now))] as [number, number]];
+  });
+}
+
+function merge(xs: [number, number][]): [number, number][] {
+  const ps = [...xs].sort((a, b) => a[0] - b[0]);
   const out: [number, number][] = [];
   for (const p of ps) {
     const last = out.at(-1);
@@ -67,6 +81,15 @@ export function estimatePages(r: Resume): number {
   return Math.round((n / LINES_PER_PAGE) * 10) / 10;
 }
 
+/**
+ * THE recruiter search match (0-100): weighted share of the job's skills the resume shows (skillMatch coverage). Used by
+ * /resume checks and apply prep so the same resume + job text always shows the same number.
+ */
+export function recruiterSearchMatch(r: Resume, jobText: string): { score: number; matched: string[]; missing: string[] } {
+  const m = skillMatch(r, jobText);
+  return { score: Math.round(100 * (m.coverage ?? 0)), matched: m.matched.map((t) => t.term), missing: m.missing };
+}
+
 const RECOMMENDED: Record<CareerLevel, ResumeChecks["length"]["recommended"]> = { fresher: "1", mid: "1-2", senior: "1-2", staff: "2", manager: "2" };
 // Emoji, dingbats, geometric shapes, box drawing and private-use icon-font glyphs: parsers drop or garble them.
 const SYMBOLS = /[\p{Extended_Pictographic}\u2500-\u27BF\uE000-\uF8FF]/u;
@@ -98,8 +121,7 @@ export function resumeChecks(r: Resume, opts: { level: CareerLevel; region: Regi
   if (!r.email.trim()) parse.push("Email is missing.");
   else if (!EMAIL.test(r.email.trim())) parse.push("Email doesn't look like a valid address.");
   const digits = r.phone.replace(/\D/g, "").length;
-  if (!r.phone.trim()) parse.push("Phone number is missing.");
-  else if (digits < 7 || digits > 15 || /[^\d\s+().-]/.test(r.phone)) parse.push("Phone number looks garbled: use digits, spaces, + and - only.");
+  if (r.phone.trim() && (digits < 7 || digits > 15 || /[^\d\s+().-]/.test(r.phone))) parse.push("Phone number looks garbled: use digits, spaces, + and - only.");
 
   // ---- the ~7-second skim: name, current title + company + dates, previous role, education ----
   const skim: string[] = [];
@@ -113,6 +135,7 @@ export function resumeChecks(r: Resume, opts: { level: CareerLevel; region: Regi
     edu && [edu.degree.trim(), edu.school.trim()].filter(Boolean).join(", ") + (edu.end.trim() ? ` (${edu.end.trim()})` : ""),
   ].filter(Boolean).join("\n");
   if (!r.name.trim()) skim.push("Name missing");
+  if (!r.phone.trim()) skim.push("Phone number missing: recruiters call shortlisted candidates");
   if (cur) {
     if (!cur.title.trim()) skim.push("Current title missing");
     if (!cur.company.trim()) skim.push("Current company missing");
@@ -145,7 +168,10 @@ export function resumeChecks(r: Resume, opts: { level: CareerLevel; region: Regi
 
   // ---- knock-out risks ----
   const knockouts: ResumeChecks["knockouts"] = [];
-  const ps = periods(r, now);
+  // Gaps over work + education: time in study is not a gap, and a current student has none. Freshers skip gap checks.
+  const work = periods(r, now);
+  // Study that ended before the first job is not a gap.
+  const ps = opts.level === "fresher" || !work.length ? [] : merge([...work, ...studyPeriods(r, now).filter((p) => p[1] >= work[0][0])]);
   for (let i = 1; i < ps.length; i++) {
     const gap = ps[i][0] - ps[i - 1][1];
     if (gap > 6) knockouts.push({ issue: `Employment gap of ${gap} months (${label(ps[i - 1][1])} to ${label(ps[i][0])}): add a one-line reason (study, caregiving, a project).`, severity: gap > 12 ? "high" : "medium" });
@@ -163,8 +189,7 @@ export function resumeChecks(r: Resume, opts: { level: CareerLevel; region: Regi
   if (min !== null && yoe < min) knockouts.push({ issue: `The job asks for at least ${min} years of experience; you show about ${yoe}.`, severity: min - yoe >= 2 ? "high" : "medium" });
 
   // ---- recruiter search match: the job search's skill matcher against the goal's job text ----
-  const m = job ? skillMatch(r, job) : null;
-  const searchMatch = m && { score: Math.round(100 * (m.coverage ?? 0)), matched: m.matched.map((t) => t.term), missing: m.missing };
+  const searchMatch = job ? recruiterSearchMatch(r, job) : null;
 
   return { parseSafety: { ok: !parse.length, issues: parse }, skim: { topThird, issues: skim }, length, regional: { issues: regional }, knockouts, searchMatch };
 }

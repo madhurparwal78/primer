@@ -1,6 +1,9 @@
 import { z } from "zod";
 import { pool, q } from "@/lib/db";
 import { masteryOf, topicActivity } from "@/lib/feed";
+import { generateAptitude } from "@/lib/aptitude";
+import { getBlueprint, inferProfile } from "@/lib/blueprints";
+import { getProfile } from "@/lib/profile";
 import type { SelfRating, TestAttempt, TestAttemptSummary, TestKind, TestQuestion } from "@/lib/types";
 
 /** Stored question: the public TestQuestion plus what grading needs (never sent). */
@@ -8,13 +11,13 @@ export type StoredQuestion = TestQuestion & { itemId?: string };
 
 export const CreateTestBody = z.object({
   goalId: z.guid(),
-  kind: z.enum(["topic", "interview", "mixed"]),
+  kind: z.enum(["topic", "interview", "mixed", "aptitude"]),
   count: z.number().int().min(5).max(30),
   durationMin: z.number().int().min(5).max(120),
 });
 export const CREATE_FIELDS = {
   goalId: "Pick one of your goals.",
-  kind: "Pick a test kind: topic, interview or mixed.",
+  kind: "Pick a test kind: topic, interview, mixed or aptitude.",
   count: "Pick between 5 and 30 questions.",
   durationMin: "Pick between 5 and 120 minutes.",
 };
@@ -95,14 +98,33 @@ const toAttempt = (r: Row): TestAttempt => ({
   score: r.score === null ? null : Math.round(r.score), questions: publicQuestions(r.questions, !!r.submittedAt),
 });
 
-const KIND_LABEL: Record<TestKind, string> = { topic: "Topic test", interview: "Interview practice", mixed: "Mixed test" };
+const KIND_LABEL: Record<TestKind, string> = { topic: "Topic test", interview: "Interview practice", mixed: "Mixed test", aptitude: "Aptitude test" };
+const APTITUDE_PER_TOPIC = 15;
+
+/** Aptitude questions (deterministic, answers computed): an aptitude test, or topic/mixed tests whose blueprint has an aptitude round. */
+async function aptitudePool(userId: string, goal: { kind: string; title: string; level: "beginner" | "intermediate" | "advanced"; context: string | null; resume_text: string | null },
+  kind: TestKind, count: number, rng: () => number): Promise<StoredQuestion[]> {
+  if (kind === "interview") return [];
+  if (kind !== "aptitude") {
+    if (goal.kind === "learn") return [];
+    const p = (await getProfile(userId)) ?? inferProfile(goal.context ?? goal.resume_text ?? goal.title, goal.level);
+    if (!getBlueprint(p.roleFamily, p.level, p.region).rounds.some((r) => r.id === "aptitude")) return [];
+  }
+  const seed = Math.floor(rng() * 2 ** 31);
+  const n = kind === "aptitude" ? count : APTITUDE_PER_TOPIC;
+  return [...generateAptitude(seed, n, "quant"), ...generateAptitude(seed + 1, n, "logical")]
+    .map((a): StoredQuestion => ({
+      id: a.id, type: "mcq", prompt: a.prompt, choices: a.choices, topic: a.topic, source: "aptitude", answerIndex: a.answerIndex, explanation: a.explanation,
+    }));
+}
 
 /** Draw and store a test. "not_found" (not the caller's goal) or {available} when fewer than 5 questions exist. */
 export async function createTest(userId: string, input: z.infer<typeof CreateTestBody>, rng = Math.random): Promise<TestAttempt | "not_found" | { available: number }> {
-  const [goal] = await q<{ title: string; kind: string }>(`SELECT title, kind FROM goals WHERE id = $1 AND user_id = $2`, [input.goalId, userId]);
+  const [goal] = await q<{ title: string; kind: string; level: "beginner" | "intermediate" | "advanced"; context: string | null; resume_text: string | null }>(
+    `SELECT title, kind, level, context, resume_text FROM goals WHERE id = $1 AND user_id = $2`, [input.goalId, userId]);
   if (!goal) return "not_found";
-  const wantMcq = input.kind !== "interview";
-  const wantOpen = input.kind !== "topic" && goal.kind === "interview";
+  const wantMcq = input.kind === "topic" || input.kind === "mixed";
+  const wantOpen = (input.kind === "interview" || input.kind === "mixed") && goal.kind !== "learn";
   const [mcqs, opens, activity] = await Promise.all([
     wantMcq ? q<{ id: string; itemId: string; prompt: string; choices: string[]; answerIndex: number; explanation: string; topic: string; generated: boolean }>(
       `SELECT qq.id, qq.item_id AS "itemId", qq.question AS prompt, qq.choices, qq.answer_index AS "answerIndex", qq.explanation,
@@ -114,12 +136,14 @@ export async function createTest(userId: string, input: z.infer<typeof CreateTes
       [input.goalId, userId]) : [],
     topicActivity(input.goalId),
   ]);
+  const aptitude = await aptitudePool(userId, goal, input.kind, input.count, rng);
   const pool: StoredQuestion[] = [
     ...mcqs.map((m): StoredQuestion => ({
       id: m.id, type: "mcq", prompt: m.prompt, choices: m.choices, topic: m.topic, source: m.generated ? "generated" : "quiz",
       answerIndex: m.answerIndex, explanation: m.explanation, itemId: m.itemId,
     })),
     ...opens.map((o): StoredQuestion => ({ id: o.id, type: "open", prompt: o.prompt, topic: o.topic, source: "interview", outline: o.outline })),
+    ...aptitude,
   ];
   if (pool.length < MIN_QUESTIONS) return { available: pool.length };
   const mastery = Object.fromEntries(activity.map((a) => [a.topic, masteryOf(a)]));

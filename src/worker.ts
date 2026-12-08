@@ -1,5 +1,6 @@
 import { q } from "@/lib/db";
-import { getBoss, REAP_STALE_JOBS_SQL, REAP_STALE_RUNS_SQL } from "@/lib/research/enqueue";
+import { getBoss, INTERACTIVE_QUEUES, REAP_STALE_JOBS_SQL, REAP_STALE_RUNS_SQL } from "@/lib/research/enqueue";
+import { llmLane } from "@/lib/llm";
 import { runResearch } from "@/lib/research/pipeline";
 import { syncCurated } from "@/lib/research/curated-sync";
 import { renderAnimation, requeueStaleVideos, writeAnimation } from "@/lib/animate";
@@ -29,21 +30,20 @@ const reap = async (startup = false) => {
 await reap(true);
 if (role !== "llm") await boss.work<{ animationId: string }>("render", async ([job]) => renderAnimation(job.data.animationId));
 if (role !== "render") {
-  await boss.createQueue("curated-sync");
-  await boss.createQueue("youtube-purge");
+  // Interactive jobs (a user is waiting) get 2 workers each, and their LLM calls jump the background lane (llm.ts).
+  const interactive = <T>(name: (typeof INTERACTIVE_QUEUES)[number], run: (data: T) => Promise<unknown>) =>
+    boss.work<T>(name, { localConcurrency: 2 }, async ([job]) => llmLane.run("interactive", () => run(job.data)));
   await boss.work<{ runId: string }>("research", async ([job]) => runResearch(job.data.runId));
   await boss.work<{ animationId: string }>("animate", async ([job]) => writeAnimation(job.data.animationId));
   await boss.work<{ itemId: string }>("deepdive", async ([job]) => runDeepDive(job.data.itemId));
-  await boss.work<{ id: string }>("tailor", async ([job]) => runTailor(job.data.id));
-  await boss.work<{ id: string }>("resume-import", async ([job]) => runImport(job.data.id));
   await boss.work<{ id: string }>("job-search", async ([job]) => runJobSearch(job.data.id));
-  await boss.work<{ id: string }>("apply-prep", async ([job]) => runApplyPrep(job.data.id));
-  await boss.work<{ id: string }>("question-gen", async ([job]) => runQuestionGen(job.data.id));
-  for (const name of ["story-draft", "mock-score", "company-brief"]) await boss.createQueue(name, { notify: true });
-  await boss.work<{ id: string }>("story-draft", async ([job]) => runStoryDraft(job.data.id));
-  await boss.work<{ id: string }>("mock-score", async ([job]) => runMockScore(job.data.id));
-  await boss.work<{ id: string }>("company-brief", async ([job]) => runBrief(job.data.id));
-  await boss.createQueue("job-search-daily");
+  await interactive<{ id: string }>("tailor", (d) => runTailor(d.id));
+  await interactive<{ id: string }>("resume-import", (d) => runImport(d.id));
+  await interactive<{ id: string }>("apply-prep", (d) => runApplyPrep(d.id));
+  await interactive<{ id: string }>("question-gen", (d) => runQuestionGen(d.id));
+  await interactive<{ id: string }>("story-draft", (d) => runStoryDraft(d.id));
+  await interactive<{ id: string }>("mock-score", (d) => runMockScore(d.id));
+  await interactive<{ id: string }>("company-brief", (d) => runBrief(d.id));
   await boss.work("job-search-daily", async () => dailyJobSearches()); // reruns daily searches, purges 45-day-old listings
   await boss.work("curated-sync", async () => syncCurated());
   await boss.work("media-gc", async () => { await sweepMedia(); }); // the app's media mount is read-only

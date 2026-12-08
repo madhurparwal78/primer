@@ -348,7 +348,7 @@ export default function ResumePage() {
         </section>
       ) : loaded === "ok" && !review && (
         <details className="more import-more no-print">
-          <summary>Import from a file</summary>
+          <summary>Import from a file or pasted text</summary>
           <ResumeImport onDraft={onDraft} />
         </details>
       )}

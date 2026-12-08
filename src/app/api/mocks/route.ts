@@ -9,7 +9,7 @@ const FIELDS = {
   roundType: "Pick a round: behavioral, technical, system_design, hr, product, sales or case.",
   goalId: "Pick one of your goals.",
   applicationId: "Pick one of your applications.",
-  questions: "Pick 3 to 6 questions.",
+  questions: "Pick 3 to 6 questions (2 to 6 for system design).",
 };
 
 /** History summaries, newest first (?goalId= to filter). */

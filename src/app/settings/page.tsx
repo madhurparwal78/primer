@@ -88,7 +88,7 @@ export default function SettingsPage() {
     try {
       await postJson("/api/data/wipe", { confirm: CONFIRM });
       setWipeText("");
-      setWipeMsg({ ok: true, text: "Your goals, progress and resume match are deleted." });
+      setWipeMsg({ ok: true, text: "Your data is deleted. Your account is still here." });
       if (owner) load();
     } catch (err) {
       setWipeMsg({ ok: false, text: (err as Error).message || "Nothing was deleted. Try again." });
@@ -174,7 +174,17 @@ export default function SettingsPage() {
 
       <section className="panel danger-zone" aria-labelledby="wipe-h">
         <h2 id="wipe-h"><TriangleAlert size={18} aria-hidden="true" /> Delete all my data</h2>
-        <p>Deletes only your data: your goals, progress, likes, quiz answers and resume match. Cards and articles that no one else uses are removed with them. Other people&apos;s accounts and data are not touched, and your account stays so you can start again. This cannot be undone.</p>
+        <p>This deletes, for your account only:</p>
+        <ul className="wipe-list" data-testid="wipe-list">
+          <li>Goals and progress (likes and quiz answers too)</li>
+          <li>Resume and tailored versions</li>
+          <li>Stories</li>
+          <li>Mock interviews</li>
+          <li>Tests</li>
+          <li>Job searches and applications</li>
+          <li>Career profile</li>
+        </ul>
+        <p>Cards and articles no one else uses go with them. Your account stays, so you can sign in and start again. Other people&apos;s data is not touched. This cannot be undone.</p>
         <form onSubmit={wipe} className="wipe-form">
           <label htmlFor="wipe-input">Type <strong className="mono">{CONFIRM}</strong> to confirm</label>
           <input id="wipe-input" data-testid="wipe-input" value={wipeText} onChange={(e) => setWipeText(e.target.value)} autoComplete="off" spellCheck={false} />

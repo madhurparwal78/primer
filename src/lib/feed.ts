@@ -19,6 +19,38 @@ export function lessonSlot(c: FeedCandidate): number {
   return { concept: 0, visual: 1, example: 2, deep: 3, news: 4 }[role];
 }
 
+// ---- role relevance for job/interview goals ----
+// Specialisations that contradict a role unless the role names them: in its title, or at least twice in the job text (a
+// backend posting that says "work with the frontend team" once is still a backend role). Matched on item titles only.
+const SPECIALTIES: [string, RegExp][] = [
+  ["frontend", /\b(front[- ]?end|css|html5?|react(?:\.?js)?|angular(?:js)?|vue(?:\.?js)?|web design|ui developer)\b/gi],
+  ["backend", /\b(back[- ]?end|server[- ]side)\b/gi],
+  ["mobile", /\b(android|ios|swiftui|kotlin|flutter|react native|mobile app\w*)\b/gi],
+  ["accounting software", /\b(ledgersmb|gnucash|quickbooks|tally(?:\s?erp)?|bookkeeping|accounting software|odoo|erp)\b/gi],
+  ["game development", /\b(unity3d|unity (?:game|engine)|unreal engine|game develop\w*|godot)\b/gi],
+  ["embedded", /\b(embedded|firmware|microcontrollers?|arduino|fpga|verilog)\b/gi],
+  ["visual design", /\b(figma|photoshop|illustrator|graphic design)\b/gi],
+];
+// ponytail: fixed cosine floor vs the goal's JD embedding (MiniLM); tune per model if good items get dropped.
+export const ROLE_MIN_SIM = 0.2;
+
+/** The specialisation an item's title belongs to that this role (title + job text) doesn't, else null. Pure. */
+export function offRole(itemTitle: string, role: { title: string; job: string | null }): string | null {
+  for (const [name, re] of SPECIALTIES) {
+    if (!itemTitle.match(re)) continue;
+    if (role.title.match(re) || (role.job?.match(re)?.length ?? 0) >= 2) continue;
+    return name;
+  }
+  return null;
+}
+
+/**
+ * Role-relevance gate for job/interview goals: drop an item that belongs to a contradicting specialisation, or (not
+ * curated: those are bare titles) whose embedding is far from the job description's (`jdSim`, null = unknown). Pure.
+ */
+export const roleRelevant = (it: { title: string; curated: boolean; jdSim: number | null }, role: { title: string; job: string | null }) =>
+  !offRole(it.title, role) && (it.curated || it.jdSim === null || it.jdSim >= ROLE_MIN_SIM);
+
 const DAY_MS = 86_400_000;
 const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
 
@@ -302,7 +334,7 @@ export async function getFeed(goalId: string, rng = Math.random, filter: FeedFil
       [owner, goalId],
     ),
     topicActivity(goalId),
-    q<{ topics: StoredTopic[]; kind: string }>(`SELECT topics, kind FROM goals WHERE id = $1`, [goalId]),
+    q<{ topics: StoredTopic[]; kind: string; title: string; context: string | null }>(`SELECT topics, kind, title, context FROM goals WHERE id = $1`, [goalId]),
     filter.fresh ? Promise.resolve([]) : goalAnimations(goalId),
   ]);
   // Interview questions (private, owner's): review = the ones marked "practice again"; else all not yet marked confident.
@@ -316,7 +348,9 @@ export async function getFeed(goalId: string, rng = Math.random, filter: FeedFil
     [goalId, owner, filter.topic ?? null],
   );
   const embeddings = new Map<string, number[]>();
-  const cands = rows.map(({ emb, ...c }) => {
+  const hiring = goal?.kind === "job" || goal?.kind === "interview";
+  // Items linked before the role gate existed: off-role specialisations never show for a job goal.
+  const cands = rows.filter((c) => !hiring || !goal.context || !offRole(c.title, { title: goal.title, job: goal.context })).map(({ emb, ...c }) => {
     if (emb) embeddings.set(c.id, JSON.parse(emb));
     return c;
   });
@@ -346,16 +380,23 @@ export async function getFeed(goalId: string, rng = Math.random, filter: FeedFil
   const quizCards = quizzes.map((x): QuizCard => ({ kind: "quiz", quizId: x.id, itemId: x.item_id, question: x.question, choices: x.choices }));
   const anims = animations.filter((a) => !filter.topic || a.topic === filter.topic);
   // Job and interview goals practise first (retrieval before explanation); learning goals keep the lesson order.
-  if (goal?.kind === "job" || goal?.kind === "interview") return interviewFirst(items, anims, quizCards, questions, size);
+  if (hiring) return interviewFirst(items, anims, quizCards, questions, size);
   return withQuestions(interleave(withAnimations(items, anims), quizCards, 5, size), questions);
 }
+
+/** Loose questions (no topic block of their own) in round-robin over categories, stories first: a session mixes them. */
+const LOOSE_ORDER: InterviewQuestion["category"][] = ["behavioral", "resume", "system_design", "role", "technical"];
+const STOP = new Set(["and", "the", "for", "with", "basics", "your", "how", "what", "design", "system", "systems"]);
+const words = (s: string) => new Set(s.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2 && !STOP.has(w)));
 
 /**
  * Interview-first session for job/interview goals (Dunlosky 2013: practice testing beats rereading). Each topic block, in
  * the ranked order: an interview question for the topic (else a recall quiz on one of the block's cards) → the concept
- * and visual cards that explain it → the topic's animation → hands-on practice → a second quiz/question (the drill) →
- * at most one reading card (curated, example, deep or news). Then due reviews (≤ 2 quizzes on earlier items) and the
- * remaining questions (behavioral, resume, role…), at most `maxQuestions` questions in all, then session_end. Pure.
+ * and visual cards that explain it (a block without one promotes its best card, so system design questions are always
+ * followed by an explanation) → the topic's animation → hands-on practice → a second quiz/question (the drill) → at most
+ * one reading card. A system design question joins the block whose topic shares a word with it (e.g. caching). Loose
+ * questions (behavioral, resume, role, other system design) are spread one after each block, stories first, with room
+ * kept for at least two, then the rest; at most `maxQuestions` in all. Then due reviews (≤ 2) and session_end. Pure.
  */
 export function interviewFirst(
   items: ItemCard[], animations: Animation[], quizzes: QuizCard[], questions: InterviewQuestion[], sessionSize = 20, maxQuestions = 8,
@@ -363,16 +404,27 @@ export function interviewFirst(
   const shown = items.slice(0, sessionSize);
   const blocks = new Map<string | null, ItemCard[]>();
   for (const c of shown) blocks.set(c.item.topic, [...(blocks.get(c.item.topic) ?? []), c]);
-  const qs = [...questions];
+  const topics = [...blocks.keys()].filter((t): t is string => t !== null);
+  const home = (x: InterviewQuestion): string | null => {
+    if (topics.includes(x.topic)) return x.topic;
+    if (x.category !== "system_design") return null;
+    const qw = words(x.question);
+    return topics.find((t) => [...words(t)].some((w) => qw.has(w))) ?? null;
+  };
+  const topical = questions.filter((x) => home(x) !== null);
+  const loose = LOOSE_ORDER.map((c) => questions.filter((x) => home(x) === null && x.category === c));
+  const looseQs: InterviewQuestion[] = [];
+  for (let i = 0; loose.some((l) => l[i]); i++) for (const l of loose) if (l[i]) looseQs.push(l[i]);
+  const reserved = Math.min(2, looseQs.length, maxQuestions);
   const pool = [...quizzes];
   const anims = new Map(animations.map((a) => [a.topic, a]));
   let asked = 0;
-  const question = (topic: string | null): QuestionCard | null => {
-    const i = asked < maxQuestions ? qs.findIndex((x) => topic === null || x.topic === topic) : -1;
-    if (i < 0) return null;
-    asked++;
-    return { kind: "question", question: qs.splice(i, 1)[0] };
+  const card = (question: InterviewQuestion): QuestionCard => (asked++, { kind: "question", question });
+  const question = (topic: string): QuestionCard | null => {
+    const i = asked < maxQuestions - reserved ? topical.findIndex((x) => home(x) === topic) : -1;
+    return i < 0 ? null : card(topical.splice(i, 1)[0]);
   };
+  const nextLoose = (): QuestionCard | null => (asked < maxQuestions && looseQs.length ? card(looseQs.shift()!) : null);
   const quiz = (ok: (itemId: string) => boolean): QuizCard | null => {
     const i = pool.findIndex((x) => ok(x.itemId));
     return i < 0 ? null : pool.splice(i, 1)[0];
@@ -381,13 +433,14 @@ export function interviewFirst(
   for (const [topic, block] of blocks) {
     const ids = new Set(block.map((c) => c.item.id));
     const inBlock = (id: string) => ids.has(id);
-    const concept = block.filter((c) => !c.item.curated && lessonSlot(c.item) < 2);
     const drill = block.filter((c) => !c.item.curated && c.item.type === "practice");
+    let concept = block.filter((c) => !c.item.curated && lessonSlot(c.item) < 2);
+    if (!concept.length) concept = block.filter((c) => !drill.includes(c)).slice(0, 1); // never a question with nothing to learn from
     const reading = block.filter((c) => !concept.includes(c) && !drill.includes(c)).slice(0, 1);
     const lead = (topic !== null ? question(topic) : null) ?? quiz(inBlock);
     const anim = topic !== null ? anims.get(topic) : undefined;
     const check = quiz(inBlock) ?? (topic !== null ? question(topic) : null);
-    const lesson: (FeedCard | null)[] = [lead, ...concept, anim ? { kind: "animation", animation: anim } : null, ...drill, check, ...reading];
+    const lesson: (FeedCard | null)[] = [lead, ...concept, anim ? { kind: "animation", animation: anim } : null, ...drill, check, ...reading, nextLoose()];
     out.push(...lesson.filter((c): c is FeedCard => c !== null));
   }
   const inSession = new Set(shown.map((c) => c.item.id));
@@ -395,7 +448,8 @@ export function interviewFirst(
     const review = quiz((id) => !inSession.has(id));
     if (review) out.push(review);
   }
-  for (let c = question(null); c; c = question(null)) out.push(c);
+  for (let c = nextLoose(); c; c = nextLoose()) out.push(c);
+  for (const x of topical) if (asked < maxQuestions) out.push(card(x));
   out.push({ kind: "session_end", viewed: out.filter((c) => c.kind === "item").length, quizzed: out.filter((c) => c.kind === "quiz").length });
   return out;
 }

@@ -46,6 +46,19 @@ interface Dash {
   jobs: { searches: number; newMatches: number; topMatches: { listingId: string; title: string; company: string; score: number }[] };
   resume: { hasResume: boolean; bullets: { strong: number; good: number; weak: number } };
   tests: { latest: { id: string; goalId: string; title: string; score: number; submittedAt: string }[] };
+  prep: { stories: number; gaps: string[]; mocks: number; lastScore: number | null; trend: "up" | "down" | "flat" | null };
+}
+
+// Stories + mocks summary; the API shape is new, so accept a few spellings and render nothing that is missing.
+function readPrep(o: Record<string, unknown>): Dash["prep"] {
+  const ip = obj(o.interviewPrep), st = obj(o.stories ?? ip.stories), m = obj(o.mocks ?? ip.mocks);
+  const gaps = (Array.isArray(st.gaps) ? st.gaps : Array.isArray(st.competencyGaps) ? st.competencyGaps : [])
+    .map((g) => clean(s(g) || s(obj(g).label) || s(obj(g).competency)).replace(/_/g, " ")).filter(Boolean);
+  const totals = Array.isArray(m.trend) ? m.trend.filter((x): x is number => typeof x === "number") : Array.isArray(m.recent) ? m.recent.map((x) => n(obj(x).total ?? x)) : [];
+  const raw = m.lastTotal ?? m.lastScore ?? totals.at(-1);
+  const delta = typeof m.trend === "number" ? m.trend : typeof m.change === "number" ? m.change : totals.length >= 2 ? totals.at(-1)! - totals.at(-2)! : null;
+  const trend = m.trend === "up" || m.trend === "down" || m.trend === "flat" ? m.trend : delta === null ? null : delta > 0 ? "up" : delta < 0 ? "down" : "flat";
+  return { stories: n(st.count ?? st.total), gaps, mocks: n(m.count ?? m.total), lastScore: typeof raw === "number" ? Math.round(raw) : null, trend };
 }
 
 function readDash(v: unknown): Dash {
@@ -62,6 +75,7 @@ function readDash(v: unknown): Dash {
     },
     jobs: { searches: n(j.searches), newMatches: n(j.newMatches), topMatches: list(j.topMatches).filter((x) => s(x.title)).slice(0, 3).map((x) => ({ listingId: s(x.listingId), title: s(x.title), company: s(x.company), score: pct(x.score) })) },
     resume: { hasResume: r.hasResume === true, bullets: { strong: n(b.strong), good: n(b.good), weak: n(b.weak) } },
+    prep: readPrep(o),
     tests: { latest: list(obj(o.tests).latest).filter((x) => s(x.id)).slice(0, 3).map((x) => ({ id: s(x.id), goalId: s(x.goalId), title: s(x.title), score: pct(x.score), submittedAt: s(x.submittedAt) })) },
   };
 }
@@ -138,6 +152,20 @@ export function Dashboard() {
             ))}
           </ul>
         ) : <p className="muted">No interview prep yet. Choose &lsquo;Prepare for an interview&rsquo; above and paste a job posting.</p>}
+        <div className="dash-prep" data-testid="dash-prep">
+          <Link href="/stories" className="dash-prep-item">
+            <span className="dash-prep-n">{d.prep.stories}</span>
+            <span className="dash-prep-text"><strong>{d.prep.stories === 1 ? "Story" : "Stories"}</strong>
+              <span className="meta">{d.prep.gaps.length ? `Gaps: ${d.prep.gaps.slice(0, 3).join(", ")}${d.prep.gaps.length > 3 ? ` +${d.prep.gaps.length - 3} more` : ""}` : d.prep.stories ? "No competency gaps" : "Write your first story"}</span></span>
+            <ChevronRight size={16} aria-hidden="true" />
+          </Link>
+          <Link href="/mock" className="dash-prep-item">
+            <span className="dash-prep-n">{d.prep.mocks}</span>
+            <span className="dash-prep-text"><strong>{d.prep.mocks === 1 ? "Mock" : "Mocks"}</strong>
+              <span className="meta">{d.prep.lastScore !== null ? `Last ${d.prep.lastScore} / 100${d.prep.trend ? ` · ${d.prep.trend === "up" ? "trending up" : d.prep.trend === "down" ? "trending down" : "steady"}` : ""}` : "No scored mocks yet"}</span></span>
+            <ChevronRight size={16} aria-hidden="true" />
+          </Link>
+        </div>
       </Card>
 
       <Card id="dash-tests" icon={<ClipboardCheck size={18} aria-hidden="true" />} title="Tests"

@@ -28,6 +28,18 @@ export const REAP_STALE_JOBS_SQL = [
     WHERE status IN ('queued', 'running') AND updated_at < now() - interval '40 minutes'`,
 ];
 
+/**
+ * Every pg-boss queue, created by getBoss() in both the app and the worker (pg-boss v10+: sending to a missing queue
+ * throws "Queue … does not exist"). Interactive = a user is waiting on the result: the worker runs them with their own
+ * concurrency and their LLM calls jump ahead of background ones (llm.ts lanes). test/unit/queues.test.ts checks that
+ * every queue name used in src is listed here.
+ */
+export const INTERACTIVE_QUEUES = ["mock-score", "story-draft", "company-brief", "apply-prep", "tailor", "question-gen", "resume-import"] as const;
+export const BACKGROUND_QUEUES = [
+  "research", "deepdive", "animate", "render", "media-gc", "job-search", "job-search-daily", "curated-sync", "youtube-purge",
+] as const;
+export const QUEUES: readonly string[] = [...INTERACTIVE_QUEUES, ...BACKGROUND_QUEUES];
+
 export function getBoss(): Promise<PgBoss> {
   g.__primerBoss ??= (async () => {
     // 30 s connect timeout: tolerate CPU-heavy stretches (local embeddings, reranker) in the same worker process.
@@ -35,7 +47,7 @@ export function getBoss(): Promise<PgBoss> {
     const boss = new PgBoss({ connectionString: config.DATABASE_URL, connectionTimeoutMillis: 30_000, useListenNotify: true });
     boss.on("error", (e) => console.error("[pg-boss]", e));
     await boss.start();
-    for (const name of ["research", "animate", "render", "deepdive", "media-gc", "tailor", "resume-import", "job-search", "apply-prep"]) { // pg-boss v10+: queues must exist
+    for (const name of QUEUES) {
       await boss.createQueue(name, { notify: true });
       await boss.updateQueue(name, { notify: true }); // queues created before notify existed
     }

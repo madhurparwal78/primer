@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { cached } from "@/lib/cache";
 import { config } from "@/lib/config";
+import { fetchPageText } from "@/lib/connectors/crawl";
 import { fetchHn } from "@/lib/connectors/hn";
 import { fetchSearxng } from "@/lib/connectors/searxng";
 import { fetchWikipedia } from "@/lib/connectors/wikipedia";
@@ -31,22 +32,65 @@ async function safe<T>(label: string, fn: () => Promise<T[]>): Promise<T[]> {
   }
 }
 
-/** Public sources about the company (numbered from 1) and HN news. Every fetch is cached and may fail independently. */
-export async function gatherCompany(company: string): Promise<{ sources: Source[]; news: CompanyBrief["company"]["recentNews"] }> {
+/** News older than this is dropped (from sources and recent news). */
+export const NEWS_MAX_AGE_DAYS = 3 * 365;
+/** Negative, controversy or competitor-comparison items: never a source for the brief or "why us". */
+export const NEGATIVE = /\b(lawsuits?|sued|sues|layoffs?|laid off|fired|scandal|controvers\w*|fraud|breach\w*|hack(ed)?|outage|fined|probe|investigation|boycott|toxic|worst|criticis\w*|backlash|shut(s|ting)? down|bankrupt\w*|why i left|quit|vs\.?|versus|alternatives? to|compared (to|with)|is dead|dying|problems? with|complain\w*|leak\w*)\b/i;
+// Job boards / ATS hosts: an application URL on one of these is not the company's own site.
+const JOB_HOSTS = /(^|\.)(greenhouse\.io|lever\.co|ashbyhq\.com|workable\.com|myworkdayjobs\.com|smartrecruiters\.com|linkedin\.com|indeed\.\w+|glassdoor\.\w+|naukri\.com|foundit\.in|instahyre\.com|wellfound\.com|ycombinator\.com|remotive\.com|remoteok\.com|arbeitnow\.com|adzuna\.\w+|google\.com|wikipedia\.org)$/i;
+
+export const isRecent = (publishedAt: string | Date | null | undefined, now = Date.now()) =>
+  !publishedAt || now - new Date(publishedAt).getTime() <= NEWS_MAX_AGE_DAYS * 86_400_000;
+
+/** The company's own site: the application's URL when it is not a job board, else a search result whose host names the company. */
+export function companyHost(company: string, appUrl: string | null, candidates: string[] = []): string | null {
+  const host = (u: string) => { try { return new URL(u).hostname.replace(/^www\./, "").toLowerCase(); } catch { return null; } };
+  const token = company.toLowerCase().replace(/[^a-z0-9]/g, "");
+  for (const u of [appUrl ?? "", ...candidates]) {
+    const h = host(u);
+    if (h && !JOB_HOSTS.test(h) && (u === appUrl || h.replace(/[^a-z0-9]/g, "").includes(token))) return h;
+  }
+  return null;
+}
+
+/**
+ * Public sources about the company (numbered from 1): the company's own about/careers pages first (crawl4ai, when
+ * configured), then Wikipedia, web and recent news. Old (> 3 years) and negative/comparison items are left out.
+ */
+export async function gatherCompany(company: string, appUrl: string | null = null): Promise<{ sources: Source[]; news: CompanyBrief["company"]["recentNews"]; thin: boolean }> {
   const about = mentions(company);
-  const [wiki, web, interview, hn] = await Promise.all([
+  const [wiki, web, interview, hn, site] = await Promise.all([
     safe("wikipedia", () => cached("wikipedia", `company:${company}`, () => fetchWikipedia(`${company} company`, 3))),
     config.SEARXNG_URL ? safe("searxng", () => cached("searxng", `${company} company`, () => fetchSearxng(`${company} company products values`, 5))) : [],
     config.SEARXNG_URL ? safe("searxng", () => cached("searxng", `${company} interview`, () => fetchSearxng(`${company} interview process`, 5))) : [],
     safe("hn", () => cached("hn", `company:${company}`, () => fetchHn(company, 10))),
+    config.CRAWL4AI_URL ? companySite(company, appUrl) : Promise.resolve([] as RawItem[]),
   ]);
+  const ok = (it: RawItem) => !NEGATIVE.test(it.title) && isRecent(it.publishedAt);
   const seen = new Set<string>();
-  const items = [...wiki.filter(about).slice(0, 2), ...web.filter(about), ...interview.filter(about), ...hn.filter(about).slice(0, 3)]
-    .filter((it) => it.text.trim() && !seen.has(it.url) && !!seen.add(it.url)).slice(0, 10);
+  const items = [...site, ...wiki.filter(about).slice(0, 2), ...web.filter(about), ...interview.filter(about), ...hn.filter(about).slice(0, 3)]
+    .filter((it) => ok(it) && it.text.trim() && !seen.has(it.url) && !!seen.add(it.url)).slice(0, 10);
   const sources = items.map((it, i) => ({ n: i + 1, title: it.title.slice(0, 200), url: it.url, text: it.text.replace(/\s+/g, " ").slice(0, 1200) }));
-  const news = hn.filter(about).slice(0, 5).map((h) => ({ title: h.title.slice(0, 200), url: h.url, date: h.publishedAt ? String(h.publishedAt).slice(0, 10) : null }));
-  return { sources, news };
+  const news = [...hn, ...web].filter((h) => about(h) && h.publishedAt && ok(h)).slice(0, 5)
+    .map((h) => ({ title: h.title.slice(0, 200), url: h.url, date: String(h.publishedAt).slice(0, 10) }));
+  // Thin: no own-site page and at most one other source.
+  return { sources, news, thin: !site.length && sources.length < 2 };
 }
+
+/** About and careers pages from the company's own site (crawl4ai). Primary source for mission and values. */
+async function companySite(company: string, appUrl: string | null): Promise<RawItem[]> {
+  const found = config.SEARXNG_URL ? await safe("searxng", () => cached("searxng", `${company} official site`, () => fetchSearxng(`${company} official site`, 5))) : [];
+  const host = companyHost(company, appUrl, found.map((x) => x.url));
+  if (!host) return [];
+  const pages = await Promise.all(["about", "careers"].map(async (path) => {
+    const url = `https://${host}/${path}`;
+    const text = await fetchPageText(url, 1500).catch(() => null);
+    return text ? [{ type: "article", url, title: `${company}: ${path === "about" ? "About" : "Careers"} (company site)`, text, source: "web" } as RawItem] : [];
+  }));
+  return pages.flat();
+}
+
+export const thinNotice = (company: string) => `Primer found little recent public information about ${company}; check the company's careers page before the interview.`;
 
 const BriefSchema = z.object({
   summary: z.string().optional(),
@@ -67,11 +111,12 @@ export function briefPrompt(ctx: { company: string; role: string; jobText: strin
     `Sources:\n${ctx.sources.map((s) => `[${s.n}] ${s.title}\n${s.text}`).join("\n") || "(none)"}\n` +
     (ctx.jobText ? `Job description:\n"""\n${ctx.jobText.slice(0, 3000)}\n"""\n` : "") +
     `Resume:\n"""\n${resumeAllText(ctx.resume).slice(0, 5000)}\n"""\n` + (ctx.profile ? `Profile: ${ctx.profile}\n` : "") +
-    `Write: summary (2-4 sentences about the company), products (up to 5), values (up to 5), interviewNotes (up to 5, how ` +
-    `they interview, only if the sources say): every sentence and item ends with the [n] of the source that states it; ` +
+    `Write: summary (2-4 sentences about the company), products (up to 5), values (up to 5: mission and values, preferring ` +
+    `the company's own pages), interviewNotes (up to 5, how they interview, only if the sources say): every sentence and ` +
+    `item ends with the [n] of the source that states it; ` +
     `leave it out if no source states it. tellMeAboutYourself: a 60-90 second spoken answer (130-220 words, first person) ` +
     `built only from the resume and profile, ending with why this role. whyUs: 3-5 sentences linking facts from the sources ` +
-    `to the candidate's resume. questionsToAsk: 4-6 thoughtful questions for the interviewer about this role and company. ` +
+    `to the candidate's resume (use the company's mission, products or values, never a comparison with another company). questionsToAsk: 4-6 thoughtful questions for the interviewer about this role and company. ` +
     `Never invent the candidate's experience: write "${PLACEHOLDER}" where a detail is missing.`
   );
 }
@@ -98,7 +143,7 @@ const GENERIC_QUESTIONS = [
 
 /** Pure: guard the model output into the final brief. Exported for tests. */
 export function buildBrief(out: z.infer<typeof BriefSchema>, ctx: {
-  company: string; role: string; jobText: string; resume: Resume; profile: string; sources: Source[]; news: CompanyBrief["company"]["recentNews"];
+  company: string; role: string; jobText: string; resume: Resume; profile: string; sources: Source[]; news: CompanyBrief["company"]["recentNews"]; thin?: boolean;
 }): { brief: CompanyBrief; dropped: number } {
   const byN = new Map(ctx.sources.map((s) => [s.n, s]));
   const used = new Set<number>();
@@ -114,7 +159,10 @@ export function buildBrief(out: z.infer<typeof BriefSchema>, ctx: {
   const interviewNotes = keep(out.interviewNotes ?? [], 5);
   const me = `${resumeAllText(ctx.resume)}\n${ctx.profile}\n${ctx.company}\n${ctx.role}`;
   const tell = groundText(out.tellMeAboutYourself ?? "", me);
-  const why = groundText((out.whyUs ?? "").replace(CITE, ""), `${me}\n${ctx.jobText}\n${ctx.sources.map((s) => `${s.title}\n${s.text}`).join("\n")}`);
+  // "Why us" may only draw on non-negative sources, and never on a comparison with a competitor.
+  const whySources = ctx.sources.filter((s) => !NEGATIVE.test(`${s.title}`));
+  const whyText = sentences((out.whyUs ?? "").replace(CITE, "")).filter((x) => !NEGATIVE.test(x)).join(" ");
+  const why = groundText(whyText, `${me}\n${ctx.jobText}\n${whySources.map((s) => `${s.title}\n${s.text}`).join("\n")}`);
   const questionRef = `${ctx.company}\n${ctx.role}\n${ctx.jobText}\n${ctx.sources.map((s) => s.text).join("\n")}`;
   const qs: string[] = [];
   for (const x of new Set((out.questionsToAsk ?? []).map((x) => x.replace(CITE, "").replace(/\s+/g, " ").trim().slice(0, 300)))) {
@@ -124,9 +172,11 @@ export function buildBrief(out: z.infer<typeof BriefSchema>, ctx: {
   }
   for (const g of GENERIC_QUESTIONS) if (qs.length < 4 && !qs.includes(g)) qs.push(g);
   dropped += tell.dropped + why.dropped;
+  const thin = ctx.thin ?? ctx.sources.length < 2;
+  const notice = thin || !summary ? thinNotice(ctx.company) : null;
   return {
     brief: {
-      company: { summary, products, values, recentNews: ctx.news, interviewNotes, sources: ctx.sources.filter((s) => used.has(s.n)).map(({ title, url }) => ({ title, url })) },
+      company: { summary: summary || notice || "", notice, products, values, recentNews: ctx.news, interviewNotes, sources: ctx.sources.filter((s) => used.has(s.n)).map(({ title, url }) => ({ title, url })) },
       tellMeAboutYourself: tell.text.slice(0, 2000) || `I'm ${ctx.resume.headline || PLACEHOLDER}. ${PLACEHOLDER}`,
       whyUs: why.text.slice(0, 1500) || `${PLACEHOLDER}: link one fact about ${ctx.company} to one thing from your own work.`,
       questionsToAsk: qs,
@@ -160,12 +210,12 @@ export async function runBrief(id: string): Promise<void> {
     `UPDATE company_briefs SET status = 'running', updated_at = now() WHERE id = $1 AND status = 'queued' RETURNING user_id, application_id, resume`, [id]);
   if (!job) return;
   try {
-    const [app] = await q<{ company: string; role: string; job_text: string | null; notes: string }>(
-      `SELECT company, role, job_text, notes FROM applications WHERE id = $1 AND user_id = $2`, [job.application_id, job.user_id]);
+    const [app] = await q<{ company: string; role: string; url: string | null; job_text: string | null; notes: string }>(
+      `SELECT company, role, url, job_text, notes FROM applications WHERE id = $1 AND user_id = $2`, [job.application_id, job.user_id]);
     if (!app) throw new Error("application deleted");
     const jobText = app.job_text?.trim() || app.notes.trim();
-    const [{ sources, news }, profile] = await Promise.all([gatherCompany(app.company), profileText(job.user_id)]);
-    const ctx = { company: app.company, role: app.role, jobText, resume: job.resume, profile, sources, news };
+    const [{ sources, news, thin }, profile] = await Promise.all([gatherCompany(app.company, app.url), profileText(job.user_id)]);
+    const ctx = { company: app.company, role: app.role, jobText, resume: job.resume, profile, sources, news, thin };
     const { output } = await llmObject(BriefSchema, SYSTEM, briefPrompt(ctx));
     const { brief, dropped } = buildBrief(output, ctx);
     console.log(`[brief] ${id}: ${sources.length} sources, dropped ${dropped} ungrounded claims`);

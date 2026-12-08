@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { FileUp, Loader2 } from "lucide-react";
+import { ClipboardPaste, FileUp, Loader2 } from "lucide-react";
 import { friendlyError } from "@/components/format";
 
 const MAX = 5 * 1024 * 1024;
@@ -11,6 +11,7 @@ const OK_EXT = /\.(pdf|docx|txt|md)$/i;
 export function ResumeImport({ onDraft, big }: { onDraft: (draft: unknown, warnings: string[]) => void; big?: boolean }) {
   const [state, setState] = useState<{ s: "idle" | "uploading" | "error"; msg?: string } | { s: "parsing"; id: string; file: string }>({ s: "idle" });
   const [over, setOver] = useState(false);
+  const [paste, setPaste] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
 
   async function upload(f: File | undefined) {
@@ -42,6 +43,7 @@ export function ResumeImport({ onDraft, big }: { onDraft: (draft: unknown, warni
       if (d.draft && typeof d.draft === "object") {
         stop = true;
         setState({ s: "idle" });
+        setPaste(null);
         onDraft(d.draft, Array.isArray(d.warnings) ? d.warnings.filter((w): w is string => typeof w === "string") : []);
       } else if (d.status === "failed" || r.status === 404) {
         stop = true;
@@ -67,6 +69,24 @@ export function ResumeImport({ onDraft, big }: { onDraft: (draft: unknown, warni
           <small>PDF, Word, .txt or .md, up to 5 MB. Drop it here or choose a file. We read the text and don&apos;t keep the file.</small>
         </span>
       </label>
+      {paste === null
+        ? <button type="button" className="btn ghost import-paste-toggle" data-testid="resume-paste" disabled={busy} onClick={() => setPaste("")}><ClipboardPaste size={16} aria-hidden="true" /> Paste text instead</button>
+        : (
+          <form className="import-paste" onSubmit={(e) => {
+            e.preventDefault();
+            const t = paste.trim();
+            if (t.replace(/\s/g, "").length < 50) { setState({ s: "error", msg: "Paste the whole resume, not just a line or two." }); return; }
+            upload(new File([t], "pasted-resume.txt", { type: "text/plain" }));
+          }}>
+            <label className="field"><span>Resume text</span>
+              <textarea rows={10} maxLength={30000} value={paste} onChange={(e) => setPaste(e.target.value)} data-testid="resume-paste-text" placeholder="Paste your resume here: experience, education, skills." disabled={busy} />
+            </label>
+            <div className="row">
+              <button type="submit" className="btn primary" data-testid="resume-paste-submit" disabled={busy || !paste.trim()}>Import text</button>
+              <button type="button" className="btn ghost" disabled={busy} onClick={() => setPaste(null)}>Cancel</button>
+            </div>
+          </form>
+        )}
       <p className={state.s === "error" ? "error" : "meta"} role={state.s === "error" ? "alert" : "status"} data-testid="resume-import-status" aria-live="polite">
         {state.s === "uploading" ? "Uploading…" : state.s === "parsing" ? `Reading ${state.file}. This usually takes under a minute.` : state.s === "error" ? state.msg : ""}
       </p>

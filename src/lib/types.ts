@@ -60,6 +60,7 @@ export interface ResearchTrace {
   llmCalls: number;
   budgetExhausted: boolean;
   questions?: number;            // interview-prep goals: private interview questions written this run
+  roleDropped?: number;          // job goals: items not linked because they are off the role (feed.ts roleRelevant)
 }
 
 /** research_runs.progress — live status for the UI; written at stage changes and at most 1/s in between. */
@@ -267,7 +268,7 @@ export interface ApplicationEvent {
 // ---------------------------------------------------------------------------------------------------------------
 // Timed tests. answerIndex / explanation / outline (and the graded fields) are only sent after submit.
 
-export type TestKind = "topic" | "interview" | "mixed";
+export type TestKind = "topic" | "interview" | "mixed" | "aptitude";
 export type SelfRating = "got_it" | "partly" | "missed";
 
 export interface TestQuestion {
@@ -276,7 +277,7 @@ export interface TestQuestion {
   prompt: string;
   choices?: string[];
   topic: string;
-  source: "quiz" | "interview" | "generated";
+  source: "quiz" | "interview" | "generated" | "aptitude";
   answerIndex?: number;
   explanation?: string;
   outline?: string[];               // open: revealed after submit
@@ -313,6 +314,8 @@ export interface Dashboard {
   jobs: { searches: number; newMatches: number; topMatches: { listingId: string; title: string; company: string; score: number }[] };
   resume: { hasResume: boolean; bullets: { strong: number; good: number; weak: number } };
   tests: { latest: { id: string; goalId: string; title: string; score: number | null; submittedAt: string }[] };
+  stories: { count: number; gaps: Competency[] };   // competencies with no story yet
+  mocks: { count: number; lastTotal: number | null; trend: number[]; change: number | null };   // trend: last 5 finished totals, oldest first; change = last - first of trend
 }
 
 /** A job from one source (global cache). Remote OK / Remotive require showing `source` and linking `url`. */
@@ -364,7 +367,8 @@ export interface JobSourceInfo {
 
 /** Apply prep for one application. The user submits it themselves; nothing is ever sent to the employer. */
 export interface ApplyPrepResult {
-  fitScore: number;
+  fitScore: number;   // = searchMatch.score (kept for older clients); UI label "Recruiter search match"
+  searchMatch?: { score: number; matched: string[]; missing: string[] };
   reasons: string[];
   resumeVersionId: string | null;
   coverLetter: string;
@@ -402,6 +406,8 @@ export interface Rubric {
   strengths: string[];
   improve: string[];
   betterAnswer: string;   // grounded in the user's resume/stories; "" on the overall rubric
+  dimensions?: string[];  // names of the five scores above, in order (they depend on the round type)
+  offTopic?: boolean;     // relevance 1-2: total capped at 40
 }
 
 export type MockRoundType = "behavioral" | "technical" | "system_design" | "hr" | "product" | "sales" | "case";
@@ -426,12 +432,14 @@ export interface MockSession {
   status: "active" | "done";
   turns: MockTurn[];
   overall: Rubric | null;
+  dimensions: string[];   // the round's five rubric dimension names (structure..communication slots, in order)
   createdAt: string;
 }
 
 export interface CompanyBrief {
   company: {
-    summary: string;
+    summary: string;              // falls back to `notice` when no source supports a summary
+    notice?: string | null;       // set when public sources are thin: say so instead of padding
     products: string[];
     values: string[];
     recentNews: { title: string; url: string; date: string | null }[];

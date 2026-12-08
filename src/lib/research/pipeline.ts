@@ -19,6 +19,7 @@ import {
 } from "@/lib/rag";
 import { createTopicAnimations } from "@/lib/animate";
 import { pregenDeepDives } from "@/lib/deepdive";
+import { roleRelevant } from "@/lib/feed";
 import { createInterviewQuestions } from "@/lib/interview";
 import { blueprintPlanText, getBlueprint, inferProfile, prepTopics } from "@/lib/blueprints";
 import { getProfile } from "@/lib/profile";
@@ -174,7 +175,7 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
     const hadPlan = topics.length > 0 && topics.every((t) => t.phrases?.length);
     // Job and interview goals plan interview-first from the role x level blueprint (the user's profile, else inferred).
     const hiring = goal.kind === "job" || goal.kind === "interview";
-    const profile = hiring && !hadPlan ? (await getProfile(goal.user_id)) ?? inferProfile(goal.context ?? goal.resume_text ?? goal.title, goal.level) : null;
+    const profile = hiring ? (await getProfile(goal.user_id)) ?? inferProfile(goal.context ?? goal.resume_text ?? goal.title, goal.level) : null;
     const blueprint = profile && getBlueprint(profile.roleFamily, profile.level, profile.region);
     if (!hadPlan && !budgetLeft()) {
       trace.budgetExhausted = true;
@@ -227,6 +228,15 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
     await saveTopics();
 
     const link = async (rows: { id: string; topic: string; sim: number }[]): Promise<number> => {
+      if (hiring && goal.context && rows.length) {
+        // Role gate: off-role specialisations and items far from the job description never reach a job goal.
+        const info = await q<{ id: string; title: string; curated: boolean; jd_sim: number | null }>(
+          `SELECT ci.id, ci.title, ci.curated, 1 - (ci.embedding <=> g.embedding) AS jd_sim FROM content_items ci, goals g
+            WHERE g.id = $1 AND ci.id = ANY($2::uuid[])`, [goal.id, rows.map((r) => r.id)]);
+        const keep = new Set(info.filter((i) => roleRelevant({ ...i, jdSim: i.jd_sim }, { title: goal.title, job: goal.context })).map((i) => i.id));
+        trace.roleDropped = (trace.roleDropped ?? 0) + rows.length - keep.size;
+        rows = rows.filter((r) => keep.has(r.id));
+      }
       if (!rows.length) return 0;
       const r = await q<{ inserted: boolean }>(
         `INSERT INTO goal_items (goal_id, item_id, topic, relevance, run_id)
@@ -312,11 +322,14 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
     if (hadPlan && topics.every((t) => cov[t.name] >= config.TARGET_PER_TOPIC)) {
       trace.coverageAfter = cov;
       await maybePregen(true);
+      // Job goals researched before they got interview questions: write them now (a no-op once the goal has some).
+      if (hiring) trace.questions = await createInterviewQuestions({ goal, blueprint, userId: goal.user_id, topics, callsLeft: () => config.MAX_LLM_CALLS - usage.calls, llm });
+      trace.llmCalls = usage.calls;
       await report("done", `Linked ${linked} items from the library`);
       await q(
-        `UPDATE research_runs SET status = 'succeeded', mode = 'library', items_linked = $2, llm_calls = 0, trace = $3, finished_at = now()
-          WHERE id = $1`,
-        [runId, linked, JSON.stringify(trace)],
+        `UPDATE research_runs SET status = 'succeeded', mode = 'library', items_linked = $2, llm_calls = $4, input_tokens = $5, output_tokens = $6,
+                trace = $3, finished_at = now() WHERE id = $1`,
+        [runId, linked, JSON.stringify(trace), usage.calls, usage.inputTokens, usage.outputTokens],
       );
       return;
     }
@@ -560,7 +573,7 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
       // Enrichment stops short of the budget so animations always get their calls (scenes, + Manim + 2 fixes when the
       // animator is configured); the reserve never takes the first 4 calls (plan, reflect, 2 batches) from research.
       const reserve = Math.min(
-        Math.min(config.MAX_ANIMATIONS, topics.length) + (config.ANIMATOR_URL ? 3 : 0) + (goal.kind === "interview" ? 2 : 0),
+        Math.min(config.MAX_ANIMATIONS, topics.length) + (config.ANIMATOR_URL ? 3 : 0) + (hiring ? 2 : 0),
         Math.max(0, config.MAX_LLM_CALLS - 4),
       );
       if (usage.calls >= config.MAX_LLM_CALLS - reserve) trace.budgetExhausted = true;
@@ -610,11 +623,11 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
     }
     await report("saving", `Saved ${added} items`);
 
-    // INTERVIEW: private likely-questions for interview-prep goals (1-2 calls, before animations take the rest).
-    if (goal.kind === "interview") {
+    // INTERVIEW: private likely-questions per blueprint round for job and interview goals (1-2 calls, before animations).
+    if (hiring) {
       await report("summarizing", "Writing likely interview questions");
       try {
-        trace.questions = await createInterviewQuestions({ goal, userId: goal.user_id, topics, callsLeft: () => config.MAX_LLM_CALLS - usage.calls, llm });
+        trace.questions = await createInterviewQuestions({ goal, blueprint, userId: goal.user_id, topics, callsLeft: () => config.MAX_LLM_CALLS - usage.calls, llm });
       } catch (e) {
         console.warn("[research] interview questions failed:", e);
       }

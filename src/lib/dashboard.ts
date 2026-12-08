@@ -2,7 +2,8 @@ import { q } from "@/lib/db";
 import { masteryOf } from "@/lib/feed";
 import { getResume } from "@/lib/resume";
 import { scoreBullet } from "@/lib/bullet-coach";
-import type { ApplicationStatus, Dashboard } from "@/lib/types";
+import { coverageOf } from "@/lib/stories";
+import type { ApplicationStatus, Competency, Dashboard } from "@/lib/types";
 
 const MASTERED = 0.7; // nextTopic = first topic (curriculum order) below this
 
@@ -17,9 +18,16 @@ export function goalProgress(topics: { name: string; order: number }[], activity
   return { mastery: Math.round(mastery * 100) / 100, nextTopic: names.find((t) => (m.get(t) ?? 0) < MASTERED) ?? null };
 }
 
+/** Mock history (newest first, unfinished = null) → count, last finished total, last 5 finished totals oldest first. Pure. */
+export function mockStats(totalsNewestFirst: (number | null)[]): Dashboard["mocks"] {
+  const done = totalsNewestFirst.filter((t): t is number => t !== null);
+  const trend = done.slice(0, 5).reverse();
+  return { count: totalsNewestFirst.length, lastTotal: done[0] ?? null, trend, change: trend.length >= 2 ? trend.at(-1)! - trend[0] : null };
+}
+
 /** Everything the home screen shows, in one round trip of parallel queries. */
 export async function getDashboard(userId: string): Promise<Dashboard> {
-  const [goals, activity, due, interview, byStatus, followUps, interviews, [jobCounts], topMatches, { resume }, tests] = await Promise.all([
+  const [goals, activity, due, interview, byStatus, followUps, interviews, [jobCounts], topMatches, { resume }, tests, storyTags, mocks] = await Promise.all([
     q<GoalRow>(
       `SELECT g.id, g.title, g.kind, (SELECT count(*)::int FROM goal_items gi WHERE gi.goal_id = g.id) AS items,
               coalesce((SELECT jsonb_agg(jsonb_build_object('name', t->>'name', 'order', coalesce((t->>'order')::int, 0)))
@@ -69,6 +77,9 @@ export async function getDashboard(userId: string): Promise<Dashboard> {
     q<Dashboard["tests"]["latest"][number]>(
       `SELECT id, goal_id AS "goalId", title, round(score)::int AS score, submitted_at AS "submittedAt" FROM test_attempts
         WHERE user_id = $1 AND submitted_at IS NOT NULL ORDER BY submitted_at DESC LIMIT 5`, [userId]),
+    q<{ competencies: Competency[] }>(`SELECT competencies FROM stories WHERE user_id = $1`, [userId]),
+    q<{ total: number | null }>(
+      `SELECT (overall->>'total')::int AS total FROM mock_sessions WHERE user_id = $1 ORDER BY created_at DESC LIMIT 100`, [userId]),
   ]);
 
   const bullets = { strong: 0, good: 0, weak: 0 };
@@ -94,5 +105,7 @@ export async function getDashboard(userId: string): Promise<Dashboard> {
     jobs: { ...jobCounts, topMatches },
     resume: { hasResume: !!resume, bullets },
     tests: { latest: tests },
+    stories: { count: storyTags.length, gaps: coverageOf(storyTags).gaps },
+    mocks: mockStats(mocks.map((m) => m.total)),
   };
 }
