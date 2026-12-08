@@ -22,6 +22,8 @@ export const REAP_STALE_JOBS_SQL = [
     WHERE status IN ('queued', 'running') AND updated_at < now() - interval '40 minutes'`,
   `UPDATE job_search_runs SET status = 'failed', error = 'Couldn''t reach any job source right now. Try again in a few minutes.', error_detail = 'worker lost', updated_at = now()
     WHERE status IN ('queued', 'running') AND updated_at < now() - interval '40 minutes'`,
+  `UPDATE question_gens SET status = 'failed', error = 'Couldn''t write new questions right now. Try again in a few minutes.', error_detail = 'worker lost', updated_at = now()
+    WHERE status IN ('queued', 'running') AND updated_at < now() - interval '40 minutes'`,
   `UPDATE apply_preps SET status = 'failed', error = 'Couldn''t prepare this application right now. Try again in a few minutes.', error_detail = 'worker lost', updated_at = now()
     WHERE status IN ('queued', 'running') AND updated_at < now() - interval '40 minutes'`,
 ];

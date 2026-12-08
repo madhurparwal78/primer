@@ -4,7 +4,7 @@ import { QaThrow, ErrorView } from "@/components/error-view";
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { ArrowLeft, BookOpen, Check, ChevronRight, Loader2, Play, RefreshCw, Search, Sparkles, X } from "lucide-react";
+import { ArrowLeft, BookOpen, Check, ClipboardCheck, ChevronRight, Loader2, Play, RefreshCw, Search, Sparkles, X } from "lucide-react";
 import type { FeedCandidate } from "@/lib/types";
 import { ProgressRing } from "@/components/progress-ring";
 import { clean } from "@/components/text";
@@ -14,6 +14,8 @@ import { CATEGORIES, goalKind, readQuestions } from "@/components/careers";
 import { useReducedMotion } from "@/components/use-reduced-motion";
 import { useCountUp, useSteppedStage } from "@/components/use-stepped-progress";
 import type { InterviewQuestion } from "@/lib/types";
+import { readAttempt, type Attempt } from "@/components/tests";
+import { when } from "@/components/dashboard";
 
 interface Progress {
   stage: string; message?: string; done?: number; total?: number;
@@ -250,6 +252,36 @@ function InterviewPanel({ goalId, interview, busy }: { goalId: string; interview
   );
 }
 
+// Past tests for this goal, newest first; hidden until there is at least one.
+function TestHistory({ goalId }: { goalId: string }) {
+  const [tests, setTests] = useState<Attempt[]>([]);
+  useEffect(() => {
+    fetch(`/api/tests?goalId=${goalId}`).then((r) => (r.ok ? r.json() : null))
+      .then((d: { attempts?: unknown } | null) => {
+        const raw = d?.attempts;
+        setTests((Array.isArray(raw) ? raw : []).map(readAttempt).filter((a): a is Attempt => !!a));
+      }).catch(() => {});
+  }, [goalId]);
+  if (!tests.length) return null;
+  return (
+    <section className="test-history" aria-labelledby="tests-h" data-testid="test-history">
+      <h2 id="tests-h" className="section-title">Tests</h2>
+      <ul className="goal-list">
+        {tests.slice(0, 10).map((t) => (
+          <li key={t.id} className="goal-li">
+            <Link href={`/goals/${goalId}/test?attempt=${t.id}`} className="goal-row">
+              <span className="goal-row-title">{t.submittedAt ? when(t.submittedAt, true) : "In progress"}</span>
+              <span className="meta">{plural(t.questionCount, "question")}{t.overtime ? " · overtime" : ""}</span>
+              <span className="dash-score">{t.submittedAt && t.score !== null ? `${t.score}%` : "Resume"}</span>
+              <ChevronRight size={18} aria-hidden="true" />
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 export default function GoalPage() {
   const { id } = useParams<{ id: string }>();
   const router = useRouter();
@@ -401,6 +433,7 @@ export default function GoalPage() {
         )}
         <div className="coach-secondary">
           {counts.items > 0 && <Link className="btn ghost" href={`/goals/${id}/feed?fresh=1`} data-testid="fresh-feed"><Sparkles size={16} aria-hidden="true" /> New this month</Link>}
+          {counts.items > 0 && <Link className="btn ghost" href={`/goals/${id}/test`} data-testid="take-test"><ClipboardCheck size={16} aria-hidden="true" /> Take a test</Link>}
           <button className="btn ghost" data-testid="research-btn" onClick={research} disabled={busy || requesting}>
             <RefreshCw size={16} aria-hidden="true" className={busy ? "spin" : undefined} /> {busy ? "Researching" : requesting ? "Starting" : counts.items ? "Research more" : "Run research"}
           </button>
@@ -452,6 +485,8 @@ export default function GoalPage() {
         const k = goalKind({ kind: goal.kind ?? data.kind, isJob: goal.isJob ?? data.isJob });
         return k !== "learn" ? <InterviewPanel goalId={id} interview={k === "interview"} busy={busy} /> : null;
       })()}
+
+      <TestHistory goalId={id} />
 
       <section className="skills" aria-labelledby="skills-h">
         <h2 id="skills-h" className="section-title">{stats.length ? "Skill map" : "Syllabus"}</h2>

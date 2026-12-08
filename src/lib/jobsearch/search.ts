@@ -2,7 +2,8 @@ import { q, toVec } from "@/lib/db";
 import { config } from "@/lib/config";
 import { embed } from "@/lib/embed";
 import { cappedJob } from "@/lib/jobs";
-import { getResume, keywords, resumeText, scoreResume, skillTerms } from "@/lib/resume";
+import { getResume, resumeText } from "@/lib/resume";
+import { canonSkill, listingSkills, resumeHas } from "@/lib/skills";
 import type { Resume } from "@/lib/types";
 import { SOURCES, usable, type ListingIn, type SearchInput } from "./sources";
 
@@ -41,33 +42,33 @@ export function dedupe<T extends Pick<ListingIn, "company" | "title" | "location
 }
 
 // ---- deterministic fit score (no LLM) ----
-/** Cosine of MiniLM vectors mostly sits in 0.1-0.7: map 0.2 → 0 and 0.65 → 1. */
-const simScale = (sim: number) => Math.min(1, Math.max(0, (sim - 0.2) / 0.45));
+/** Cosine of MiniLM vectors mostly sits in 0.1-0.7 (real strong resume/listing pairs ~0.5-0.6): map 0.2 → 0 and 0.8 → 1. */
+const simScale = (sim: number) => Math.min(1, Math.max(0, (sim - 0.2) / 0.6));
 
 /**
- * 60% weighted keyword match (listing keywords found in the resume; named skills/tools count double) + 40% embedding
- * similarity between the resume and the listing. No resume: similarity to the search query only.
+ * 60% skill coverage + 40% embedding similarity (resume vs listing). Coverage counts only skill-like terms
+ * (listingSkills: lexicon, the resume's skills, named tools the resume mentions), weighted required > nice-to-have and
+ * title x1.5, then curved (^0.7) so covering most of a listing's skills reads as a strong match. Listings naming fewer
+ * than 3 skills lean on similarity. No resume: similarity to the search query only.
  */
 export function fitScore(resume: Resume | null, l: { title: string; company: string; description: string }, sim: number): { score: number; reasons: string[]; missing: string[] } {
   const s = simScale(sim);
   if (!resume) return { score: Math.round(100 * s), reasons: ["Add your resume for a fit score based on your skills."], missing: [] };
-  const text = `${l.title}\n${l.company}\n${l.description}`;
-  const wanted = keywords(text);
-  const company = l.company.toLowerCase();
-  const skills = new Set(skillTerms(text, wanted).filter((k) => !company.includes(k)));
-  const { matched, missing } = scoreResume(resume, text);
-  const w = (k: string) => (skills.has(k) ? 2 : 1);
-  const total = wanted.reduce((n, k) => n + w(k), 0);
-  const kw = total ? matched.reduce((n, k) => n + w(k), 0) / total : s;
+  const text = resumeText(resume);
+  const lower = ` ${text.toLowerCase().replace(/[^\p{L}\p{N}+#.]+/gu, " ")} `;
+  const wanted = listingSkills(`${l.title}\n${l.company}\n${l.description}`, l.company, resume.skills, lower);
+  const skills = new Set(resume.skills.map(canonSkill));
+  const matched = wanted.filter((t) => resumeHas(resume, t.term, skills, text));
+  const total = wanted.reduce((n, t) => n + t.weight, 0);
+  const coverage = total ? Math.pow(matched.reduce((n, t) => n + t.weight, 0) / total, 0.7) : s;
+  const kw = wanted.length >= 3 ? coverage : (wanted.length * coverage + 2 * s) / (wanted.length + 2);
   const reasons: string[] = [];
-  const matchedSkills = matched.filter((k) => skills.has(k));
-  if (matchedSkills.length) reasons.push(`Your resume shows ${matchedSkills.slice(0, 6).join(", ")}.`);
-  else if (matched.length) reasons.push(`Shared keywords: ${matched.slice(0, 6).join(", ")}.`);
+  if (matched.length) reasons.push(`Your resume shows ${matched.slice(0, 6).map((t) => t.term).join(", ")}.`);
   reasons.push(s >= 0.6 ? "Your experience reads close to this role." : s >= 0.3 ? "Some overlap with your experience." : "Little overlap with your experience.");
   return {
     score: Math.round(100 * (0.6 * kw + 0.4 * s)),
     reasons,
-    missing: missing.filter((k) => skills.has(k)).slice(0, 8), // named skills/tools only, not filler words
+    missing: wanted.filter((t) => t.lexicon && t.weight >= 1 && !matched.includes(t)).map((t) => t.term).slice(0, 8),
   };
 }
 

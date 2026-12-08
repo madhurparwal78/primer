@@ -2,18 +2,17 @@
 
 // Job search UI: saved searches across many sources, and the ranked matches they produce. The API is owned by
 // another module, so everything it returns is coerced before rendering.
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
 import { Check, ExternalLink, Loader2, Play, Plus, Trash2, X } from "lucide-react";
 import { send } from "@/components/careers";
 import { friendlyError } from "@/components/format";
 import { ProgressRing } from "@/components/progress-ring";
 
-export type Ats = "greenhouse" | "lever" | "ashby";
-export type MatchStatus = "new" | "saved" | "dismissed" | "applied";
-export type JobSource = { id: string; label: string; kind: "api" | "ats" | "scraper"; enabled: boolean; needsKey: boolean; ownerOnly: boolean; note: string };
-export type JobSearch = { id: string; query: string; location: string | null; remote: boolean; sources: string[]; companies: { ats: Ats; slug: string }[]; daily: boolean; lastRunAt: string | null; newCount: number };
-export type JobListing = { id: string; source: string; title: string; company: string; location: string | null; remote: boolean | null; salary: string | null; url: string; description: string; postedAt: string | null };
-export type JobMatch = { listing: JobListing; score: number; reasons: string[]; missing: string[]; status: MatchStatus; applicationId: string | null };
+import type { JobMatch, JobMatchStatus, JobSearch, JobSourceInfo } from "@/lib/types";
+
+type Ats = JobSearch["companies"][number]["ats"];
+type MatchStatus = JobMatchStatus;
+type JobSource = JobSourceInfo;
 
 const s = (x: unknown) => (typeof x === "string" ? x : "");
 const sn = (x: unknown) => (typeof x === "string" && x.trim() ? x : null);
@@ -70,8 +69,6 @@ export function SearchSetup({ initialQuery, onRan, onOpen }: { initialQuery: str
   const [sources, setSources] = useState<JobSource[] | null>(null);
   const [searches, setSearches] = useState<JobSearch[] | null>(null);
   const [d, setD] = useState<Draft>({ ...blank([]), query: initialQuery });
-  const touched = useRef(false);
-  const setTouched = (v: boolean) => { touched.current = v; };
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
   const [loadErr, setLoadErr] = useState(false);
@@ -83,7 +80,7 @@ export function SearchSetup({ initialQuery, onRan, onOpen }: { initialQuery: str
       .then((x: { sources?: unknown }) => {
         const src = list(x.sources).map(readSource).filter((v): v is JobSource => !!v);
         setSources(src);
-        setD((cur) => (touched.current || cur.id ? cur : { ...cur, sources: blank(src).sources }));
+        setD((cur) => (cur.sources.length || cur.id ? cur : { ...cur, sources: blank(src).sources }));
       })
       .catch(() => { setSources([]); setLoadErr(true); });
     fetch("/api/job-searches").then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
@@ -92,7 +89,7 @@ export function SearchSetup({ initialQuery, onRan, onOpen }: { initialQuery: str
   }, []);
   useEffect(load, [load]);
 
-  const set = (p: Partial<Draft>) => { setTouched(true); setD((cur) => ({ ...cur, ...p })); };
+  const set = (p: Partial<Draft>) => { setD((cur) => ({ ...cur, ...p })); };
   const toggleSource = (id: string) => set({ sources: d.sources.includes(id) ? d.sources.filter((x) => x !== id) : [...d.sources, id] });
 
   async function save(run: boolean) {
@@ -113,7 +110,7 @@ export function SearchSetup({ initialQuery, onRan, onOpen }: { initialQuery: str
       return;
     }
     setBusy(false);
-    setD({ ...blank(sources ?? []), query: "" }); setTouched(false);
+    setD({ ...blank(sources ?? []), query: "" });
     load();
   }
 
@@ -128,7 +125,6 @@ export function SearchSetup({ initialQuery, onRan, onOpen }: { initialQuery: str
     else setMsg(friendlyError(r.data.error, "Could not delete that search."));
   }
   const edit = (x: JobSearch) => {
-    setTouched(true);
     setD({ id: x.id, query: x.query, location: x.location ?? "", remote: x.remote, sources: x.sources, companies: x.companies, daily: x.daily });
     requestAnimationFrame(() => document.getElementById(formId)?.scrollIntoView({ block: "start" }));
   };
@@ -202,7 +198,7 @@ export function SearchSetup({ initialQuery, onRan, onOpen }: { initialQuery: str
             {busy ? <><Loader2 size={16} className="spin" aria-hidden="true" /> Starting…</> : <><Play size={16} aria-hidden="true" /> Run now</>}
           </button>
           <button type="button" className="btn ghost" disabled={busy} onClick={() => save(false)}>Save without running</button>
-          {d.id && <button type="button" className="btn ghost" onClick={() => { setD(blank(sources ?? [])); setTouched(false); }}>Cancel edit</button>}
+          {d.id && <button type="button" className="btn ghost" onClick={() => { setD(blank(sources ?? [])); }}>Cancel edit</button>}
         </div>
       </form>
 

@@ -47,6 +47,7 @@ const Env = z.object({
   ENABLE_JOBSPY: z.string().optional().transform((v) => v?.trim().toLowerCase() === "true"), // owner-only scraper sidecar
   JOBSPY_URL: opt,                                          // e.g. http://jobspy:8000 (worker only, docker profile 'jobs')
   JOB_SEARCH_DAILY_CAP: z.coerce.number().int().default(30), // job search runs per user per 24h (no LLM)
+  QUESTION_GEN_DAILY_CAP: z.coerce.number().int().default(5), // MCQ top-ups per user per 24h (1 LLM call each)
   APPLY_PREP_DAILY_CAP: z.coerce.number().int().default(10), // apply preps per user per 24h (2 LLM calls each)
   ENRICH_BATCH: opt.pipe(z.coerce.number<string | undefined>().int().positive().optional()), // default: 8 for ollama, else 20
 });

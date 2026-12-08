@@ -222,7 +222,7 @@ export const ITEM_COLS = `ci.id, ci.type, ci.title, ci.summary, ci.canonical_url
   to_char(ci.published_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "publishedAt"`;
 
 /** Per goal topic: interaction counts behind masteryOf (+ distinct items viewed). Interview answers count as got_it/not_yet. */
-async function topicActivity(goalId: string) {
+export async function topicActivity(goalId: string) {
   return q<{ topic: string; views: number; viewed: number; correct: number; wrong: number; gotIt: number; notYet: number }>(
     `SELECT topic, sum(views)::int AS views, sum(viewed)::int AS viewed, sum(correct)::int AS correct, sum(wrong)::int AS wrong,
             sum("gotIt")::int AS "gotIt", sum("notYet")::int AS "notYet" FROM (

@@ -71,6 +71,7 @@ export function readApplication(v: unknown): JobApplication | null {
     id: s(o.id), company: s(o.company), role: s(o.role), url: s(o.url) || null,
     status: STATUSES.some((x) => x.value === o.status) ? (o.status as ApplicationStatus) : "saved",
     notes: s(o.notes), goalId: s(o.goalId) || null, resumeVersionId: s(o.resumeVersionId) || null, updatedAt: s(o.updatedAt),
+    appliedAt: s(o.appliedAt) || null, listingId: s(o.listingId) || null, interviewAt: s(o.interviewAt) || null, followUpAt: s(o.followUpAt) || null,
   };
 }
 

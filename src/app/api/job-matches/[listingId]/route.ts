@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { pool } from "@/lib/db";
 import { authed, notFound, readJson } from "@/lib/http";
+import { changeStatus, logEvents } from "@/lib/applications";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -32,16 +33,16 @@ export const PATCH = authed(async (user, req, { params }: { params: Promise<{ li
     let applicationId = m.application_id;
     if (status === "saved" || status === "applied") {
       const applied = status === "applied";
-      const upd = applicationId ? await c.query(
-        `UPDATE applications SET status = CASE WHEN $3 THEN 'applied' ELSE status END,
-                applied_at = CASE WHEN $3 THEN coalesce(applied_at, now()) ELSE applied_at END, updated_at = now()
-          WHERE id = $1 AND user_id = $2 RETURNING id`, [applicationId, user.id, applied]) : null;
-      if (!upd?.rowCount) {
+      const exists = applicationId && (applied
+        ? await changeStatus(c, user.id, applicationId, "applied")
+        : (await c.query(`UPDATE applications SET updated_at = now() WHERE id = $1 AND user_id = $2`, [applicationId, user.id])).rowCount);
+      if (!exists) {
         applicationId = (await c.query<{ id: string }>(
-          `INSERT INTO applications (user_id, company, role, url, status, listing_id, job_text, applied_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, CASE WHEN $8 THEN now() END) RETURNING id`,
+          `INSERT INTO applications (user_id, company, role, url, status, listing_id, job_text, applied_at, follow_up_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, CASE WHEN $8 THEN now() END, CASE WHEN $8 THEN now() + interval '7 days' END) RETURNING id`,
           [user.id, m.company.slice(0, 160), m.title.slice(0, 160), m.url.slice(0, 500), applied ? "applied" : "saved", listingId, m.text.slice(0, 20_000), applied],
         )).rows[0].id;
+        await logEvents(c, applicationId, [{ kind: "created", to: applied ? "applied" : "saved" }]);
       }
     }
     await c.query(`UPDATE job_matches SET status = $3, application_id = $4 WHERE user_id = $1 AND listing_id = $2`, [user.id, listingId, status, applicationId]);

@@ -104,6 +104,19 @@ function mockJson(prompt: string): unknown {
       }),
     };
   }
+  // [[QUESTIONS n=k]]: blocks "#i title\ntext" → one quiz per item whose answer is the item's longest word (grounded);
+  // item 0 also gets a duplicate, and the last item an ungrounded answer (both must be dropped).
+  const gen = prompt.match(/\[\[QUESTIONS n=(\d+)\]\]/);
+  if (gen) {
+    const n = Number(gen[1]);
+    return {
+      items: Array.from({ length: n }, (_, i) => {
+        const block = prompt.match(new RegExp(`^#${i} (.*)\\n(.*)$`, "m"));
+        const answer = i === n - 1 && n > 1 ? "Zyxwvut" : (block ? `${block[2]} ${block[1]}` : "").split(/[^\p{L}\p{N}]+/u).sort((a, b) => b.length - a.length)[0] || "A";
+        return { index: i, question: `Which word matters in item ${i}?`, choices: [answer, "Option B", "Option C"], answerIndex: 0, explanation: `${answer} is correct.` };
+      }).concat(n ? [{ index: 0, question: "Duplicate?", choices: ["x", "y"], answerIndex: 0, explanation: "" }] : []),
+    };
+  }
   // [[TAILOR]]: B0 gets a fabricated rewrite (Kubernetes, 40%: must be dropped); B1 a grounded one with the metric
   // placeholder; others a grounded one with the first supported keyword. Summary: one line per "Skills:" entry (grounded).
   // Skills: one evidenced + one invented of each kind (the invented ones must be dropped).

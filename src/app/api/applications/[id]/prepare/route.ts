@@ -4,6 +4,8 @@ import { config } from "@/lib/config";
 import { apiError, authed, notFound } from "@/lib/http";
 import { getResume } from "@/lib/resume";
 import { requestPrep } from "@/lib/jobsearch/prep";
+import { pool } from "@/lib/db";
+import { logEvents } from "@/lib/applications";
 import type { ApplyPrepResult } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -25,6 +27,7 @@ export const POST = authed(async (user, _req, { params }: Ctx) => {
   if (!resume) return apiError("no_resume", 404, "Add your resume first, then prepare.");
   const r = await requestPrep(user.id, { applicationId: id, jobText: jobText.slice(0, 20_000), resume, applyUrl: a.url ?? "" });
   if (r === "daily_limit") return apiError("daily_limit", 429, `You can prepare up to ${config.APPLY_PREP_DAILY_CAP} applications a day. Try again tomorrow.`);
+  await logEvents(pool, id, [{ kind: "prepared" }]);
   return Response.json(r, { status: 202 });
 });
 

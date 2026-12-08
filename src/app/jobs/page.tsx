@@ -3,13 +3,15 @@
 import { QaThrow } from "@/components/error-view";
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { ExternalLink, FileText, Loader2, MessagesSquare, Pencil, Plus, Search, Send, Trash2, X } from "lucide-react";
+import { CalendarClock, ExternalLink, FileText, PanelRight, Loader2, MessagesSquare, Pencil, Plus, Search, Send, Trash2, X } from "lucide-react";
 import type { ApplicationStatus, JobApplication } from "@/lib/types";
 import { STATUSES, readApplication, send } from "@/components/careers";
 import { friendlyError } from "@/components/format";
 import { FindOpenings } from "@/components/find-openings";
 import { Matches, SearchSetup } from "@/components/job-search";
 import { ApplyAssistant } from "@/components/apply-assistant";
+import { ApplicationDrawer, followUpDue } from "@/components/application-drawer";
+import { when } from "@/components/dashboard";
 
 type View = "search" | "matches" | "tracker";
 const VIEWS: { value: View; label: string }[] = [{ value: "search", label: "Search" }, { value: "matches", label: "Matches" }, { value: "tracker", label: "Tracker" }];
@@ -27,11 +29,18 @@ export default function JobsPage() {
   const [view, setView] = useState<View>("tracker");
   const [searchId, setSearchId] = useState<string | null>(null);
   const [applyFor, setApplyFor] = useState<string | null>(null);
+  const [detail, setDetail] = useState<string | null>(null);
+  const openDetail = (id: string | null) => { setDetail(id); history.replaceState(null, "", id ? `/jobs?app=${id}` : "/jobs"); };
   const prepareFor = (id: string) => {
     setApplyFor(id);
     requestAnimationFrame(() => document.getElementById("apply-panel")?.scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }));
   };
-  useEffect(() => { const v = new URLSearchParams(location.search).get("tab"); if (VIEWS.some((x) => x.value === v)) setView(v as View); }, []);
+  useEffect(() => {
+    const p = new URLSearchParams(location.search);
+    const v = p.get("tab");
+    if (VIEWS.some((x) => x.value === v)) setView(v as View);
+    setDetail(p.get("app"));
+  }, []);
   const go = (v: View) => { setView(v); history.replaceState(null, "", v === "tracker" ? "/jobs" : `/jobs?tab=${v}`); };
 
   const load = useCallback(() => {
@@ -86,6 +95,7 @@ export default function JobsPage() {
     requestAnimationFrame(() => document.getElementById("find-openings")?.scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }));
   };
   const applyApp = apps?.find((a) => a.id === applyFor);
+  const detailApp = view === "tracker" ? apps?.find((a) => a.id === detail) : undefined;
   const by = (s: ApplicationStatus) => (apps ?? []).filter((a) => a.status === s);
 
   return (
@@ -172,7 +182,7 @@ export default function JobsPage() {
                 <h2 id={`col-${s.value}`} className="board-col-h">{s.label} <span className="meta">{by(s.value).length}</span></h2>
                 <ul>
                   {by(s.value).map((a) => (
-                    <JobCard key={a.id} a={a} preparing={applyFor === a.id} onPrepare={() => prepareFor(a.id)} onFind={() => findFor(a.id)} onPatch={(b) => patch(a.id, b)} onDelete={() => remove(a.id)}
+                    <JobCard key={a.id} a={a} onDetail={() => openDetail(a.id)} preparing={applyFor === a.id} onPrepare={() => prepareFor(a.id)} onFind={() => findFor(a.id)} onPatch={(b) => patch(a.id, b)} onDelete={() => remove(a.id)}
                       onEdit={() => setEditing({ id: a.id, d: { company: a.company, role: a.role, url: a.url ?? "", notes: a.notes, status: a.status } })} />
                   ))}
                 </ul>
@@ -181,13 +191,14 @@ export default function JobsPage() {
           </div>
         </>
       )}
+      {detailApp && <ApplicationDrawer key={detailApp.id} a={detailApp} onClose={() => openDetail(null)} onPatch={(b) => patch(detailApp.id, b)} />}
       <div id="find-openings"><FindOpenings key={prefill} initialRole={prefill} /></div>
       </>}
     </div>
   );
 }
 
-function JobCard({ a, preparing, onPrepare, onFind, onPatch, onEdit, onDelete }: { a: JobApplication; preparing: boolean; onPrepare: () => void; onFind: () => void; onPatch: (b: Partial<JobApplication>) => Promise<boolean>; onEdit: () => void; onDelete: () => void }) {
+function JobCard({ a, onDetail, preparing, onPrepare, onFind, onPatch, onEdit, onDelete }: { a: JobApplication; onDetail: () => void; preparing: boolean; onPrepare: () => void; onFind: () => void; onPatch: (b: Partial<JobApplication>) => Promise<boolean>; onEdit: () => void; onDelete: () => void }) {
   const [prep, setPrep] = useState(false);
   const [jd, setJd] = useState("");
   const [busy, setBusy] = useState(false);
@@ -220,6 +231,12 @@ function JobCard({ a, preparing, onPrepare, onFind, onPatch, onEdit, onDelete }:
           {confirm ? "Delete" : <Trash2 size={18} aria-hidden="true" />}
         </button>
       </div>
+      {(followUpDue(a) || a.interviewAt) && (
+        <p className="job-badges">
+          {followUpDue(a) && <span className="badge-due" data-testid="followup-due">Follow-up due</span>}
+          {a.interviewAt && <span className="pill"><CalendarClock size={14} aria-hidden="true" /> {when(a.interviewAt, true)}</span>}
+        </p>
+      )}
       {a.url && <a className="job-link" href={a.url} target="_blank" rel="noopener noreferrer"><ExternalLink size={14} aria-hidden="true" /> Posting</a>}
       {a.notes && <p className="job-notes">{a.notes}</p>}
       <label className="field job-status-field"><span className="sr-only">Status</span>
@@ -228,6 +245,7 @@ function JobCard({ a, preparing, onPrepare, onFind, onPatch, onEdit, onDelete }:
         </select>
       </label>
       <div className="job-actions">
+        <button type="button" className="btn ghost" data-testid="app-details" onClick={onDetail}><PanelRight size={16} aria-hidden="true" /> Details and timeline</button>
         {a.goalId ? (
           <Link className="btn ghost" href={`/goals/${a.goalId}/questions`}><MessagesSquare size={16} aria-hidden="true" /> Prep questions</Link>
         ) : (

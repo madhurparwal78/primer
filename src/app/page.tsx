@@ -8,6 +8,7 @@ import type { ContentType, Level } from "@/lib/types";
 import { clean } from "@/components/text";
 import { friendlyError, plural } from "@/components/format";
 import { GoalMenu } from "@/components/goal-menu";
+import { Dashboard } from "@/components/dashboard";
 
 interface GoalRow { id: string; title: string; level: string; itemCount: number; lastRunStatus: string | null }
 
@@ -222,9 +223,14 @@ export default function Home() {
         </details>
       </section>
 
-      <section className="goals" aria-labelledby="goals-h">
-        <h2 id="goals-h" className="section-title">Continue</h2>
+      <section className="today" aria-labelledby="today-h">
+        <h2 id="today-h" className="section-title">Today</h2>
         {notice && <p className="notice" role="status" data-testid="home-notice">{notice}</p>}
+        <Dashboard />
+      </section>
+
+      <details className="goals all-goals" data-testid="all-goals">
+        <summary><span className="section-title">All goals</span>{goals && <span className="meta">{goals.length}</span>}</summary>
         {loadError ? (
           <div className="error-box" role="alert">
             <p>Could not load your goals. Check that the database is up.</p>
@@ -250,7 +256,7 @@ export default function Home() {
             ))}
           </ul>
         )}
-      </section>
+      </details>
     </div>
   );
 }

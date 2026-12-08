@@ -5,12 +5,14 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Check, Copy, ExternalLink, FileText, Loader2, RotateCcw } from "lucide-react";
+import type { ApplyPrepResult } from "@/lib/types";
 import { send } from "@/components/careers";
 import { friendlyError } from "@/components/format";
 import { ProgressRing } from "@/components/progress-ring";
 
 const FILL = "[add detail]";
-type Prepared = { fitScore: number; reasons: string[]; resumeVersionId: string | null; coverLetter: string; answers: { question: string; answer: string }[]; applyUrl: string | null };
+// applyUrl is "" when the posting has no usable http(s) link.
+type Prepared = ApplyPrepResult;
 type State = { status: "loading" | "none" | "queued" | "running" | "ready" | "failed"; error?: string; result?: Prepared };
 
 const s = (x: unknown) => (typeof x === "string" ? x : "");
@@ -24,7 +26,7 @@ function readPrepared(v: unknown): Prepared | undefined {
     resumeVersionId: s(o.resumeVersionId) || null,
     coverLetter: s(o.coverLetter),
     answers: (Array.isArray(o.answers) ? o.answers : []).map(obj).filter((a) => s(a.question)).map((a) => ({ question: s(a.question), answer: s(a.answer) })),
-    applyUrl: /^https?:\/\//i.test(s(o.applyUrl)) ? s(o.applyUrl) : null,
+    applyUrl: /^https?:\/\//i.test(s(o.applyUrl)) ? s(o.applyUrl) : "",
   };
 }
 const fills = (t: string) => t.split(FILL).length - 1;

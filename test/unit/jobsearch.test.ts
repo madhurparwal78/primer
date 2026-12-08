@@ -110,7 +110,7 @@ describe("filtering, dedupe, scoring", () => {
     expect(hi.reasons[0]).toMatch(/python/);
     expect(hi.missing).toEqual(expect.arrayContaining(["kubernetes"]));
     expect(fitScore(RESUME, { ...job, title: "Pastry Chef", description: "Bake croissants and bread." }, 0.1).score).toBeLessThan(hi.score);
-    expect(fitScore(null, job, 0.65)).toMatchObject({ score: 100, missing: [] });
+    expect(fitScore(null, job, 0.8)).toMatchObject({ score: 100, missing: [] });
   });
 });
 

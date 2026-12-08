@@ -250,6 +250,69 @@ export interface JobApplication {
   updatedAt: string;
   appliedAt?: string | null;        // set by mark-applied (the user applied themselves)
   listingId?: string | null;        // the job listing it was saved from
+  interviewAt: string | null;
+  followUpAt: string | null;        // appliedAt + 7 days when status becomes applied; cleared when status moves on
+}
+
+export type ApplicationEventKind = "created" | "status" | "note" | "interview_scheduled" | "prepared";
+export interface ApplicationEvent {
+  id: string;
+  kind: ApplicationEventKind;
+  fromStatus: ApplicationStatus | null;
+  toStatus: ApplicationStatus | null;
+  note: string | null;              // note: first 500 chars of the new notes; interview_scheduled: the ISO time
+  at: string;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Timed tests. answerIndex / explanation / outline (and the graded fields) are only sent after submit.
+
+export type TestKind = "topic" | "interview" | "mixed";
+export type SelfRating = "got_it" | "partly" | "missed";
+
+export interface TestQuestion {
+  id: string;                       // quiz_questions.id or interview_questions.id
+  type: "mcq" | "open";
+  prompt: string;
+  choices?: string[];
+  topic: string;
+  source: "quiz" | "interview" | "generated";
+  answerIndex?: number;
+  explanation?: string;
+  outline?: string[];               // open: revealed after submit
+  // after submit:
+  choiceIndex?: number | null;      // mcq: what the user picked (null = unanswered)
+  selfRating?: SelfRating | null;   // open: the user's own rating (null = unanswered)
+  credit?: number;                  // 0 | 0.5 | 1
+}
+
+export interface TestAttempt {
+  id: string;
+  goalId: string;
+  kind: TestKind;
+  title: string;
+  questions: TestQuestion[];
+  durationSec: number;
+  startedAt: string;
+  submittedAt: string | null;
+  score: number | null;             // 0-100
+  perTopic: { topic: string; correct: number; total: number }[];
+  overtime: boolean;                // submitted after startedAt + durationSec
+}
+
+export type TestAttemptSummary = Omit<TestAttempt, "questions"> & { questionCount: number };
+
+export interface Dashboard {
+  learning: { goalId: string; title: string; mastery: number; dueReviews: number; nextTopic: string | null; ready: boolean }[];
+  interview: { goalId: string; title: string; questions: number; confident: number; practiceAgain: number }[];
+  applications: {
+    byStatus: Record<ApplicationStatus, number>;
+    followUpsDue: { applicationId: string; company: string; role: string; appliedAt: string | null }[];
+    upcomingInterviews: { applicationId: string; company: string; role: string; at: string }[];
+  };
+  jobs: { searches: number; newMatches: number; topMatches: { listingId: string; title: string; company: string; score: number }[] };
+  resume: { hasResume: boolean; bullets: { strong: number; good: number; weak: number } };
+  tests: { latest: { id: string; goalId: string; title: string; score: number | null; submittedAt: string }[] };
 }
 
 /** A job from one source (global cache). Remote OK / Remotive require showing `source` and linking `url`. */

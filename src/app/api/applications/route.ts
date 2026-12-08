@@ -1,7 +1,9 @@
 import { z } from "zod";
 import { q } from "@/lib/db";
 import { authed, readJson } from "@/lib/http";
-import { APP_COLS, ApplicationBody, APP_FIELDS, refsOwned } from "@/lib/applications";
+import { APP_COLS, ApplicationBody, APP_FIELDS, logEvents, refsOwned } from "@/lib/applications";
+import { pool } from "@/lib/db";
+import type { JobApplication } from "@/lib/types";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -19,10 +21,15 @@ export const POST = authed(async (user, req) => {
   const b = body.data;
   const bad = await refsOwned(user.id, b);
   if (bad) return bad;
-  const [application] = await q(
-    `INSERT INTO applications (user_id, company, role, url, status, notes, goal_id, resume_version_id)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING ${APP_COLS}`,
-    [user.id, b.company, b.role, b.url ?? null, b.status ?? "saved", b.notes ?? "", b.goalId ?? null, b.resumeVersionId ?? null],
+  const [application] = await q<JobApplication>(
+    `INSERT INTO applications (user_id, company, role, url, status, notes, goal_id, resume_version_id, interview_at, applied_at, follow_up_at)
+     VALUES ($1, $2, $3, $4, $5::text, $6, $7, $8, $9, CASE WHEN $5 = 'applied' THEN now() END,
+             coalesce($10, CASE WHEN $5 = 'applied' THEN now() + interval '7 days' END)) RETURNING ${APP_COLS}`,
+    [user.id, b.company, b.role, b.url ?? null, b.status ?? "saved", b.notes ?? "", b.goalId ?? null, b.resumeVersionId ?? null, b.interviewAt ?? null, b.followUpAt ?? null],
   );
+  await logEvents(pool, application.id, [
+    { kind: "created", to: application.status },
+    ...(b.interviewAt ? [{ kind: "interview_scheduled" as const, note: new Date(b.interviewAt).toISOString() }] : []),
+  ]);
   return Response.json({ application }, { status: 201 });
 });
