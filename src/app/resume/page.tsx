@@ -3,7 +3,8 @@
 import { QaThrow } from "@/components/error-view";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import Link from "next/link";
-import { ArrowDown, ArrowUp, Download, Plus, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, Download, Minus, Plus, X } from "lucide-react";
+import { scoreBullet } from "@/components/bullet-coach";
 import { ResumeTailor, type Version } from "@/components/resume-tailor";
 import { ResumeImport } from "@/components/resume-import";
 
@@ -88,10 +89,31 @@ function Bullets({ items, onChange, label }: { items: string[]; onChange: (b: st
             placeholder="Did what, how, with what result"
             onChange={(e) => onChange(items.map((x, k) => (k === i ? e.target.value : x)))} />
           <button type="button" className="icon-btn danger" aria-label={`Remove bullet ${i + 1}`} onClick={() => onChange(items.filter((_, k) => k !== i))}><X size={18} aria-hidden="true" /></button>
+          <BulletCoach text={b} />
         </div>
       ))}
       <button type="button" className="btn add" onClick={() => onChange([...items, ""])}><Plus size={16} aria-hidden="true" /> Add bullet</button>
     </fieldset>
+  );
+}
+
+// XYZ check under each bullet: which parts are there, plus the template in the bullet's own words when it is weak.
+function BulletCoach({ text }: { text: string }) {
+  const sc = scoreBullet(text);
+  if (!sc) return null;
+  const chip = (on: boolean, label: string, tip: string) => (
+    <span className="bc-chip" data-on={on || undefined} title={tip}>
+      {on ? <Check size={12} aria-hidden="true" /> : <Minus size={12} aria-hidden="true" />}{label}<span className="sr-only">{on ? " present" : " missing"}</span>
+    </span>
+  );
+  return (
+    <div className="bullet-coach" data-testid="bullet-coach" data-label={sc.label}>
+      {chip(sc.result, "Result", "An outcome verb: increased, reduced, saved")}
+      {chip(sc.measure, "Measure", "A number, %, money, time or scale")}
+      {chip(sc.method, "Method", "by, using, with or through what")}
+      <span className="bc-label" data-label={sc.label}>{sc.label}</span>
+      {sc.hint && <p className="bc-hint">{sc.hint}</p>}
+    </div>
   );
 }
 

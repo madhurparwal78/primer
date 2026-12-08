@@ -3,10 +3,11 @@
 import { QaThrow } from "@/components/error-view";
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { ExternalLink, FileText, Loader2, MessagesSquare, Pencil, Plus, Trash2 } from "lucide-react";
+import { ExternalLink, FileText, Loader2, MessagesSquare, Pencil, Plus, Search, Trash2 } from "lucide-react";
 import type { ApplicationStatus, JobApplication } from "@/lib/types";
 import { STATUSES, readApplication, send } from "@/components/careers";
 import { friendlyError } from "@/components/format";
+import { FindOpenings } from "@/components/find-openings";
 
 type Draft = { company: string; role: string; url: string; notes: string; status: ApplicationStatus };
 const EMPTY: Draft = { company: "", role: "", url: "", notes: "", status: "saved" };
@@ -17,6 +18,8 @@ export default function JobsPage() {
   const [editing, setEditing] = useState<{ id: string | null; d: Draft } | null>(null);
   const [tab, setTab] = useState<ApplicationStatus>("saved");
   const [msg, setMsg] = useState("");
+  const [picked, setPicked] = useState<string | null>(null);
+  const [goalRole, setGoalRole] = useState("");
 
   const load = useCallback(() => {
     fetch("/api/applications").then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
@@ -27,6 +30,11 @@ export default function JobsPage() {
       .catch(() => setFailed(true));
   }, []);
   useEffect(load, [load]);
+  // Fallback prefill for Find openings: the newest job goal's title.
+  useEffect(() => {
+    fetch("/api/goals").then((r) => (r.ok ? r.json() : null))
+      .then((d: { goals?: { title?: string; isJob?: boolean }[] } | null) => setGoalRole(d?.goals?.find((g) => g.isJob)?.title ?? "")).catch(() => {});
+  }, []);
 
   const patch = async (id: string, body: Partial<JobApplication>) => {
     const prev = apps;
@@ -58,6 +66,12 @@ export default function JobsPage() {
     load();
   }
 
+  const latest = [...(apps ?? [])].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
+  const prefill = (apps?.find((a) => a.id === picked) ?? latest)?.role || goalRole;
+  const findFor = (id: string) => {
+    setPicked(id);
+    requestAnimationFrame(() => document.getElementById("find-openings")?.scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }));
+  };
   const by = (s: ApplicationStatus) => (apps ?? []).filter((a) => a.status === s);
 
   return (
@@ -129,7 +143,7 @@ export default function JobsPage() {
                 <h2 id={`col-${s.value}`} className="board-col-h">{s.label} <span className="meta">{by(s.value).length}</span></h2>
                 <ul>
                   {by(s.value).map((a) => (
-                    <JobCard key={a.id} a={a} onPatch={(b) => patch(a.id, b)} onDelete={() => remove(a.id)}
+                    <JobCard key={a.id} a={a} onFind={() => findFor(a.id)} onPatch={(b) => patch(a.id, b)} onDelete={() => remove(a.id)}
                       onEdit={() => setEditing({ id: a.id, d: { company: a.company, role: a.role, url: a.url ?? "", notes: a.notes, status: a.status } })} />
                   ))}
                 </ul>
@@ -138,11 +152,12 @@ export default function JobsPage() {
           </div>
         </>
       )}
+      <div id="find-openings"><FindOpenings key={prefill} initialRole={prefill} /></div>
     </div>
   );
 }
 
-function JobCard({ a, onPatch, onEdit, onDelete }: { a: JobApplication; onPatch: (b: Partial<JobApplication>) => Promise<boolean>; onEdit: () => void; onDelete: () => void }) {
+function JobCard({ a, onFind, onPatch, onEdit, onDelete }: { a: JobApplication; onFind: () => void; onPatch: (b: Partial<JobApplication>) => Promise<boolean>; onEdit: () => void; onDelete: () => void }) {
   const [prep, setPrep] = useState(false);
   const [jd, setJd] = useState("");
   const [busy, setBusy] = useState(false);
@@ -193,6 +208,7 @@ function JobCard({ a, onPatch, onEdit, onDelete }: { a: JobApplication; onPatch:
         ) : (
           <Link className="btn ghost" href={`/resume?app=${a.id}${a.goalId ? `&goal=${a.goalId}` : ""}`}><FileText size={16} aria-hidden="true" /> Tailor resume</Link>
         )}
+        <button type="button" className="btn ghost" data-testid="job-find-openings" onClick={onFind}><Search size={16} aria-hidden="true" /> Find openings</button>
       </div>
       {prep && (
         <form className="job-prep" onSubmit={startPrep}>

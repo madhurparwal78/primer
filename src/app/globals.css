@@ -1046,3 +1046,78 @@ body:has(.feed) .net-status { position: fixed; left: 0; right: 0; }
 .practice { display: grid; gap: 0.75rem; }
 .practice .kicker { display: inline-flex; align-items: center; gap: 0.4rem; font-weight: 700; }
 .practice .lesson-actions { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; }
+
+/* ---------- Predict, then run simulations ---------- */
+.sim { display: grid; gap: 0.9rem; min-width: 0; }
+.sim-title { font-size: clamp(1.35rem, 5.5vw, 1.75rem); }
+.sim-q { font-size: 1.0625rem; line-height: 1.5; }
+.sim-predict { display: grid; gap: 0.5rem; padding: 0.9rem 1rem; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); }
+.sim-predict > .btn { justify-self: start; }
+.sim-guess-label { font-weight: 600; font-size: 0.9375rem; }
+.sim-guess { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.75rem; align-items: center; }
+.sim-guess input[type="range"] { padding: 0; border: 0; background: transparent; accent-color: var(--accent-bg); }
+.sim-guess-num { display: inline-flex; align-items: center; gap: 0.3rem; font-weight: 600; }
+.sim-guess-num input { width: 5.5rem; font-family: var(--mono); }
+.sim-strong { font: 600 0.9375rem/1.2 var(--mono); color: var(--ink); }
+.sim-stage { min-width: 0; }
+.sim-stage[aria-hidden] { opacity: 0.7; }
+.sim-controls .sim-progress { margin-left: auto; font-family: var(--mono); }
+.sim-summary p, .verdict p { overflow-wrap: anywhere; }
+.sim-params { display: grid; gap: 0.75rem; margin: 0; padding: 0.9rem 1rem; border: 1px solid var(--line); border-radius: var(--r); min-width: 0; }
+.sim-params legend { font-weight: 600; padding: 0 0.3rem; }
+.sim-hash { display: grid; gap: 0.6rem; justify-items: center; }
+.sim-ring { width: min(100%, 260px); height: auto; }
+.sim-ring .ring-line { fill: none; stroke: var(--line); stroke-width: 1; }
+.sim-ring .vnode { stroke: var(--line-strong); stroke-width: 0.6; }
+.sim-ring .vnode.new { stroke: var(--accent); stroke-width: 1.2; }
+.sim-ring .key { fill: none; stroke: var(--line-strong); stroke-width: 0.8; }
+.sim-ring .key.stayed { fill: var(--muted); stroke: none; }
+.sim-ring .key.moved { fill: var(--accent); stroke: var(--bg); stroke-width: 0.8; }
+.sim-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.5rem; width: 100%; margin: 0; }
+.sim-stats div { padding: 0.5rem 0.6rem; border-radius: var(--r-sm); background: var(--surface-2); min-width: 0; }
+.sim-stats dt { font-size: 0.75rem; color: var(--muted); }
+.sim-stats dd { margin: 0; font: 700 1.1rem/1.3 var(--mono); }
+.sim-stats dd.accent { color: var(--accent); }
+.sim-bucket, .sim-lru { display: grid; gap: 0.6rem; }
+.sim-meter { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 0.6rem; align-items: center; }
+.sim-meter .bar { height: 12px; border-radius: 6px; }
+.sim-meter .bar i { border-radius: 6px; transition: width 200ms var(--ease); }
+.sim-reqs, .sim-seq { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0.35rem; }
+.sim-reqs li { width: 26px; height: 26px; display: grid; place-items: center; border-radius: 6px; border: 1px solid var(--line); }
+.sim-reqs li[data-state="ok"], .sim-seq li[data-state="ok"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+.sim-reqs li[data-state="no"], .sim-seq li[data-state="no"] { background: var(--danger-soft); border-color: var(--danger); color: var(--danger); }
+.sim-seq li { min-width: 34px; height: 34px; padding: 0 0.4rem; display: grid; place-items: center; border-radius: 8px; border: 1px solid var(--line); font: 600 0.875rem/1 var(--mono); overflow-wrap: anywhere; }
+.sim-seq li[aria-current] { outline: 2px solid var(--ink); outline-offset: 1px; }
+.sim-slots { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.sim-slots span { min-width: 56px; min-height: 44px; padding: 0 0.6rem; display: grid; place-items: center; border-radius: var(--r-sm); border: 1px solid var(--line-strong); background: var(--surface); font: 700 1rem/1 var(--mono); }
+.sim-slots span[data-empty] { border-style: dashed; color: var(--muted); font: 500 0.8125rem/1 var(--font); }
+.card-sim .card-body { justify-content: flex-start; padding-bottom: 1rem; }
+.sim-dialog { overflow-y: auto; }
+.sim-dialog .sheet-head { margin-bottom: 0; }
+@media (max-width: 420px) { .sim-stats { grid-template-columns: 1fr; } }
+@media (prefers-reduced-motion: reduce) { .sim-meter .bar i { transition: none; } }
+
+/* ---------- Resume bullet coach ---------- */
+.bullet-coach { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 0.35rem; align-items: center; font-size: 0.8125rem; }
+.bc-chip { display: inline-flex; align-items: center; gap: 0.25rem; min-height: 26px; padding: 0 0.55rem; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); font-weight: 550; }
+.bc-chip[data-on] { border-color: var(--accent); color: var(--ink); background: var(--accent-soft); }
+.bc-chip[data-on] svg { color: var(--accent); }
+.bc-label { font-weight: 700; margin-left: auto; }
+.bc-label[data-label="Weak"] { color: var(--danger); }
+.bc-label[data-label="Strong"] { color: var(--accent); }
+.bc-hint { flex-basis: 100%; color: var(--muted); overflow-wrap: anywhere; }
+
+/* ---------- Find openings ---------- */
+.find-openings { display: grid; gap: 0.9rem; }
+.find-openings h2 { font-size: 1.1rem; }
+.portal-groups { display: grid; gap: 0.9rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); }
+.portal-groups section { display: grid; gap: 0.4rem; align-content: start; }
+.portal-groups h3 { font-size: 0.8125rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.portal-groups ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.portal-groups a { display: inline-flex; align-items: center; gap: 0.35rem; min-height: 44px; padding: 0 0.85rem; border-radius: 999px; border: 1px solid var(--line-strong); color: var(--ink); text-decoration: none; font-weight: 550; font-size: 0.9rem; }
+.portal-groups a:hover { border-color: var(--accent); background: var(--accent-soft); }
+.q-item { display: grid; gap: 0.9rem; }
+.q-item > .chip-btn { justify-self: start; }
+@media (max-width: 759px) { .card.card-sim { padding-right: max(1.25rem, env(safe-area-inset-right)); } }
+.find-openings h2 { display: flex; align-items: center; gap: 0.45rem; }
+#find-openings { scroll-margin-top: 1rem; }

@@ -66,7 +66,8 @@ export function tailorPrompt(resume: Resume, jobText: string, evidenced: string[
     `number, tool or skill that is not in the resume.\n` +
     `1. summaryLines: exactly 3 lines, each built on one specific fact from the resume (a role, employer, project, skill ` +
     `or number it states) and aimed at the job.\n` +
-    `2. bullets: rewrite bullets as "What I did + How (the key skill) + Result", under 2 lines (max ${MAX_BULLET} ` +
+    `2. bullets: rewrite bullets with Google's XYZ formula, "Accomplished [X] as measured by [Y], by doing [Z]": lead ` +
+    `with the result (X), then how it was measured (Y), then the method or key skill (Z), under 2 lines (max ${MAX_BULLET} ` +
     `characters), starting with a strong verb, using the job's keywords only where the bullet supports them. Keep ` +
     `existing numbers. If a bullet has no number, you may end the result with the literal placeholder "${METRIC_PLACEHOLDER}" ` +
     `for the user to fill in; never make a number up. Return ONLY the bullets you changed, as [{id, after, reason}].\n` +

@@ -3,6 +3,9 @@ import type { RawItem } from "../types";
 
 // license "" = no license file in the repo: we keep only titles, links and section names (no copied descriptions).
 export const CURATED_SOURCES = [
+  // Google's public code-review guides (CC BY 3.0): the reviewer's and the author's guide pages.
+  { repo: "google/eng-practices", path: "review/reviewer/index.md", license: "CC-BY-3.0", branch: "master" },
+  { repo: "google/eng-practices", path: "review/developer/index.md", license: "CC-BY-3.0", branch: "master" },
   { repo: "EbookFoundation/free-programming-books", path: "books/free-programming-books-subjects.md", license: "CC-BY-4.0", branch: "main" },
   { repo: "EbookFoundation/free-programming-books", path: "courses/free-courses-en.md", license: "CC-BY-4.0", branch: "main" },
   { repo: "codecrafters-io/build-your-own-x", path: "README.md", license: "", branch: "main" },

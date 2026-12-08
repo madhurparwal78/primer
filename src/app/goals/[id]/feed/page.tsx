@@ -12,13 +12,15 @@ import { sourceLabel } from "@/components/source-label";
 import { clean, cleanAll } from "@/components/text";
 import { readQuestion } from "@/components/careers";
 import { QuestionCard } from "@/components/question-card";
+import { matchSim, type SimId } from "@/components/sims/logic";
+import { Sim } from "@/components/sims/sims";
 
 type Kind = "view" | "like" | "unlike" | "save" | "unsave" | "skip" | "report" | "got_it" | "not_yet";
 type Post = (itemId: string, kind: Kind, dwellMs?: number) => void;
 // Backend fields that may not be present on older rows or before the backend change lands.
 type Item = FeedCandidate & { role?: CardRole | null; keyPoints?: unknown; flow?: unknown; liked?: unknown; saved?: unknown };
 type Reason = "empty" | "all_seen" | "none_fresh";
-type Card = FeedCard | { kind: "animation"; animation: Animation } | { kind: "question"; question: unknown };
+type Card = FeedCard | { kind: "animation"; animation: Animation } | { kind: "question"; question: unknown } | { kind: "sim"; sim: SimId };
 // Windowed cards unmount off-screen; answers and lesson progress live here so a card scrolled back to keeps them
 // (and a quiz is never answered twice).
 type Memory = Map<string, unknown>;
@@ -30,6 +32,21 @@ const WINDOW = 2;
 
 const strings = (v: unknown, max: number) =>
   Array.isArray(v) ? cleanAll(v.filter((p): p is string => typeof p === "string")).slice(0, max) : [];
+// A "Predict, then run" sim goes right after the first card whose topic, title or about matches it, once per session.
+const SIM_SEEN = "primer:sims-shown";
+const simsSeen = (): string[] => { try { return JSON.parse(sessionStorage.getItem(SIM_SEEN) ?? "[]"); } catch { return []; } };
+function withSims(cards: Card[]): Card[] {
+  const skip = new Set(simsSeen());
+  const out: Card[] = [];
+  for (const c of cards) {
+    out.push(c);
+    if (c.kind !== "item") continue;
+    const it = c.item as Item;
+    const sim = matchSim(it.topic, it.title, it.about);
+    if (sim && !skip.has(sim)) { skip.add(sim); out.push({ kind: "sim", sim }); }
+  }
+  return out;
+}
 const firstSentence = (s: string) => (s.match(/^.*?[.!?](?=\s|$)/)?.[0] ?? s).trim();
 
 export default function FeedPage() {
@@ -81,7 +98,7 @@ export default function FeedPage() {
     setCards(null);
     fetch(`/api/goals/${goalId}/feed${query ? `?${query}` : ""}`)
       .then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
-      .then((d: { cards?: Card[]; reason?: Reason }) => { setReason(d.reason ?? null); setCards(Array.isArray(d.cards) ? d.cards : []); })
+      .then((d: { cards?: Card[]; reason?: Reason }) => { setReason(d.reason ?? null); setCards(Array.isArray(d.cards) ? withSims(d.cards) : []); })
       .catch(() => setFailed(true));
   }, [goalId, query]);
   useEffect(load, [load]);
@@ -234,6 +251,8 @@ export default function FeedPage() {
             <QuizCard key={c.quizId} idx={i} card={c} goalId={goalId} onAnswered={onAnswered} memory={memory} />
           ) : c.kind === "question" ? (
             <QuestionSlide key={`q-${(c.question as { id?: string })?.id ?? i}`} idx={i} question={c.question} goalId={goalId} />
+          ) : c.kind === "sim" ? (
+            <SimCard key={`sim-${c.sim}`} idx={i} sim={c.sim} />
           ) : c.kind === "animation" ? (
             <AnimationCard key={`anim-${c.animation?.id ?? i}`} idx={i} animation={c.animation} near={Math.abs(i - current) <= 1} />
           ) : (
@@ -459,6 +478,19 @@ const AnimationCard = memo(function AnimationCard({ idx, animation, near }: { id
           <p className="muted">This explainer could not be shown.</p>
         )}
       </div>
+    </section>
+  );
+});
+
+// Rendered (within the window) counts as shown: it will not be injected again this session.
+const SimCard = memo(function SimCard({ idx, sim }: { idx: number; sim: SimId }) {
+  useEffect(() => {
+    const seen = simsSeen();
+    if (!seen.includes(sim)) try { sessionStorage.setItem(SIM_SEEN, JSON.stringify([...seen, sim])); } catch { /* private mode */ }
+  }, [sim]);
+  return (
+    <section className="card card-sim" data-idx={idx} data-kind="sim" aria-label="Simulation">
+      <div className="card-body"><Sim id={sim} /></div>
     </section>
   );
 });

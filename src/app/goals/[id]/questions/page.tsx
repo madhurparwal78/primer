@@ -10,6 +10,8 @@ import { CATEGORIES, readQuestions } from "@/components/careers";
 import { QuestionCard } from "@/components/question-card";
 import { clean } from "@/components/text";
 import { plural } from "@/components/format";
+import { matchSim } from "@/components/sims/logic";
+import { SimDialogButton } from "@/components/sims/sims";
 
 export default function QuestionsPage() {
   const { id } = useParams<{ id: string }>();
@@ -72,7 +74,10 @@ export default function QuestionsPage() {
           </div>
           <p className="meta" role="status">{plural(shown.length, "question")}</p>
           <ol className="q-list">
-            {shown.map((q) => <li key={q.id} className="panel"><QuestionCard q={q} goalId={id} /></li>)}
+            {shown.map((q) => {
+              const sim = matchSim(q.topic, q.question);
+              return <li key={q.id} className="panel q-item"><QuestionCard q={q} goalId={id} />{sim && <SimDialogButton id={sim} />}</li>;
+            })}
           </ol>
         </>
       )}
