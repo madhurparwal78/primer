@@ -42,6 +42,29 @@ Cost levers: library-first retrieval, a shared corpus across goals, a 7-day sear
 - **Resume tailoring** (`POST /api/resume/tailor {goalId? | jobText?}` → `202 {id}`, poll `GET /api/resume/tailor/[id]`; `TAILOR_DAILY_CAP` per user, default 10): one worker LLM call rewrites the summary and bullets to surface the job's keywords where the resume already supports them. Every rewrite is checked: one that introduces a number, a capitalized name or a job tool that isn't in your resume is dropped. Result: `scoreBefore/scoreAfter` (the deterministic matcher), `skillsToAdd` (evidenced in your resume, missing from Skills), `gaps` (required by the job, not evidenced: learn them, don't claim them). `POST /api/resume/tailor/[id]/apply {accept, summary, skills, name?}` saves a **copy** (`/api/resume/versions`); the master resume is never changed.
 - **Job tracker**: `GET/POST /api/applications`, `PATCH/DELETE /api/applications/[id]` (company, role, url, status saved/applied/interviewing/offer/rejected, notes, its goal and tailored resume).
 
+## Job search (finds and prepares; you apply)
+
+Modeled on [job-ops](https://github.com/DaKheera47/job-ops): Primer searches job sources, scores each listing against your saved resume and prepares an application. **It never submits anything.** You open the listing and apply on the employer's site, then press "mark applied".
+
+- **Searches** (`GET/POST /api/job-searches`, `PATCH/DELETE /api/job-searches/[id]`): `{query, location, remote, sources, companies: [{ats, slug}], daily}`. `POST /api/job-searches/[id]/run` → `202 {runId}` (worker, no LLM; `JOB_SEARCH_DAILY_CAP` per user, default 30). `GET /api/job-searches/[id]/results?status=` → `{matches, running}`, best first; without `status`, dismissed matches are hidden. `daily: true` searches rerun every morning (06:00), and the same job purges cached listings older than 45 days.
+- **Fit score** (0-100, no LLM): 60% keyword match of the listing against your resume (named skills/tools count double), 40% embedding similarity (local MiniLM) between your resume and the listing. `reasons` says what matched; `missing` lists named skills the listing asks for that your resume doesn't show. The same job from several sources is shown once (normalized company + title + location; company boards win).
+- **Save / dismiss** (`PATCH /api/job-matches/[listingId] {status}`): `saved` (or `applied`) adds it to the job tracker with company, role, link and the job text, and returns `applicationId`.
+- **Apply prep** (`POST /api/applications/[id]/prepare` → `202 {id}`, poll `GET …/prepare`; `APPLY_PREP_DAILY_CAP` per user, default 10): one LLM call writes a cover letter and 4-6 likely screening answers from your resume and the listing only. Any sentence that adds a number or a name that is in neither is dropped, and gaps read `[add detail]`. A second call reuses resume tailoring to save a tailored copy, linked to the application. `POST /api/applications/[id]/mark-applied` sets status `applied` and `appliedAt`.
+
+| Source | Kind | Notes (verified live 2026-12-08) |
+|---|---|---|
+| Greenhouse / Lever / Ashby | company boards | Public posting APIs, per company you add (`boards-api.greenhouse.io/v1/boards/<slug>/jobs?content=true`, `api.lever.co/v0/postings/<slug>?mode=json`, `api.ashbyhq.com/posting-api/job-board/<slug>`). |
+| Remotive | API | Remote only. The public API returns its ~15 newest jobs (24 h delayed) and ignores `search`. Its terms: link back and name Remotive, max ~4 fetches a day (Primer caches 6 h). |
+| Remote OK | API | Remote only, ~100 newest. Its terms: name Remote OK and link back (`source` + `url` are kept on every listing). |
+| Arbeitnow | API | 300 newest, mostly Germany/Europe; no query parameter. |
+| HN "Who is hiring" | API (Algolia) | This month's thread; company, role and location are read from each top-level post's first line, so some fields can be wrong. |
+| Adzuna | API, key | Set `ADZUNA_APP_ID`/`ADZUNA_APP_KEY` (free at developer.adzuna.com). The country comes from the location (India = `in`, default `us`). Descriptions are short snippets. Off without keys. |
+| LinkedIn / Indeed / Glassdoor | scraper, opt-in | See below. Off by default, owner only. |
+
+Feed-style sources are fetched once and filtered per search. Every source is cached about 6 hours, requests to one host are spaced at least 1 s apart, and each has a timeout.
+
+**Opt-in scraper (owner only).** LinkedIn, Indeed and Glassdoor **forbid scraping in their terms**, and they can block the IP address it runs from (your home connection). Use it at your own risk, for personal low-volume use only. It is a small sidecar (`jobspy/`, [python-jobspy](https://pypi.org/project/python-jobspy/) 1.5.0) with no published port; only the worker can reach it. It runs at most one search per minute and returns at most 30 results per site. To enable it: set `ENABLE_JOBSPY=true` and `JOBSPY_URL_DOCKER=http://jobspy:8000`, then add `--profile jobs`. Other users can never select it.
+
 ## Curated library (no LLM)
 
 On first start the worker indexes resource links from these lists and checks them weekly for new links. For each link it stores the title, the section it sits in, and, only for lists that carry a license, the short description next to it, along with that license and attribution.

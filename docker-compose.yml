@@ -60,12 +60,28 @@ services:
       CRAWL4AI_URL: ${CRAWL4AI_URL_DOCKER:-}
       ANIMATOR_URL: ${ANIMATOR_URL_DOCKER:-}
       WORKER_ROLE: ${WORKER_ROLE_DOCKER:-all}   # render = only renders videos (host worker runs WORKER_ROLE=llm; README)
+      JOBSPY_URL: ${JOBSPY_URL_DOCKER:-}        # e.g. http://jobspy:8000 with --profile jobs and ENABLE_JOBSPY=true
     extra_hosts: ["host.docker.internal:host-gateway"]   # Linux: reach Ollama on the host
     volumes: [hfcache:/app/.cache, media:/app/media]
-    networks: [default, sandbox]
+    networks: [default, sandbox, jobs]
     depends_on:
       db: { condition: service_healthy }
       media-init: { condition: service_completed_successfully }
+
+  # Opt-in LinkedIn/Indeed/Glassdoor scraper (README "Job search"). No published port: only the worker joins the
+  # `jobs` network. It needs outbound internet, so that network is not internal.
+  jobspy:
+    build: ./jobspy
+    profiles: ["jobs"]
+    restart: unless-stopped
+    read_only: true
+    tmpfs: ["/tmp:size=64m"]
+    mem_limit: 768m
+    cpus: 1.0
+    pids_limit: 64
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [jobs]
 
   # Named volumes start root-owned; hand /app/media to the image's `node` user (uid 1000).
   media-init:
@@ -123,3 +139,4 @@ volumes:
 networks:
   sandbox:
     internal: true   # no route to the internet or the host
+  jobs: {}           # worker <-> jobspy only

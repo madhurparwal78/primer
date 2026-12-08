@@ -1,0 +1,131 @@
+import { z } from "zod";
+import { config } from "@/lib/config";
+import { q } from "@/lib/db";
+import { cosine, embed } from "@/lib/embed";
+import { cappedJob } from "@/lib/jobs";
+import { llmObject } from "@/lib/llm";
+import { introducedTerms, resumeAllText, resumeText } from "@/lib/resume";
+import { applyTailor, tailorResume } from "@/lib/tailor";
+import type { ApplyPrepResult, Resume } from "@/lib/types";
+import { fitScore } from "./search";
+
+/**
+ * Apply prep: a cover letter, screening answers and a tailored resume copy for one tracked application. The user
+ * reviews them and applies on the employer's site; nothing is ever submitted for them.
+ */
+export const PREP_FAILED = "Couldn't prepare this application right now. Try again in a few minutes.";
+export const PLACEHOLDER = "[add detail]";
+
+const PrepSchema = z.object({
+  coverLetter: z.string(),
+  answers: z.array(z.object({ question: z.string(), answer: z.string() })).optional(),
+});
+const SYSTEM =
+  "You help a job seeker prepare an application they will submit themselves. Respond only with JSON matching the schema. " +
+  "Use ONLY facts from their resume and the job listing: never invent employers, titles, dates, numbers, tools or achievements.";
+
+/** Common screening questions used when the model returns fewer than 4. */
+const COMMON = [
+  "Why are you interested in this role?",
+  "What relevant experience do you have for this position?",
+  "Describe a project you are proud of.",
+  "What is your notice period or earliest start date?",
+  "What are your salary expectations?",
+];
+
+export function prepPrompt(resume: Resume, jobText: string): string {
+  return (
+    `[[APPLY_PREP]]\nJob listing:\n"""\n${jobText.slice(0, 4000)}\n"""\nResume:\n"""\n${resumeAllText(resume).slice(0, 5000)}\n"""\n` +
+    `1. coverLetter: 3 short paragraphs (under 250 words) for this job, built only on facts in the resume, naming the ` +
+    `company and role from the listing. Where a specific detail would help but the resume lacks it, write the literal ` +
+    `placeholder "${PLACEHOLDER}" instead of inventing it.\n` +
+    `2. answers: 4-6 screening questions this employer is likely to ask (work authorization, experience with the main ` +
+    `required skill, why this company, notice period, salary expectations) with a short first-person answer each, from ` +
+    `the resume only; use "${PLACEHOLDER}" for anything the resume doesn't say.`
+  );
+}
+
+// Letter words that aren't facts: allowed even though the resume doesn't contain them.
+const LETTER_WORDS = "Dear Hiring Manager Team Sincerely Regards Best Kind Thank Thanks Yours I I'm I've I'd My Hello Hi";
+
+/** Keep only sentences that introduce nothing outside the resume + listing (placeholders allowed). */
+export function groundText(text: string, reference: string): { text: string; dropped: number } {
+  const ref = `${reference}\n${LETTER_WORDS}`;
+  let dropped = 0;
+  const paras = text.split(/\n+/).map((p) => p.split(/(?<=[.!?])\s+/).filter((s) => {
+    const ok = !introducedTerms(s.replaceAll(PLACEHOLDER, ""), ref).length;
+    if (!ok) dropped++;
+    return ok;
+  }).join(" ").trim()).filter(Boolean);
+  return { text: paras.join("\n\n"), dropped };
+}
+
+/** Pure: guard the model output into the final letter + 4-6 answers. Exported for tests. */
+export function buildPrep(resume: Resume, jobText: string, out: z.infer<typeof PrepSchema>, names: { company: string; role: string }): { coverLetter: string; answers: ApplyPrepResult["answers"]; dropped: number } {
+  const ref = `${resumeAllText(resume)}\n${jobText}\n${names.company}\n${names.role}`;
+  const letter = groundText(out.coverLetter, ref);
+  let dropped = letter.dropped;
+  const coverLetter = letter.text.length >= 80 ? letter.text
+    : `Dear Hiring Manager,\n\nI'm applying for the ${names.role} role at ${names.company}. ${PLACEHOLDER}\n\nSincerely,\n${resume.name || PLACEHOLDER}`;
+  const answers: ApplyPrepResult["answers"] = [];
+  for (const a of out.answers ?? []) {
+    const question = a.question.replace(/\s+/g, " ").trim().slice(0, 300);
+    if (!question || answers.some((x) => x.question.toLowerCase() === question.toLowerCase())) continue;
+    const g = groundText(a.answer, ref);
+    dropped += g.dropped;
+    answers.push({ question, answer: g.text.slice(0, 1500) || PLACEHOLDER });
+  }
+  for (const question of COMMON) {
+    if (answers.length >= 4) break;
+    if (!answers.some((x) => x.question.toLowerCase() === question.toLowerCase())) answers.push({ question, answer: PLACEHOLDER });
+  }
+  return { coverLetter, answers: answers.slice(0, 6), dropped };
+}
+
+/** Queue prep for an application (snapshots job text + resume), within APPLY_PREP_DAILY_CAP. An active one is reused. */
+export async function requestPrep(userId: string, input: { applicationId: string; jobText: string; resume: Resume; applyUrl: string }): Promise<{ id: string } | "daily_limit"> {
+  const [active] = await q<{ id: string }>(
+    `SELECT id FROM apply_preps WHERE application_id = $1 AND user_id = $2 AND status IN ('queued', 'running')`, [input.applicationId, userId]);
+  if (active) return { id: active.id };
+  return cappedJob({
+    userId, table: "apply_preps", cap: config.APPLY_PREP_DAILY_CAP, queue: "apply-prep", failMsg: PREP_FAILED,
+    insert: async (c) => (await c.query<{ id: string }>(
+      `INSERT INTO apply_preps (user_id, application_id, job_text, resume, apply_url) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+      [userId, input.applicationId, input.jobText, JSON.stringify(input.resume), input.applyUrl],
+    )).rows[0].id,
+  });
+}
+
+/** Worker job: one LLM call (letter + answers) + one tailoring call → a tailored resume copy linked to the application. */
+export async function runApplyPrep(id: string): Promise<void> {
+  const [job] = await q<{ user_id: string; application_id: string; job_text: string; resume: Resume; apply_url: string }>(
+    `UPDATE apply_preps SET status = 'running', updated_at = now() WHERE id = $1 AND status = 'queued'
+     RETURNING user_id, application_id, job_text, resume, apply_url`, [id]);
+  if (!job) return;
+  try {
+    const [app] = await q<{ company: string; role: string }>(`SELECT company, role FROM applications WHERE id = $1 AND user_id = $2`, [job.application_id, job.user_id]);
+    if (!app) throw new Error("application deleted");
+    const [rv, jv] = await embed([resumeText(job.resume).slice(0, 4000), job.job_text.slice(0, 2000)]);
+    const fit = fitScore(job.resume, { title: app.role, company: app.company, description: job.job_text }, cosine(rv, jv));
+    const { output } = await llmObject(PrepSchema, SYSTEM, prepPrompt(job.resume, job.job_text));
+    const { coverLetter, answers, dropped } = buildPrep(job.resume, job.job_text, output, app);
+    let resumeVersionId: string | null = null;
+    try {
+      const { result } = await tailorResume(job.resume, job.job_text);
+      const tailored = applyTailor(job.resume, result, result.bullets.map((_, i) => i), true, true);
+      [{ id: resumeVersionId }] = await q<{ id: string }>(
+        `INSERT INTO resume_versions (user_id, name, data) VALUES ($1, $2, $3) RETURNING id`,
+        [job.user_id, `${app.role} at ${app.company}`.slice(0, 200), JSON.stringify(tailored)]);
+      await q(`UPDATE applications SET resume_version_id = $3, updated_at = now() WHERE id = $1 AND user_id = $2`, [job.application_id, job.user_id, resumeVersionId]);
+    } catch (e) {
+      console.warn(`[prep] ${id}: tailoring failed, continuing without a tailored resume:`, e); // letter + answers still useful
+    }
+    const result: ApplyPrepResult = { fitScore: fit.score, reasons: fit.reasons, resumeVersionId, coverLetter, answers, applyUrl: job.apply_url };
+    console.log(`[prep] ${id}: ${answers.length} answers, dropped ${dropped} ungrounded sentences, resume version ${resumeVersionId ?? "none"}`);
+    await q(`UPDATE apply_preps SET status = 'ready', result = $2, updated_at = now() WHERE id = $1`, [id, JSON.stringify(result)]);
+  } catch (e) {
+    console.error(`[prep] ${id} failed:`, e);
+    await q(`UPDATE apply_preps SET status = 'failed', error = $2, error_detail = $3, updated_at = now() WHERE id = $1`,
+      [id, PREP_FAILED, (e instanceof Error ? e.message : String(e)).slice(0, 2000)]);
+  }
+}

@@ -103,6 +103,8 @@ export async function wipeUser(userId: string): Promise<void> {
     await client.query(`DELETE FROM goals WHERE user_id = $1`, [userId]);
     await client.query(`DELETE FROM resumes WHERE user_id = $1`, [userId]);
     await client.query(`DELETE FROM deepdive_requests WHERE user_id = $1`, [userId]);
+    await client.query(`DELETE FROM job_matches WHERE user_id = $1`, [userId]);
+    await client.query(`DELETE FROM job_searches WHERE user_id = $1`, [userId]);
     await client.query(`DELETE FROM applications WHERE user_id = $1`, [userId]);
     await client.query(`DELETE FROM resume_versions WHERE user_id = $1`, [userId]);
     await client.query(`DELETE FROM tailor_jobs WHERE user_id = $1`, [userId]);

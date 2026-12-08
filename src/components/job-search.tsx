@@ -1,0 +1,341 @@
+"use client";
+
+// Job search UI: saved searches across many sources, and the ranked matches they produce. The API is owned by
+// another module, so everything it returns is coerced before rendering.
+import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { Check, ExternalLink, Loader2, Play, Plus, Trash2, X } from "lucide-react";
+import { send } from "@/components/careers";
+import { friendlyError } from "@/components/format";
+import { ProgressRing } from "@/components/progress-ring";
+
+export type Ats = "greenhouse" | "lever" | "ashby";
+export type MatchStatus = "new" | "saved" | "dismissed" | "applied";
+export type JobSource = { id: string; label: string; kind: "api" | "ats" | "scraper"; enabled: boolean; needsKey: boolean; ownerOnly: boolean; note: string };
+export type JobSearch = { id: string; query: string; location: string | null; remote: boolean; sources: string[]; companies: { ats: Ats; slug: string }[]; daily: boolean; lastRunAt: string | null; newCount: number };
+export type JobListing = { id: string; source: string; title: string; company: string; location: string | null; remote: boolean | null; salary: string | null; url: string; description: string; postedAt: string | null };
+export type JobMatch = { listing: JobListing; score: number; reasons: string[]; missing: string[]; status: MatchStatus; applicationId: string | null };
+
+const s = (x: unknown) => (typeof x === "string" ? x : "");
+const sn = (x: unknown) => (typeof x === "string" && x.trim() ? x : null);
+const strs = (x: unknown, max = 8) => (Array.isArray(x) ? x.filter((e): e is string => typeof e === "string" && !!e.trim()).slice(0, max) : []);
+const obj = (x: unknown) => (x && typeof x === "object" ? (x as Record<string, unknown>) : {});
+const list = (x: unknown) => (Array.isArray(x) ? x.map(obj) : []);
+const httpUrl = (x: unknown) => (/^https?:\/\//i.test(s(x)) ? s(x) : null);
+const ATS: Ats[] = ["greenhouse", "lever", "ashby"];
+const STATUS: MatchStatus[] = ["new", "saved", "dismissed", "applied"];
+
+const readSource = (o: Record<string, unknown>): JobSource | null => !s(o.id) ? null : {
+  id: s(o.id), label: s(o.label) || s(o.id), kind: o.kind === "ats" || o.kind === "scraper" ? o.kind : "api",
+  enabled: o.enabled === true, needsKey: o.needsKey === true, ownerOnly: o.ownerOnly === true, note: s(o.note),
+};
+export const readSearch = (o: Record<string, unknown>): JobSearch | null => !s(o.id) ? null : {
+  id: s(o.id), query: s(o.query), location: sn(o.location), remote: o.remote === true, sources: strs(o.sources, 40),
+  companies: list(o.companies).filter((c) => ATS.includes(c.ats as Ats) && s(c.slug)).map((c) => ({ ats: c.ats as Ats, slug: s(c.slug) })),
+  daily: o.daily === true, lastRunAt: sn(o.lastRunAt), newCount: typeof o.newCount === "number" ? Math.max(0, o.newCount) : 0,
+};
+const readMatch = (o: Record<string, unknown>): JobMatch | null => {
+  const l = obj(o.listing);
+  const url = httpUrl(l.url);
+  if (!s(l.id) || !s(l.title) || !url) return null;
+  return {
+    listing: { id: s(l.id), source: s(l.source), title: s(l.title), company: s(l.company), location: sn(l.location), remote: typeof l.remote === "boolean" ? l.remote : null, salary: sn(l.salary), url, description: s(l.description), postedAt: sn(l.postedAt) },
+    score: Math.round(Math.min(100, Math.max(0, typeof o.score === "number" ? o.score : 0))),
+    reasons: strs(o.reasons, 3), missing: strs(o.missing, 6),
+    status: STATUS.includes(o.status as MatchStatus) ? (o.status as MatchStatus) : "new", applicationId: sn(o.applicationId),
+  };
+};
+
+export const ago = (iso: string | null) => {
+  if (!iso) return "never";
+  const t = Date.parse(iso);
+  if (Number.isNaN(t)) return "unknown";
+  const d = Math.floor((Date.now() - t) / 86400000);
+  if (d <= 0) { const h = Math.floor((Date.now() - t) / 3600000); return h <= 0 ? "just now" : `${h}h ago`; }
+  return d === 1 ? "yesterday" : d < 30 ? `${d} days ago` : new Date(t).toLocaleDateString();
+};
+const limitMsg = (status: number, raw: unknown, fallback: string) =>
+  friendlyError(raw, status === 429 ? "You have reached today's limit. Try again tomorrow." : fallback);
+
+function sourceWhy(src: JobSource) {
+  if (src.ownerOnly) return "Owner only";
+  if (src.needsKey) return "Needs an API key";
+  if (!src.enabled) return "Off";
+  return "";
+}
+
+type Draft = { id: string | null; query: string; location: string; remote: boolean; sources: string[]; companies: { ats: Ats; slug: string }[]; daily: boolean };
+const blank = (sources: JobSource[]): Draft => ({ id: null, query: "", location: "", remote: false, sources: sources.filter((x) => x.enabled && x.kind !== "scraper").map((x) => x.id), companies: [], daily: false });
+
+export function SearchSetup({ initialQuery, onRan, onOpen }: { initialQuery: string; onRan: (id: string) => void; onOpen: (id: string) => void }) {
+  const [sources, setSources] = useState<JobSource[] | null>(null);
+  const [searches, setSearches] = useState<JobSearch[] | null>(null);
+  const [d, setD] = useState<Draft>({ ...blank([]), query: initialQuery });
+  const touched = useRef(false);
+  const setTouched = (v: boolean) => { touched.current = v; };
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+  const [loadErr, setLoadErr] = useState(false);
+  const formId = useId();
+
+  const load = useCallback(() => {
+    setLoadErr(false);
+    fetch("/api/job-sources").then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
+      .then((x: { sources?: unknown }) => {
+        const src = list(x.sources).map(readSource).filter((v): v is JobSource => !!v);
+        setSources(src);
+        setD((cur) => (touched.current || cur.id ? cur : { ...cur, sources: blank(src).sources }));
+      })
+      .catch(() => { setSources([]); setLoadErr(true); });
+    fetch("/api/job-searches").then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
+      .then((x: { searches?: unknown }) => setSearches(list(x.searches).map(readSearch).filter((v): v is JobSearch => !!v)))
+      .catch(() => { setSearches([]); setLoadErr(true); });
+  }, []);
+  useEffect(load, [load]);
+
+  const set = (p: Partial<Draft>) => { setTouched(true); setD((cur) => ({ ...cur, ...p })); };
+  const toggleSource = (id: string) => set({ sources: d.sources.includes(id) ? d.sources.filter((x) => x !== id) : [...d.sources, id] });
+
+  async function save(run: boolean) {
+    if (!d.query.trim()) { setMsg("Type what you are looking for, like a role or skill."); return; }
+    const companies = d.companies.map((c) => ({ ats: c.ats, slug: c.slug.trim().toLowerCase() })).filter((c) => c.slug);
+    if (!d.sources.length && !companies.length) { setMsg("Pick at least one source or add a company board."); return; }
+    setBusy(true); setMsg("");
+    const body = { query: d.query.trim(), location: d.location.trim() || null, remote: d.remote, sources: d.sources, companies, daily: d.daily };
+    const r = d.id ? await send<{ search?: unknown; id?: string }>(`/api/job-searches/${d.id}`, "PATCH", body)
+      : await send<{ search?: unknown; id?: string }>("/api/job-searches", "POST", body);
+    const id = d.id ?? (s(obj(r.data.search).id) || s(r.data.id));
+    if (!r.ok || !id) { setBusy(false); setMsg(limitMsg(r.status, r.data.error, "Could not save this search.")); return; }
+    if (run) {
+      const ran = await send(`/api/job-searches/${id}/run`, "POST", {});
+      setBusy(false);
+      if (!ran.ok) { setMsg(limitMsg(ran.status, ran.data.error, "Saved, but could not start the search.")); load(); return; }
+      onRan(id);
+      return;
+    }
+    setBusy(false);
+    setD({ ...blank(sources ?? []), query: "" }); setTouched(false);
+    load();
+  }
+
+  async function runSaved(id: string) {
+    const ran = await send(`/api/job-searches/${id}/run`, "POST", {});
+    if (!ran.ok) { setMsg(limitMsg(ran.status, ran.data.error, "Could not start the search.")); return; }
+    onRan(id);
+  }
+  async function remove(id: string) {
+    const r = await send(`/api/job-searches/${id}`, "DELETE");
+    if (r.ok) setSearches((xs) => xs?.filter((x) => x.id !== id) ?? xs);
+    else setMsg(friendlyError(r.data.error, "Could not delete that search."));
+  }
+  const edit = (x: JobSearch) => {
+    setTouched(true);
+    setD({ id: x.id, query: x.query, location: x.location ?? "", remote: x.remote, sources: x.sources, companies: x.companies, daily: x.daily });
+    requestAnimationFrame(() => document.getElementById(formId)?.scrollIntoView({ block: "start" }));
+  };
+
+  const scrapers = (sources ?? []).filter((x) => x.kind === "scraper");
+  return (
+    <div className="js-wrap">
+      <form id={formId} className="panel js-form" onSubmit={(e) => { e.preventDefault(); save(true); }} aria-label={d.id ? "Edit search" : "New search"}>
+        <h2>{d.id ? "Edit search" : "New search"}</h2>
+        <div className="grid-2">
+          <label className="field"><span>What are you looking for?</span>
+            <input value={d.query} maxLength={160} placeholder="Frontend engineer, React" data-testid="job-search-query" onChange={(e) => set({ query: e.target.value })} />
+          </label>
+          <label className="field"><span>Location <span className="muted">(optional)</span></span>
+            <input value={d.location} maxLength={80} placeholder="Bengaluru" onChange={(e) => set({ location: e.target.value })} />
+          </label>
+        </div>
+        <label className="js-check"><input type="checkbox" checked={d.remote} onChange={(e) => set({ remote: e.target.checked })} /> Remote only</label>
+
+        <fieldset className="js-fieldset">
+          <legend>Sources</legend>
+          {sources === null ? <div className="skeleton js-chip-skel" aria-busy="true" /> : sources.length === 0 ? (
+            <p className="muted">{loadErr ? "Could not load the source list." : "No sources are set up yet."}</p>
+          ) : (
+            <ul className="js-chips">
+              {sources.map((src) => {
+                const why = sourceWhy(src);
+                const on = d.sources.includes(src.id);
+                return (
+                  <li key={src.id}>
+                    <button type="button" className="chip js-chip" aria-pressed={!why && on} aria-disabled={!!why || undefined} data-testid="job-source-chip"
+                      onClick={() => { if (!why) toggleSource(src.id); }}>
+                      {!why && on && <Check size={14} aria-hidden="true" />}
+                      {src.label}
+                      {why && <span className="js-why">{why}</span>}
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {scrapers.map((src) => (
+            <p key={src.id} className="js-note" data-testid="job-source-note">
+              <strong>{src.label}:</strong> {src.note || "Their terms forbid scraping, and it can get your IP blocked."} Only the owner of this Primer install can turn it on.
+            </p>
+          ))}
+        </fieldset>
+
+        <fieldset className="js-fieldset">
+          <legend>Company boards <span className="muted">(optional)</span></legend>
+          <p className="meta">The slug is the last part of the company&apos;s careers link, like <code>stripe</code> in boards.greenhouse.io/stripe or jobs.lever.co/stripe.</p>
+          {d.companies.map((c, i) => (
+            <div className="js-company" key={i}>
+              <select aria-label={`Board ${i + 1} system`} value={c.ats} onChange={(e) => set({ companies: d.companies.map((x, k) => (k === i ? { ...x, ats: e.target.value as Ats } : x)) })}>
+                <option value="greenhouse">Greenhouse</option><option value="lever">Lever</option><option value="ashby">Ashby</option>
+              </select>
+              <input aria-label={`Board ${i + 1} slug`} value={c.slug} maxLength={80} placeholder="stripe" autoCapitalize="off" spellCheck={false}
+                onChange={(e) => set({ companies: d.companies.map((x, k) => (k === i ? { ...x, slug: e.target.value } : x)) })} />
+              <button type="button" className="icon-btn" aria-label={`Remove board ${i + 1}`} onClick={() => set({ companies: d.companies.filter((_, k) => k !== i) })}><X size={18} aria-hidden="true" /></button>
+            </div>
+          ))}
+          {d.companies.length < 20 && (
+            <button type="button" className="btn ghost js-add" onClick={() => set({ companies: [...d.companies, { ats: "greenhouse", slug: "" }] })}><Plus size={16} aria-hidden="true" /> Add a company board</button>
+          )}
+        </fieldset>
+
+        <label className="js-check"><input type="checkbox" checked={d.daily} onChange={(e) => set({ daily: e.target.checked })} /> Run daily and flag new matches</label>
+        {msg && <p className="error" role="alert">{msg}</p>}
+        <div className="row">
+          <button type="submit" className="btn primary" disabled={busy} data-testid="job-search-run">
+            {busy ? <><Loader2 size={16} className="spin" aria-hidden="true" /> Starting…</> : <><Play size={16} aria-hidden="true" /> Run now</>}
+          </button>
+          <button type="button" className="btn ghost" disabled={busy} onClick={() => save(false)}>Save without running</button>
+          {d.id && <button type="button" className="btn ghost" onClick={() => { setD(blank(sources ?? [])); setTouched(false); }}>Cancel edit</button>}
+        </div>
+      </form>
+
+      <section className="panel js-saved" aria-labelledby={`${formId}-saved`}>
+        <h2 id={`${formId}-saved`}>Saved searches</h2>
+        {searches === null ? <div className="skeleton list-skel" aria-busy="true" /> : searches.length === 0 ? (
+          <p className="muted">No saved searches yet. Run one and it is kept here.</p>
+        ) : (
+          <ul>
+            {searches.map((x) => (
+              <li key={x.id} className="js-saved-item" data-testid="job-search-item">
+                <button type="button" className="js-saved-open" onClick={() => onOpen(x.id)}>
+                  <strong>{x.query}</strong>
+                  <span className="meta">{[x.location, x.remote ? "Remote" : null, x.daily ? "Daily" : null].filter(Boolean).join(" · ") || "Any location"} · last run {ago(x.lastRunAt)}</span>
+                </button>
+                {x.newCount > 0 && <span className="pill js-new" aria-label={`${x.newCount} new matches`}>{x.newCount} new</span>}
+                <button type="button" className="icon-btn" aria-label={`Run ${x.query} now`} onClick={() => runSaved(x.id)}><Play size={18} aria-hidden="true" /></button>
+                <button type="button" className="btn ghost js-edit" onClick={() => edit(x)}>Edit</button>
+                <button type="button" className="icon-btn danger" aria-label={`Delete search ${x.query}`} onClick={() => remove(x.id)}><Trash2 size={18} aria-hidden="true" /></button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+    </div>
+  );
+}
+
+export function Matches({ searchId, onPick, onSaved }: { searchId: string | null; onPick: (id: string) => void; onSaved: () => void }) {
+  const [searches, setSearches] = useState<JobSearch[] | null>(null);
+  const [sources, setSources] = useState<Record<string, string>>({});
+  const [status, setStatus] = useState<MatchStatus>("new");
+  const [min, setMin] = useState(0);
+  const [data, setData] = useState<{ matches: JobMatch[]; running: boolean } | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [msg, setMsg] = useState("");
+  const [nonce, setNonce] = useState(0);
+  const id = searchId ?? searches?.[0]?.id ?? null;
+
+  useEffect(() => {
+    fetch("/api/job-searches").then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
+      .then((x: { searches?: unknown }) => setSearches(list(x.searches).map(readSearch).filter((v): v is JobSearch => !!v))).catch(() => setSearches([]));
+    fetch("/api/job-sources").then((r) => (r.ok ? r.json() : null))
+      .then((x: { sources?: unknown } | null) => setSources(Object.fromEntries(list(x?.sources).map((o) => [s(o.id), s(o.label)])))).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (!id) return;
+    let stop = false, t: ReturnType<typeof setTimeout> | undefined;
+    setData(null); setFailed(false);
+    const tick = () => fetch(`/api/job-searches/${id}/results?status=${status}`).then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
+      .then((x: { matches?: unknown; running?: unknown }) => {
+        if (stop) return;
+        const running = x.running === true;
+        setData({ matches: list(x.matches).map(readMatch).filter((m): m is JobMatch => !!m).sort((a, b) => b.score - a.score), running });
+        if (running) t = setTimeout(tick, 3000);
+      })
+      .catch(() => { if (!stop) setFailed(true); });
+    tick();
+    return () => { stop = true; clearTimeout(t); };
+  }, [id, status, nonce]);
+
+  async function act(m: JobMatch, next: MatchStatus) {
+    setMsg("");
+    const r = await send<{ applicationId?: string }>(`/api/job-matches/${m.listing.id}`, "PATCH", { status: next });
+    if (!r.ok) { setMsg(limitMsg(r.status, r.data.error, next === "saved" ? "Could not save that job." : "Could not update that job.")); return; }
+    setData((cur) => cur && { ...cur, matches: cur.matches.map((x) => (x.listing.id === m.listing.id ? { ...x, status: next, applicationId: sn(r.data.applicationId) ?? x.applicationId } : x)) });
+    if (next === "saved") onSaved();
+  }
+
+  if (searches && searches.length === 0 && !searchId) return <p className="panel muted">No searches yet. Set one up in Search and run it; matches show up here.</p>;
+  const shown = data?.matches.filter((m) => m.score >= min) ?? [];
+  const current = searches?.find((x) => x.id === id);
+  return (
+    <div className="js-matches">
+      <div className="js-filters">
+        {searches && searches.length > 1 && (
+          <label className="field"><span>Search</span>
+            <select value={id ?? ""} onChange={(e) => onPick(e.target.value)}>
+              {searches.map((x) => <option key={x.id} value={x.id}>{x.query}{x.newCount ? ` (${x.newCount} new)` : ""}</option>)}
+            </select>
+          </label>
+        )}
+        <div className="status-tabs" role="group" aria-label="Show matches">
+          {STATUS.map((v) => <button key={v} type="button" aria-pressed={status === v} onClick={() => setStatus(v)}>{v[0].toUpperCase() + v.slice(1)}</button>)}
+        </div>
+        <label className="field js-min"><span>Minimum fit <output className="meta">{min}</output></span>
+          <input type="range" min={0} max={90} step={10} value={min} onChange={(e) => setMin(Number(e.target.value))} />
+        </label>
+      </div>
+      {current && <p className="meta">{current.query}{current.location ? ` in ${current.location}` : ""} · last run {ago(current.lastRunAt)}</p>}
+      {msg && <p className="error" role="alert">{msg}</p>}
+      {data?.running && (
+        <p className="js-running" role="status" data-testid="job-search-running"><Loader2 size={16} className="spin" aria-hidden="true" /> Searching sources and scoring fit. Matches appear as they are scored.</p>
+      )}
+      {failed ? (
+        <div className="error-box" role="alert"><p>Could not load matches.</p><button className="btn" onClick={() => setNonce((n) => n + 1)}>Retry</button></div>
+      ) : !data ? <div className="skeleton list-skel" aria-busy="true" /> : shown.length === 0 && !data.running ? (
+        <p className="muted">{data.matches.length ? `No ${status} matches at ${min} or above. Lower the minimum fit.` : `No ${status} matches.`}</p>
+      ) : (
+        <ul className="js-cards">
+          {shown.map((m) => <MatchCard key={m.listing.id} m={m} sourceLabel={sources[m.listing.source] || m.listing.source} onAct={(v) => act(m, v)} />)}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function MatchCard({ m, sourceLabel, onAct }: { m: JobMatch; sourceLabel: string; onAct: (s: MatchStatus) => void }) {
+  const l = m.listing;
+  const where = [l.location, l.remote ? "Remote" : null].filter(Boolean).join(" · ");
+  return (
+    <li className="job-card js-card" data-testid="job-match-card" data-status={m.status}>
+      <div className="js-card-top">
+        <ProgressRing value={m.score / 100} size={60} label="Fit score" />
+        <div className="job-card-title">
+          <strong>{l.title}</strong>
+          <span>{l.company}{where && ` · ${where}`}</span>
+          <span className="meta">{[l.salary, l.postedAt ? `Posted ${ago(l.postedAt)}` : null].filter(Boolean).join(" · ")}</span>
+        </div>
+      </div>
+      {m.reasons.length > 0 && <ul className="js-reasons">{m.reasons.map((r, i) => <li key={i}>{r}</li>)}</ul>}
+      {m.missing.length > 0 && <p className="js-missing"><span className="meta">Missing:</span> {m.missing.map((x) => <span key={x} className="pill">{x}</span>)}</p>}
+      <p className="meta">via <a href={l.url} target="_blank" rel="noopener noreferrer">{sourceLabel}<span className="sr-only"> (opens in a new tab)</span></a></p>
+      <div className="job-actions">
+        {m.status === "saved" || m.status === "applied" ? (
+          <span className="pill" data-state="succeeded">{m.status === "applied" ? "Applied" : "In your tracker"}</span>
+        ) : (
+          <button type="button" className="btn primary" data-testid="job-match-save" onClick={() => onAct("saved")}><Check size={16} aria-hidden="true" /> Save</button>
+        )}
+        {m.status === "new" && <button type="button" className="btn ghost" data-testid="job-match-dismiss" onClick={() => onAct("dismissed")}><X size={16} aria-hidden="true" /> Dismiss</button>}
+        <a className="btn ghost" href={l.url} target="_blank" rel="noopener noreferrer"><ExternalLink size={16} aria-hidden="true" /> Open posting<span className="sr-only"> (opens in a new tab)</span></a>
+      </div>
+    </li>
+  );
+}

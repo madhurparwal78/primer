@@ -172,6 +172,14 @@ export function applyTailor(resume: Resume, r: Pick<TailorResult, "summary" | "b
   return out;
 }
 
+/** One guarded tailoring LLM call (also used by apply prep). */
+export async function tailorResume(resume: Resume, jobText: string): Promise<{ result: TailorResult; dropped: number }> {
+  const before = scoreResume(resume, jobText);
+  const evidenced = rankKeywords(jobText, before.matched).filter((k) => k.inResume).map((k) => k.term);
+  const { output } = await llmObject(TailorSchema, SYSTEM, tailorPrompt(resume, jobText, evidenced, bulletRefs(resume)));
+  return buildTailorResult(resume, jobText, output);
+}
+
 /** Worker job: one LLM call, guarded. A duplicate delivery (row no longer queued) is a no-op. */
 export async function runTailor(id: string): Promise<void> {
   const [job] = await q<{ job_text: string; resume: Resume }>(
@@ -180,10 +188,7 @@ export async function runTailor(id: string): Promise<void> {
   );
   if (!job) return;
   try {
-    const before = scoreResume(job.resume, job.job_text);
-    const evidenced = rankKeywords(job.job_text, before.matched).filter((k) => k.inResume).map((k) => k.term);
-    const { output } = await llmObject(TailorSchema, SYSTEM, tailorPrompt(job.resume, job.job_text, evidenced, bulletRefs(job.resume)));
-    const { result, dropped } = buildTailorResult(job.resume, job.job_text, output);
+    const { result, dropped } = await tailorResume(job.resume, job.job_text);
     console.log(`[tailor] ${id}: kept ${result.bullets.length} bullet rewrites${result.summary ? " + summary" : ""}, dropped ${dropped} unsafe`);
     await q(`UPDATE tailor_jobs SET status = 'ready', result = $2, updated_at = now() WHERE id = $1`, [id, JSON.stringify(result)]);
   } catch (e) {

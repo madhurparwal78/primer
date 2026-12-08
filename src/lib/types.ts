@@ -248,4 +248,63 @@ export interface JobApplication {
   goalId: string | null;            // its interview-prep goal
   resumeVersionId: string | null;   // tailored resume copy used
   updatedAt: string;
+  appliedAt?: string | null;        // set by mark-applied (the user applied themselves)
+  listingId?: string | null;        // the job listing it was saved from
+}
+
+/** A job from one source (global cache). Remote OK / Remotive require showing `source` and linking `url`. */
+export interface JobListing {
+  id: string;
+  source: string;
+  title: string;
+  company: string;
+  location: string | null;
+  remote: boolean | null;
+  salary: string | null;
+  url: string;
+  description: string;   // cleaned text, <= 8000 chars
+  postedAt: string | null;
+}
+
+export interface JobSearch {
+  id: string;
+  query: string;
+  location: string | null;
+  remote: boolean;
+  sources: string[];
+  companies: { ats: "greenhouse" | "lever" | "ashby"; slug: string }[];
+  daily: boolean;
+  lastRunAt: string | null;
+  newCount: number;
+}
+
+export type JobMatchStatus = "new" | "saved" | "dismissed" | "applied";
+
+export interface JobMatch {
+  listing: JobListing;
+  score: number;          // 0-100, deterministic (keywords + embedding similarity, no LLM)
+  reasons: string[];
+  missing: string[];
+  status: JobMatchStatus;
+  applicationId: string | null;
+}
+
+export interface JobSourceInfo {
+  id: string;
+  label: string;
+  kind: "api" | "ats" | "scraper";
+  enabled: boolean;
+  needsKey: boolean;
+  ownerOnly: boolean;
+  note: string;
+}
+
+/** Apply prep for one application. The user submits it themselves; nothing is ever sent to the employer. */
+export interface ApplyPrepResult {
+  fitScore: number;
+  reasons: string[];
+  resumeVersionId: string | null;
+  coverLetter: string;
+  answers: { question: string; answer: string }[];
+  applyUrl: string;
 }

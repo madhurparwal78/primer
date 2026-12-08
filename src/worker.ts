@@ -10,6 +10,8 @@ import { embed } from "@/lib/embed";
 import { rerankScores } from "@/lib/rerank";
 import { runTailor } from "@/lib/tailor";
 import { runImport } from "@/lib/resume-import";
+import { dailyJobSearches, runJobSearch } from "@/lib/jobsearch/search";
+import { runApplyPrep } from "@/lib/jobsearch/prep";
 
 const boss = await getBoss();
 // WORKER_ROLE: render = only the sidecar queue (no LLM, no research; e.g. in Docker next to the animator); llm = everything
@@ -30,6 +32,10 @@ if (role !== "render") {
   await boss.work<{ itemId: string }>("deepdive", async ([job]) => runDeepDive(job.data.itemId));
   await boss.work<{ id: string }>("tailor", async ([job]) => runTailor(job.data.id));
   await boss.work<{ id: string }>("resume-import", async ([job]) => runImport(job.data.id));
+  await boss.work<{ id: string }>("job-search", async ([job]) => runJobSearch(job.data.id));
+  await boss.work<{ id: string }>("apply-prep", async ([job]) => runApplyPrep(job.data.id));
+  await boss.createQueue("job-search-daily");
+  await boss.work("job-search-daily", async () => dailyJobSearches()); // reruns daily searches, purges 45-day-old listings
   await boss.work("curated-sync", async () => syncCurated());
   await boss.work("media-gc", async () => { await sweepMedia(); }); // the app's media mount is read-only
   // YouTube ToS: drop rows not refreshed within 30 days, and raw API responses past the 7-day cache TTL.
@@ -40,6 +46,7 @@ if (role !== "render") {
   });
   await boss.schedule("curated-sync", "0 3 * * 1");
   await boss.schedule("youtube-purge", "0 4 * * *");
+  await boss.schedule("job-search-daily", "0 6 * * *");
 
   const [{ n }] = await q<{ n: number }>(`SELECT count(*)::int AS n FROM content_items WHERE curated`);
   if (n === 0) console.log(`[worker] initial curated sync added ${await syncCurated()} items`);

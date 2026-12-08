@@ -3,12 +3,16 @@
 import { QaThrow } from "@/components/error-view";
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { ExternalLink, FileText, Loader2, MessagesSquare, Pencil, Plus, Search, Trash2 } from "lucide-react";
+import { ExternalLink, FileText, Loader2, MessagesSquare, Pencil, Plus, Search, Send, Trash2, X } from "lucide-react";
 import type { ApplicationStatus, JobApplication } from "@/lib/types";
 import { STATUSES, readApplication, send } from "@/components/careers";
 import { friendlyError } from "@/components/format";
 import { FindOpenings } from "@/components/find-openings";
+import { Matches, SearchSetup } from "@/components/job-search";
+import { ApplyAssistant } from "@/components/apply-assistant";
 
+type View = "search" | "matches" | "tracker";
+const VIEWS: { value: View; label: string }[] = [{ value: "search", label: "Search" }, { value: "matches", label: "Matches" }, { value: "tracker", label: "Tracker" }];
 type Draft = { company: string; role: string; url: string; notes: string; status: ApplicationStatus };
 const EMPTY: Draft = { company: "", role: "", url: "", notes: "", status: "saved" };
 
@@ -20,6 +24,15 @@ export default function JobsPage() {
   const [msg, setMsg] = useState("");
   const [picked, setPicked] = useState<string | null>(null);
   const [goalRole, setGoalRole] = useState("");
+  const [view, setView] = useState<View>("tracker");
+  const [searchId, setSearchId] = useState<string | null>(null);
+  const [applyFor, setApplyFor] = useState<string | null>(null);
+  const prepareFor = (id: string) => {
+    setApplyFor(id);
+    requestAnimationFrame(() => document.getElementById("apply-panel")?.scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }));
+  };
+  useEffect(() => { const v = new URLSearchParams(location.search).get("tab"); if (VIEWS.some((x) => x.value === v)) setView(v as View); }, []);
+  const go = (v: View) => { setView(v); history.replaceState(null, "", v === "tracker" ? "/jobs" : `/jobs?tab=${v}`); };
 
   const load = useCallback(() => {
     fetch("/api/applications").then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
@@ -72,6 +85,7 @@ export default function JobsPage() {
     setPicked(id);
     requestAnimationFrame(() => document.getElementById("find-openings")?.scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }));
   };
+  const applyApp = apps?.find((a) => a.id === applyFor);
   const by = (s: ApplicationStatus) => (apps ?? []).filter((a) => a.status === s);
 
   return (
@@ -81,12 +95,18 @@ export default function JobsPage() {
       <div className="jobs-head">
         <div>
           <h1 className="page-title">Jobs</h1>
-          <p className="lede">Every application in one place, each linked to its interview prep and the resume you sent.</p>
+          <p className="lede">Search many job boards, see how well each posting fits, and get each application ready. You submit it yourself on the employer&apos;s site.</p>
         </div>
-        <button type="button" className="btn primary" data-testid="jobs-add" onClick={() => setEditing({ id: null, d: { ...EMPTY, status: tab } })}>
+        {view === "tracker" && <button type="button" className="btn primary" data-testid="jobs-add" onClick={() => setEditing({ id: null, d: { ...EMPTY, status: tab } })}>
           <Plus size={18} aria-hidden="true" /> Add a job
-        </button>
+        </button>}
       </div>
+      <div className="jobs-views" role="group" aria-label="Jobs view">
+        {VIEWS.map((v) => <button key={v.value} type="button" aria-pressed={view === v.value} data-testid={`jobs-view-${v.value}`} onClick={() => go(v.value)}>{v.label}</button>)}
+      </div>
+      {view === "search" && <SearchSetup initialQuery={goalRole} onRan={(id) => { setSearchId(id); go("matches"); }} onOpen={(id) => { setSearchId(id); go("matches"); }} />}
+      {view === "matches" && <Matches searchId={searchId} onPick={setSearchId} onSaved={load} />}
+      {view === "tracker" && <>
       {msg && <p className="error" role="alert">{msg}</p>}
 
       {editing && (
@@ -137,13 +157,22 @@ export default function JobsPage() {
             ))}
           </div>
           {apps.length === 0 && !editing && <p className="muted jobs-empty">No jobs yet. Add the first one you are considering; you can move it along as it progresses.</p>}
+          {applyApp && (
+            <section id="apply-panel" className="panel apply-panel" aria-labelledby="apply-h" data-testid="apply-panel">
+              <div className="apply-head">
+                <h2 id="apply-h">Prepare: {applyApp.role} at {applyApp.company}</h2>
+                <button type="button" className="icon-btn" aria-label="Close" onClick={() => setApplyFor(null)}><X size={18} aria-hidden="true" /></button>
+              </div>
+              <ApplyAssistant key={applyApp.id} appId={applyApp.id} autoStart onApplied={() => { setMsg(""); load(); }} />
+            </section>
+          )}
           <div className="board">
             {STATUSES.map((s) => (
               <section key={s.value} className="board-col" data-active={tab === s.value || undefined} aria-labelledby={`col-${s.value}`}>
                 <h2 id={`col-${s.value}`} className="board-col-h">{s.label} <span className="meta">{by(s.value).length}</span></h2>
                 <ul>
                   {by(s.value).map((a) => (
-                    <JobCard key={a.id} a={a} onFind={() => findFor(a.id)} onPatch={(b) => patch(a.id, b)} onDelete={() => remove(a.id)}
+                    <JobCard key={a.id} a={a} preparing={applyFor === a.id} onPrepare={() => prepareFor(a.id)} onFind={() => findFor(a.id)} onPatch={(b) => patch(a.id, b)} onDelete={() => remove(a.id)}
                       onEdit={() => setEditing({ id: a.id, d: { company: a.company, role: a.role, url: a.url ?? "", notes: a.notes, status: a.status } })} />
                   ))}
                 </ul>
@@ -153,11 +182,12 @@ export default function JobsPage() {
         </>
       )}
       <div id="find-openings"><FindOpenings key={prefill} initialRole={prefill} /></div>
+      </>}
     </div>
   );
 }
 
-function JobCard({ a, onFind, onPatch, onEdit, onDelete }: { a: JobApplication; onFind: () => void; onPatch: (b: Partial<JobApplication>) => Promise<boolean>; onEdit: () => void; onDelete: () => void }) {
+function JobCard({ a, preparing, onPrepare, onFind, onPatch, onEdit, onDelete }: { a: JobApplication; preparing: boolean; onPrepare: () => void; onFind: () => void; onPatch: (b: Partial<JobApplication>) => Promise<boolean>; onEdit: () => void; onDelete: () => void }) {
   const [prep, setPrep] = useState(false);
   const [jd, setJd] = useState("");
   const [busy, setBusy] = useState(false);
@@ -201,13 +231,14 @@ function JobCard({ a, onFind, onPatch, onEdit, onDelete }: { a: JobApplication; 
         {a.goalId ? (
           <Link className="btn ghost" href={`/goals/${a.goalId}/questions`}><MessagesSquare size={16} aria-hidden="true" /> Prep questions</Link>
         ) : (
-          <button type="button" className="btn ghost" aria-expanded={prep} onClick={() => setPrep((p) => !p)}><MessagesSquare size={16} aria-hidden="true" /> Prepare</button>
+          <button type="button" className="btn ghost" aria-expanded={prep} onClick={() => setPrep((p) => !p)}><MessagesSquare size={16} aria-hidden="true" /> Interview prep</button>
         )}
         {a.resumeVersionId ? (
           <Link className="btn ghost" href={`/resume?version=${a.resumeVersionId}`}><FileText size={16} aria-hidden="true" /> Tailored resume</Link>
         ) : (
           <Link className="btn ghost" href={`/resume?app=${a.id}${a.goalId ? `&goal=${a.goalId}` : ""}`}><FileText size={16} aria-hidden="true" /> Tailor resume</Link>
         )}
+        {a.status === "saved" && <button type="button" className="btn ghost" aria-expanded={preparing} aria-controls="apply-panel" data-testid="apply-prepare" onClick={onPrepare}><Send size={16} aria-hidden="true" /> Prepare application</button>}
         <button type="button" className="btn ghost" data-testid="job-find-openings" onClick={onFind}><Search size={16} aria-hidden="true" /> Find openings</button>
       </div>
       {prep && (

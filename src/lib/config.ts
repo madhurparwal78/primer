@@ -42,6 +42,12 @@ const Env = z.object({
   IMPORT_DAILY_CAP: z.coerce.number().int().default(10),   // resume file imports per user per 24h (1 LLM call each)
   TAILOR_DAILY_CAP: z.coerce.number().int().default(10),   // resume tailoring jobs per user per 24h (1 LLM call each)
   MAX_GOALS_PER_USER: z.coerce.number().int().default(20),
+  ADZUNA_APP_ID: opt,                                       // Adzuna job search API; both empty = source disabled
+  ADZUNA_APP_KEY: opt,
+  ENABLE_JOBSPY: z.string().optional().transform((v) => v?.trim().toLowerCase() === "true"), // owner-only scraper sidecar
+  JOBSPY_URL: opt,                                          // e.g. http://jobspy:8000 (worker only, docker profile 'jobs')
+  JOB_SEARCH_DAILY_CAP: z.coerce.number().int().default(30), // job search runs per user per 24h (no LLM)
+  APPLY_PREP_DAILY_CAP: z.coerce.number().int().default(10), // apply preps per user per 24h (2 LLM calls each)
   ENRICH_BATCH: opt.pipe(z.coerce.number<string | undefined>().int().positive().optional()), // default: 8 for ollama, else 20
 });
 export type Config = z.infer<typeof Env>;

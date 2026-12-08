@@ -2,7 +2,7 @@ import { z } from "zod";
 import { q } from "@/lib/db";
 import { apiError } from "@/lib/http";
 
-export const APP_COLS = `id, company, role, url, status, notes, goal_id AS "goalId", resume_version_id AS "resumeVersionId", updated_at AS "updatedAt"`;
+export const APP_COLS = `id, company, role, url, status, notes, goal_id AS "goalId", resume_version_id AS "resumeVersionId", updated_at AS "updatedAt", applied_at AS "appliedAt", listing_id AS "listingId"`;
 
 const httpUrl = z.string().trim().max(500).refine((u) => /^https?:\/\/\S+$/i.test(u));
 /** PATCH body (every field optional); POST requires company and role. */

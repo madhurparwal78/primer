@@ -107,6 +107,21 @@ function mockJson(prompt: string): unknown {
   // [[TAILOR]]: B0 gets a fabricated rewrite (Kubernetes, 40%: must be dropped); B1 a grounded one with the metric
   // placeholder; others a grounded one with the first supported keyword. Summary: one line per "Skills:" entry (grounded).
   // Skills: one evidenced + one invented of each kind (the invented ones must be dropped).
+  // [[APPLY_PREP]]: a letter echoing the resume's first skill and headline, plus one fabricated sentence (Google, 300%:
+  // must be dropped); 3 answers, one fabricated (the server fills up to 4 with placeholders).
+  if (prompt.startsWith("[[APPLY_PREP]]")) {
+    const resume = prompt.match(/Resume:\n"""\n([\s\S]*?)\n"""/)?.[1] ?? "";
+    const [, headline = "", , , skills = ""] = resume.split("\n");
+    const skill = skills.split(", ")[0] ?? "";
+    return {
+      coverLetter: `Dear Hiring Manager,\nI am a ${headline.toLowerCase()} who works with ${skill}. I increased revenue 300% at Google. I would bring that to the team [add detail].\nSincerely`,
+      answers: [
+        { question: "Why this role?", answer: `It uses ${skill}, which I work with.` },
+        { question: "Years of experience with the main skill?", answer: "I have 12 years at Microsoft." },
+        { question: "Notice period?", answer: "[add detail]" },
+      ],
+    };
+  }
   if (prompt.startsWith("[[TAILOR]]")) {
     const kws = (prompt.match(/^Job keywords the resume already supports, most important first: (.*)$/m)?.[1] ?? "").split(", ").filter((k) => k && k !== "(none)");
     const bullets = [...prompt.matchAll(/^B(\d+): (.+)$/gm)].map((m) => ({ id: Number(m[1]), text: m[2] }));

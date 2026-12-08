@@ -2,10 +2,10 @@ import { q } from "./db";
 import { queryHash } from "./url";
 import type { RawItem } from "./types";
 
-export async function cached(connector: string, query: string, fn: () => Promise<RawItem[]>, ttlDays = 7): Promise<RawItem[]> {
+export async function cached<T = RawItem>(connector: string, query: string, fn: () => Promise<T[]>, ttlDays = 7): Promise<T[]> {
   const hash = queryHash(connector, query);
-  const [hit] = await q<{ results: RawItem[] }>(
-    "SELECT results FROM query_cache WHERE query_hash = $1 AND connector = $2 AND fetched_at > now() - make_interval(days => $3)",
+  const [hit] = await q<{ results: T[] }>(
+    "SELECT results FROM query_cache WHERE query_hash = $1 AND connector = $2 AND fetched_at > now() - make_interval(secs => $3::float8 * 86400)",
     [hash, connector, ttlDays],
   );
   if (hit) return hit.results;
