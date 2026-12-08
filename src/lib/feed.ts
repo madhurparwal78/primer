@@ -302,7 +302,7 @@ export async function getFeed(goalId: string, rng = Math.random, filter: FeedFil
       [owner, goalId],
     ),
     topicActivity(goalId),
-    q<{ topics: StoredTopic[] }>(`SELECT topics FROM goals WHERE id = $1`, [goalId]),
+    q<{ topics: StoredTopic[]; kind: string }>(`SELECT topics, kind FROM goals WHERE id = $1`, [goalId]),
     filter.fresh ? Promise.resolve([]) : goalAnimations(goalId),
   ]);
   // Interview questions (private, owner's): review = the ones marked "practice again"; else all not yet marked confident.
@@ -343,12 +343,61 @@ export async function getFeed(goalId: string, rng = Math.random, filter: FeedFil
     [owner, goalId, items.map((c) => c.item.id), filter.review ?? false],
   );
   quizzes.sort((a, b) => Number(b.seen != null) - Number(a.seen != null)); // older reviews ahead of new recall
-  return withQuestions(interleave(
-    withAnimations(items, animations.filter((a) => !filter.topic || a.topic === filter.topic)),
-    quizzes.map((x): QuizCard => ({ kind: "quiz", quizId: x.id, itemId: x.item_id, question: x.question, choices: x.choices })),
-    5,
-    size,
-  ), questions);
+  const quizCards = quizzes.map((x): QuizCard => ({ kind: "quiz", quizId: x.id, itemId: x.item_id, question: x.question, choices: x.choices }));
+  const anims = animations.filter((a) => !filter.topic || a.topic === filter.topic);
+  // Job and interview goals practise first (retrieval before explanation); learning goals keep the lesson order.
+  if (goal?.kind === "job" || goal?.kind === "interview") return interviewFirst(items, anims, quizCards, questions, size);
+  return withQuestions(interleave(withAnimations(items, anims), quizCards, 5, size), questions);
+}
+
+/**
+ * Interview-first session for job/interview goals (Dunlosky 2013: practice testing beats rereading). Each topic block, in
+ * the ranked order: an interview question for the topic (else a recall quiz on one of the block's cards) → the concept
+ * and visual cards that explain it → the topic's animation → hands-on practice → a second quiz/question (the drill) →
+ * at most one reading card (curated, example, deep or news). Then due reviews (≤ 2 quizzes on earlier items) and the
+ * remaining questions (behavioral, resume, role…), at most `maxQuestions` questions in all, then session_end. Pure.
+ */
+export function interviewFirst(
+  items: ItemCard[], animations: Animation[], quizzes: QuizCard[], questions: InterviewQuestion[], sessionSize = 20, maxQuestions = 8,
+): FeedCard[] {
+  const shown = items.slice(0, sessionSize);
+  const blocks = new Map<string | null, ItemCard[]>();
+  for (const c of shown) blocks.set(c.item.topic, [...(blocks.get(c.item.topic) ?? []), c]);
+  const qs = [...questions];
+  const pool = [...quizzes];
+  const anims = new Map(animations.map((a) => [a.topic, a]));
+  let asked = 0;
+  const question = (topic: string | null): QuestionCard | null => {
+    const i = asked < maxQuestions ? qs.findIndex((x) => topic === null || x.topic === topic) : -1;
+    if (i < 0) return null;
+    asked++;
+    return { kind: "question", question: qs.splice(i, 1)[0] };
+  };
+  const quiz = (ok: (itemId: string) => boolean): QuizCard | null => {
+    const i = pool.findIndex((x) => ok(x.itemId));
+    return i < 0 ? null : pool.splice(i, 1)[0];
+  };
+  const out: FeedCard[] = [];
+  for (const [topic, block] of blocks) {
+    const ids = new Set(block.map((c) => c.item.id));
+    const inBlock = (id: string) => ids.has(id);
+    const concept = block.filter((c) => !c.item.curated && lessonSlot(c.item) < 2);
+    const drill = block.filter((c) => !c.item.curated && c.item.type === "practice");
+    const reading = block.filter((c) => !concept.includes(c) && !drill.includes(c)).slice(0, 1);
+    const lead = (topic !== null ? question(topic) : null) ?? quiz(inBlock);
+    const anim = topic !== null ? anims.get(topic) : undefined;
+    const check = quiz(inBlock) ?? (topic !== null ? question(topic) : null);
+    const lesson: (FeedCard | null)[] = [lead, ...concept, anim ? { kind: "animation", animation: anim } : null, ...drill, check, ...reading];
+    out.push(...lesson.filter((c): c is FeedCard => c !== null));
+  }
+  const inSession = new Set(shown.map((c) => c.item.id));
+  for (let n = 0; n < 2; n++) {
+    const review = quiz((id) => !inSession.has(id));
+    if (review) out.push(review);
+  }
+  for (let c = question(null); c; c = question(null)) out.push(c);
+  out.push({ kind: "session_end", viewed: out.filter((c) => c.kind === "item").length, quizzed: out.filter((c) => c.kind === "quiz").length });
+  return out;
 }
 
 /**

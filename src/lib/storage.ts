@@ -95,20 +95,23 @@ export async function storageStats(user: { id: string; role: string }) {
  * Remove everything this user created: goals (runs, links, topic animations, interview questions cascade), interactions,
  * resume, tailored copies, tailoring jobs, applications, deep-dive requests; then GC drops content no remaining goal uses. Other users' data and the curated library stay.
  */
+/**
+ * Every table holding a user's own data, children before parents. The account itself (users, Better Auth's
+ * user/session/account) is kept. test/integration/storage-wipe-coverage.test.ts fails if a table with a user_id
+ * column is missing here, so new features can't silently escape "Delete all my data".
+ */
+export const USER_DATA_TABLES = [
+  "interactions", "mock_scorings", "mock_sessions", "story_drafts", "stories", "company_briefs", "apply_preps",
+  "test_attempts", "question_gens", "interview_questions", "job_matches", "job_search_runs", "job_searches",
+  "applications", "resume_versions", "tailor_jobs", "resume_imports", "deepdive_requests", "goals", "resumes",
+  "career_profiles",
+] as const;
+
 export async function wipeUser(userId: string): Promise<void> {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    await client.query(`DELETE FROM interactions WHERE user_id = $1`, [userId]);
-    await client.query(`DELETE FROM goals WHERE user_id = $1`, [userId]);
-    await client.query(`DELETE FROM resumes WHERE user_id = $1`, [userId]);
-    await client.query(`DELETE FROM deepdive_requests WHERE user_id = $1`, [userId]);
-    await client.query(`DELETE FROM job_matches WHERE user_id = $1`, [userId]);
-    await client.query(`DELETE FROM job_searches WHERE user_id = $1`, [userId]);
-    await client.query(`DELETE FROM applications WHERE user_id = $1`, [userId]);
-    await client.query(`DELETE FROM resume_versions WHERE user_id = $1`, [userId]);
-    await client.query(`DELETE FROM tailor_jobs WHERE user_id = $1`, [userId]);
-    await client.query(`DELETE FROM resume_imports WHERE user_id = $1`, [userId]);
+    for (const table of USER_DATA_TABLES) await client.query(`DELETE FROM ${table} WHERE user_id = $1`, [userId]);
     await client.query("COMMIT");
   } catch (e) {
     await client.query("ROLLBACK");

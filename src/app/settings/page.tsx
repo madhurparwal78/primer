@@ -1,11 +1,12 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Check, Database, Loader2, Sparkles, TriangleAlert, UserRound } from "lucide-react";
+import { Check, Database, Loader2, Sparkles, Target, TriangleAlert, UserRound } from "lucide-react";
 import { THEMES, THEME_KEY, type ThemeId } from "@/components/theme";
 import { applyTheme } from "@/components/theme-switcher";
 import { bytes, friendlyError, plural } from "@/components/format";
 import { getMe, type Me } from "@/components/account-menu";
+import { ProfileForm, useProfile } from "@/components/career-profile";
 
 interface Storage { goals?: unknown; items?: unknown; curatedItems?: unknown; deepdives?: unknown; animations?: unknown; mediaBytes?: unknown; dbBytes?: unknown }
 interface Freed { items?: unknown; deepdives?: unknown; animations?: unknown; cacheRows?: unknown; runs?: unknown; bytes?: unknown }
@@ -43,6 +44,7 @@ export default function SettingsPage() {
   const [theme, setTheme] = useState<ThemeId>("system");
   const [me, setMe] = useState<Me | null | undefined>(undefined);
   const owner = me?.role === "owner";
+  const [profile, setProfile] = useProfile();
 
   const load = useCallback(() => {
     setLoadError(false);
@@ -119,6 +121,12 @@ export default function SettingsPage() {
             <dt>Role</dt><dd data-testid="account-role">{me.role === "owner" ? "Owner" : "Member"}</dd>
           </dl>
         ) : <p className="muted">Not signed in.</p>}
+      </section>
+
+      <section className="panel" id="profile" aria-labelledby="profile-h" data-testid="profile-panel">
+        <h2 id="profile-h"><Target size={18} aria-hidden="true" /> What you&apos;re aiming for</h2>
+        <p className="muted">Your target role, level and region decide which interview rounds Primer prepares you for.</p>
+        {profile === undefined ? <div className="skeleton list-skel" aria-busy="true" /> : <ProfileForm key={profile ? "has" : "none"} initial={profile} flat onSaved={setProfile} />}
       </section>
 
       {owner && <section className="panel" aria-labelledby="storage-h" data-testid="storage-panel">

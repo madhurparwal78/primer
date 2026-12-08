@@ -3,10 +3,13 @@
 // One application in detail: status timeline, interview time, follow-up, notes. A native <dialog> gives focus
 // trapping and Escape for free; on phones it is a bottom sheet, on desktop a right-hand panel.
 import { useEffect, useRef, useState } from "react";
-import { CalendarClock, Check, X } from "lucide-react";
+import { CalendarClock, Check, MessagesSquare, X } from "lucide-react";
+import Link from "next/link";
 import type { JobApplication } from "@/lib/types";
 import { STATUSES } from "@/components/careers";
 import { when } from "@/components/dashboard";
+import { BriefPanel } from "@/components/brief-panel";
+import { mockHref } from "@/components/mock-interview";
 
 type Ev = { kind: string; fromStatus: string; toStatus: string; note: string; at: string };
 const s = (x: unknown) => (typeof x === "string" ? x : "");
@@ -98,6 +101,9 @@ export function ApplicationDrawer({ a, onClose, onPatch }: { a: JobApplication; 
           <button type="submit" className="btn" disabled={notes.trim() === a.notes.trim()}>Save notes</button>
         </form>
         <p className="meta" role="status">{saved}</p>
+
+        <BriefPanel appId={a.id} company={a.company} />
+        <Link className="btn ghost brief-mock" href={mockHref({ applicationId: a.id, goalId: a.goalId })}><MessagesSquare size={16} aria-hidden="true" /> Mock interview for this role</Link>
 
         <section className="drawer-sec" aria-labelledby="tl-h">
           <h3 id="tl-h" className="section-title">Timeline</h3>

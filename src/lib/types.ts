@@ -371,3 +371,119 @@ export interface ApplyPrepResult {
   answers: { question: string; answer: string }[];
   applyUrl: string;
 }
+
+// --- B2: stories, mock interviews, company brief ---
+
+export const COMPETENCIES = ["ownership", "leadership", "conflict", "failure", "impact", "ambiguity", "customer", "collaboration", "learning", "influence"] as const;
+export type Competency = (typeof COMPETENCIES)[number];
+
+/** A STAR story in the user's bank. PRIVATE. */
+export interface Story {
+  id: string;
+  title: string;
+  situation: string;
+  task: string;
+  action: string;
+  result: string;
+  metrics: string[];
+  competencies: Competency[];
+  source: "user" | "resume_draft";
+  updatedAt: string;
+}
+export type StoryDraft = Omit<Story, "id" | "updatedAt">;
+
+export interface Rubric {
+  structure: number;      // 1-5
+  specifics: number;
+  metrics: number;
+  relevance: number;
+  communication: number;
+  total: number;          // 0-100
+  strengths: string[];
+  improve: string[];
+  betterAnswer: string;   // grounded in the user's resume/stories; "" on the overall rubric
+}
+
+export type MockRoundType = "behavioral" | "technical" | "system_design" | "hr" | "product" | "sales" | "case";
+
+export interface MockTurn {
+  question: string;
+  answer: string | null;
+  score: Rubric | null;
+  followUp: string | null;
+  followUpAnswer: string | null;
+  followUpScore: Rubric | null;
+  scoring: boolean;
+  error?: string;               // last scoring attempt failed (answer again to retry)
+  questionId?: string | null;   // interview_questions.id it came from (feeds topic mastery)
+}
+
+export interface MockSession {
+  id: string;
+  goalId: string | null;
+  applicationId: string | null;
+  roundType: MockRoundType;
+  status: "active" | "done";
+  turns: MockTurn[];
+  overall: Rubric | null;
+  createdAt: string;
+}
+
+export interface CompanyBrief {
+  company: {
+    summary: string;
+    products: string[];
+    values: string[];
+    recentNews: { title: string; url: string; date: string | null }[];
+    interviewNotes: string[];
+    sources: { title: string; url: string }[];
+  };
+  tellMeAboutYourself: string;   // 60-90 s spoken, from resume + profile
+  whyUs: string;
+  questionsToAsk: string[];
+}
+
+// --- B1: career profile, blueprints, resume checks ---
+
+export type RoleFamily = "software" | "data" | "product" | "design" | "sales" | "marketing" | "operations" | "other";
+export type CareerLevel = "fresher" | "mid" | "senior" | "staff" | "manager";
+export type Region = "india" | "global";
+
+/** career_profiles.data: what the user is aiming for. Every hiring feature reads it. */
+export interface CareerProfile {
+  roleFamily: RoleFamily;
+  roleTitle: string;
+  level: CareerLevel;
+  region: Region;
+  yearsExperience: number | null;
+  targetCompanies: string[];
+}
+
+export interface BlueprintRound {
+  id: string;
+  name: string;
+  what: string;                       // what happens in the round
+  scoredOn: string[];                 // what interviewers score
+  prepTopics: string[];
+  questionTypes: QuestionCategory[];
+  weight: number;                     // 1-3: how much the round decides the outcome
+}
+
+/** Curated rounds to expect for a role family x level x region (static, no LLM). Rounds are in interview order. */
+export interface InterviewBlueprint {
+  roleFamily: RoleFamily;
+  level: CareerLevel;
+  region: Region;
+  rounds: BlueprintRound[];
+  notes: string[];
+}
+
+/** GET /api/resume/checks: deterministic resume checks (no LLM, no fake ATS score). */
+export interface ResumeChecks {
+  parseSafety: { ok: boolean; issues: string[] };
+  skim: { topThird: string; issues: string[] };          // what a recruiter sees in ~7 s
+  length: { estimatedPages: number; recommended: "1" | "1-2" | "2"; ok: boolean };
+  regional: { issues: string[] };
+  knockouts: { issue: string; severity: "high" | "medium" | "low" }[];
+  searchMatch: { score: number; matched: string[]; missing: string[] } | null;   // UI label: "Recruiter search match"
+}

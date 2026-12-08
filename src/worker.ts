@@ -13,6 +13,9 @@ import { runImport } from "@/lib/resume-import";
 import { dailyJobSearches, runJobSearch } from "@/lib/jobsearch/search";
 import { runApplyPrep } from "@/lib/jobsearch/prep";
 import { runQuestionGen } from "@/lib/question-gen";
+import { runStoryDraft } from "@/lib/stories";
+import { runMockScore } from "@/lib/mock";
+import { runBrief } from "@/lib/brief";
 
 const boss = await getBoss();
 // WORKER_ROLE: render = only the sidecar queue (no LLM, no research; e.g. in Docker next to the animator); llm = everything
@@ -36,6 +39,10 @@ if (role !== "render") {
   await boss.work<{ id: string }>("job-search", async ([job]) => runJobSearch(job.data.id));
   await boss.work<{ id: string }>("apply-prep", async ([job]) => runApplyPrep(job.data.id));
   await boss.work<{ id: string }>("question-gen", async ([job]) => runQuestionGen(job.data.id));
+  for (const name of ["story-draft", "mock-score", "company-brief"]) await boss.createQueue(name, { notify: true });
+  await boss.work<{ id: string }>("story-draft", async ([job]) => runStoryDraft(job.data.id));
+  await boss.work<{ id: string }>("mock-score", async ([job]) => runMockScore(job.data.id));
+  await boss.work<{ id: string }>("company-brief", async ([job]) => runBrief(job.data.id));
   await boss.createQueue("job-search-daily");
   await boss.work("job-search-daily", async () => dailyJobSearches()); // reruns daily searches, purges 45-day-old listings
   await boss.work("curated-sync", async () => syncCurated());

@@ -206,8 +206,8 @@ function TailorView({ jobId, title, r, appId, onSaved, onReset }: {
   return (
     <div className="tailor-result" data-testid="tailor-result">
       <div className="score" data-testid="tailor-score" style={{ "--b": r.scoreBefore, "--a": r.scoreAfter } as React.CSSProperties}>
-        <p className="score-nums"><strong>{r.scoreBefore}</strong><span aria-hidden="true">→</span><strong className="after">{r.scoreAfter}</strong><span className="meta">/ 100 keyword match</span></p>
-        <div className="score-bar" role="img" aria-label={`Keyword match ${r.scoreBefore} now, up to ${r.scoreAfter} with every suggestion accepted`}>
+        <p className="score-nums"><strong>{r.scoreBefore}</strong><span aria-hidden="true">→</span><strong className="after">{r.scoreAfter}</strong><span className="meta">/ 100 recruiter search match</span></p>
+        <div className="score-bar" role="img" aria-label={`Recruiter search match ${r.scoreBefore} now, up to ${r.scoreAfter} with every suggestion accepted`}>
           <i className="after" /><i className="before" />
         </div>
         <p className="meta">{gain > 0 ? `Up to +${gain} if you accept every suggestion.` : "Your resume already covers what this job asks for."}</p>

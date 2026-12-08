@@ -10,7 +10,7 @@ import type { Animation, CardRole, FeedCandidate, FeedCard } from "@/lib/types";
 import { FlowChart, FlowDialogButton } from "@/components/flow-diagram";
 import { sourceLabel } from "@/components/source-label";
 import { clean, cleanAll } from "@/components/text";
-import { readQuestion } from "@/components/careers";
+import { goalKind, readQuestion } from "@/components/careers";
 import { QuestionCard } from "@/components/question-card";
 import { matchSim, type SimId } from "@/components/sims/logic";
 import { Sim } from "@/components/sims/sims";
@@ -58,6 +58,7 @@ export default function FeedPage() {
   const query = new URLSearchParams({ ...(topic ? { topic } : {}), ...(fresh ? { fresh: "1" } : {}), ...(review ? { review: "1" } : {}) }).toString();
   const [reason, setReason] = useState<Reason | null>(null);
   const [goalTitle, setGoalTitle] = useState("");
+  const [hiring, setHiring] = useState(false);
   const [cards, setCards] = useState<Card[] | null>(null);
   const [failed, setFailed] = useState(false);
   const [current, setCurrent] = useState(0);
@@ -90,7 +91,10 @@ export default function FeedPage() {
   }, [markViewed, send]);
   useEffect(() => {
     fetch(`/api/goals/${goalId}`).then((r) => (r.ok ? r.json() : null))
-      .then((d: { goal?: { title?: string } } | null) => setGoalTitle(clean(d?.goal?.title))).catch(() => {});
+      .then((d: { goal?: { title?: string; kind?: unknown; isJob?: unknown }; kind?: unknown; isJob?: unknown } | null) => {
+        setGoalTitle(clean(d?.goal?.title));
+        setHiring(goalKind({ kind: d?.goal?.kind ?? d?.kind, isJob: d?.goal?.isJob ?? d?.isJob }) !== "learn");
+      }).catch(() => {});
   }, [goalId]);
 
   const load = useCallback(() => {
@@ -221,6 +225,7 @@ export default function FeedPage() {
   }
 
   const total = cards.length;
+  const firstQuestion = cards.findIndex((c) => c.kind === "question");
   const segmented = total <= 30;
 
   return (
@@ -250,7 +255,7 @@ export default function FeedPage() {
           ) : c.kind === "quiz" ? (
             <QuizCard key={c.quizId} idx={i} card={c} goalId={goalId} onAnswered={onAnswered} memory={memory} />
           ) : c.kind === "question" ? (
-            <QuestionSlide key={`q-${(c.question as { id?: string })?.id ?? i}`} idx={i} question={c.question} goalId={goalId} />
+            <QuestionSlide key={`q-${(c.question as { id?: string })?.id ?? i}`} idx={i} question={c.question} goalId={goalId} lead={hiring} intro={hiring && i === firstQuestion} />
           ) : c.kind === "sim" ? (
             <SimCard key={`sim-${c.sim}`} idx={i} sim={c.sim} />
           ) : c.kind === "animation" ? (
@@ -495,12 +500,14 @@ const SimCard = memo(function SimCard({ idx, sim }: { idx: number; sim: SimId })
   );
 });
 
-const QuestionSlide = memo(function QuestionSlide({ idx, question, goalId }: { idx: number; question: unknown; goalId: string }) {
+// On job and interview goals each topic opens with its question: answer first, then the cards that explain it.
+const QuestionSlide = memo(function QuestionSlide({ idx, question, goalId, lead, intro }: { idx: number; question: unknown; goalId: string; lead?: boolean; intro?: boolean }) {
   const q = readQuestion(question);
   return (
-    <section className="card card-question" data-idx={idx} data-testid="feed-card" data-kind="question" aria-labelledby={`iq-${idx}`}>
+    <section className={lead ? "card card-question q-lead" : "card card-question"} data-idx={idx} data-testid="feed-card" data-kind="question" aria-labelledby={`iq-${idx}`}>
       <div className="card-body">
-        <p className="kicker">Interview practice</p>
+        {intro && <p className="q-intro" data-testid="session-intro">Interviews test recall: try each question before reading the answer.</p>}
+        <p className="kicker">{lead ? <span className="q-lead-tag">Answer first</span> : "Interview practice"}</p>
         {q ? <QuestionCard q={q} goalId={goalId} titleId={`iq-${idx}`} /> : <h2 id={`iq-${idx}`} className="muted">This question could not be shown.</h2>}
       </div>
     </section>

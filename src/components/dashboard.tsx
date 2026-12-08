@@ -9,6 +9,22 @@ import { ProgressRing } from "@/components/progress-ring";
 import { STATUSES } from "@/components/careers";
 import { clean } from "@/components/text";
 import { plural } from "@/components/format";
+import { mockHref } from "@/components/mock-interview";
+import { ProfileSetup, useProfile } from "@/components/career-profile";
+import { BlueprintCard } from "@/components/blueprint";
+
+const SKIP_KEY = "primer:profile-skip";
+
+// Profile setup until one exists (unless skipped this browser), then the interview loop it implies.
+function CareerStart({ goalId }: { goalId?: string }) {
+  const [profile, setProfile] = useProfile();
+  const [skipped, setSkipped] = useState(false);
+  useEffect(() => { try { setSkipped(localStorage.getItem(SKIP_KEY) === "1"); } catch { /* private mode */ } }, []);
+  if (profile === undefined) return null;
+  if (profile) return <BlueprintCard key={JSON.stringify(profile)} profile={profile} goalId={goalId} wide />;
+  if (skipped) return null;
+  return <ProfileSetup onSaved={setProfile} onSkip={() => { setSkipped(true); try { localStorage.setItem(SKIP_KEY, "1"); } catch { /* private mode */ } }} />;
+}
 
 const s = (x: unknown) => (typeof x === "string" ? x : "");
 const n = (x: unknown) => (typeof x === "number" && Number.isFinite(x) ? Math.max(0, x) : 0);
@@ -84,6 +100,7 @@ export function Dashboard() {
 
   return (
     <div className="dash-grid" data-testid="dashboard">
+      <CareerStart goalId={d.interview[0]?.goalId} />
       <Card id="dash-learning" icon={<BookOpen size={18} aria-hidden="true" />} title="Continue learning">
         {d.learning.length ? (
           <ul className="dash-list">
@@ -116,6 +133,7 @@ export function Dashboard() {
                   <span className="meta">{plural(g.questions, "question")} · {g.confident} confident · {g.practiceAgain} to practice again</span>
                 </div>
                 <Link className="btn" href={`/goals/${g.goalId}/questions`} aria-label={`Practice ${clean(g.title)}`}>Practice</Link>
+                <Link className="btn ghost" href={mockHref({ goalId: g.goalId })} aria-label={`Mock interview for ${clean(g.title)}`}>Mock</Link>
               </li>
             ))}
           </ul>
@@ -193,7 +211,7 @@ export function Dashboard() {
                 {d.jobs.topMatches.map((m) => (
                   <li key={m.listingId || m.title} className="dash-row">
                     <div className="dash-goal-text"><span className="dash-goal-title">{m.title}</span><span className="meta">{m.company}</span></div>
-                    <span className="dash-score" aria-label={`Fit ${m.score} of 100`}>{m.score}</span>
+                    <span className="dash-score" aria-label={`Recruiter search match ${m.score} of 100`}>{m.score}</span>
                   </li>
                 ))}
               </ul>

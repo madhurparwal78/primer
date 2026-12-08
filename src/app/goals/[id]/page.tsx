@@ -16,6 +16,8 @@ import { useCountUp, useSteppedStage } from "@/components/use-stepped-progress";
 import type { InterviewQuestion } from "@/lib/types";
 import { readAttempt, type Attempt } from "@/components/tests";
 import { when } from "@/components/dashboard";
+import { mockHref } from "@/components/mock-interview";
+import { BlueprintCard } from "@/components/blueprint";
 
 interface Progress {
   stage: string; message?: string; done?: number; total?: number;
@@ -243,7 +245,10 @@ function InterviewPanel({ goalId, interview, busy }: { goalId: string; interview
           <dl className="iq-counts">
             {CATEGORIES.map((c) => <div key={c.value} data-empty={count(c.value) === 0 || undefined}><dt>{c.label}</dt><dd>{count(c.value)}</dd></div>)}
           </dl>
-          <Link className="btn primary lg" href={`/goals/${goalId}/questions`} data-testid="practice-questions">Practice questions <ChevronRight size={18} aria-hidden="true" /></Link>
+          <div className="row">
+            <Link className="btn primary lg" href={`/goals/${goalId}/questions`} data-testid="practice-questions">Practice questions <ChevronRight size={18} aria-hidden="true" /></Link>
+            <Link className="btn lg" href={mockHref({ goalId })} data-testid="goal-mock">Mock interview</Link>
+          </div>
         </>
       ) : qs ? (
         <p className="muted">{busy ? "Questions are written while research runs. They appear here as soon as they are ready." : "No questions yet. Run research to write them."}</p>
@@ -483,7 +488,7 @@ export default function GoalPage() {
 
       {(() => {
         const k = goalKind({ kind: goal.kind ?? data.kind, isJob: goal.isJob ?? data.isJob });
-        return k !== "learn" ? <InterviewPanel goalId={id} interview={k === "interview"} busy={busy} /> : null;
+        return k !== "learn" ? <><InterviewPanel goalId={id} interview={k === "interview"} busy={busy} /><BlueprintCard goalId={id} topics={topics} /></> : null;
       })()}
 
       <TestHistory goalId={id} />

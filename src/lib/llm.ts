@@ -173,6 +173,46 @@ function mockJson(prompt: string): unknown {
     const names = [...prompt.matchAll(/^Topic: (.+?) \|/gm)].map((m) => m[1]);
     return { topics: names.map((name) => ({ name, phrases: [`${name} alternative`, `${name} explained`] })) };
   }
+  // [[STORIES]]: one story per resume line (>= 15 chars, max 5) echoing it, plus a fabricated result/metric (Google, 300%)
+  // and an unknown competency that the server must drop.
+  if (prompt.startsWith("[[STORIES]]")) {
+    const lines = (prompt.match(/Resume:\n"""\n([\s\S]*?)\n"""/)?.[1] ?? "").split("\n").map((l) => l.trim()).filter((l) => l.length >= 15).slice(0, 5);
+    return {
+      stories: lines.map((l) => ({
+        title: l.slice(0, 40), situation: `I worked on this: ${l}.`, task: "[add detail]", action: `${l}.`,
+        result: "I increased revenue 300% at Google.", metrics: ["300% revenue growth"], competencies: ["impact", "heroism"],
+      })),
+    };
+  }
+  // [[MOCK_SCORE followUp=yes|no]]: long answers (> 80 chars) score 4s, short ones 2s; the better answer echoes the first
+  // background line plus a fabricated sentence (Netflix, 40) the server must drop; a follow-up only when allowed.
+  const mock = prompt.match(/^\[\[MOCK_SCORE followUp=(yes|no)\]\]/);
+  if (mock) {
+    const answer = prompt.match(/Answer:\n"""\n([\s\S]*?)\n"""/)?.[1] ?? "";
+    const bg = (prompt.match(/background \(resume and stories\):\n"""\n([\s\S]*?)\n"""/)?.[1] ?? "").split("\n").find((l) => l.trim().length > 10)?.trim() ?? "";
+    const s = answer.length > 80 ? 4 : 2;
+    return {
+      structure: s, specifics: s, metrics: s - 1, relevance: s + 1, communication: s,
+      strengths: ["Clear structure"], improve: ["Add a measurable result", "Say what you did yourself"],
+      betterAnswer: `In my work as described: ${bg}. I then focused on the outcome for the team. I led 40 engineers at Netflix.`,
+      followUp: mock[1] === "yes" ? "What was the measurable result of your work?" : null,
+    };
+  }
+  // [[BRIEF]]: sources "[n] title\ntext" → summary/products echoing them with citations, plus uncited and fabricated
+  // claims (Mars, 1802, quantum toaster) the server must drop; a pitch echoing the resume's headline + one fabrication.
+  if (prompt.startsWith("[[BRIEF]]")) {
+    const company = prompt.match(/^Company: (.*)$/m)?.[1] ?? "Company";
+    const srcs = [...prompt.matchAll(/^\[(\d+)\] (.+)\n(.+)$/gm)].map((m) => ({ n: m[1], title: m[2], text: m[3] }));
+    const headline = (prompt.match(/Resume:\n"""\n([\s\S]*?)\n"""/)?.[1] ?? "").split("\n")[1] ?? "";
+    return {
+      summary: [...srcs.slice(0, 2).map((s) => `${s.text.split(/(?<=\.)\s/)[0]} [${s.n}]`), `${company} was founded on Mars in 1802 [1].`, "It is loved by everyone."].join(" "),
+      products: [...srcs.slice(0, 1).map((s) => `${s.title} [${s.n}]`), "Quantum Toaster [1]", "Uncited product"],
+      values: [], interviewNotes: srcs.length > 1 ? [`${srcs[1].title} [${srcs[1].n}]`] : [],
+      tellMeAboutYourself: `I'm a ${headline.toLowerCase()} and I enjoy building things. I worked at Netflix for 10 years. That is why this role fits me.`,
+      whyUs: srcs.length ? `${srcs[0].text.split(/(?<=\.)\s/)[0]} I want to help with that.` : "I want to help.",
+      questionsToAsk: ["What does a great first quarter look like in this role?", "How does the Zorblax team ship?", "Too short?"],
+    };
+  }
   // [[PLAN]]: goal title is the first non-marker line ("Goal: <title>" or bare title).
   const title = (prompt.split("\n").find((l) => l.trim() && !l.startsWith("[[")) ?? "goal").replace(/^goal:\s*/i, "").trim();
   const words = title.split(/\s+/).filter((w) => w.length > 2);

@@ -2,11 +2,11 @@
 
 import { QaThrow } from "@/components/error-view";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import Link from "next/link";
 import { ArrowDown, ArrowUp, Check, Download, Minus, Plus, X } from "lucide-react";
 import { scoreBullet } from "@/components/bullet-coach";
 import { ResumeTailor, type Version } from "@/components/resume-tailor";
 import { ResumeImport } from "@/components/resume-import";
+import { ResumeChecks } from "@/components/resume-checks";
 
 interface Entry { company: string; title: string; location: string; start: string; end: string; bullets: string[] }
 interface Edu { school: string; degree: string; start: string; end: string; details: string }
@@ -35,7 +35,6 @@ function CheckedInput({ type, value, onChange, ...rest }: Omit<React.InputHTMLAt
     </>
   );
 }
-type Match = { score: number; matched: string[]; missing: string[] };
 
 const EMPTY: Resume = { name: "", headline: "", email: "", phone: "", location: "", links: [], summary: "", experience: [], education: [], skills: [], projects: [] };
 const newEntry = (): Entry => ({ company: "", title: "", location: "", start: "", end: "", bullets: [""] });
@@ -202,7 +201,6 @@ export default function ResumePage() {
   const [savedAt, setSavedAt] = useState<Date | null>(null);
   const [goals, setGoals] = useState<GoalRow[] | null>(null);
   const [goalId, setGoalId] = useState("");
-  const [match, setMatch] = useState<{ state: "idle" | "loading" | "error" } | { state: "done"; m: Match }>({ state: "idle" });
 
   const load = useCallback(() => {
     setLoaded("loading");
@@ -304,20 +302,6 @@ export default function ResumePage() {
     return () => clearTimeout(t);
   }, [r, status, save, review]);
 
-  async function checkMatch() {
-    if (!goalId) return;
-    if (status === "dirty" || status === "error") await save(r);
-    setMatch({ state: "loading" });
-    try {
-      const x = await fetch(`/api/resume/match?goalId=${encodeURIComponent(goalId)}`);
-      if (!x.ok) throw new Error(String(x.status));
-      const d = (await x.json()) as Partial<Match>;
-      setMatch({ state: "done", m: { score: Math.round(Number(d.score) || 0), matched: d.matched ?? [], missing: d.missing ?? [] } });
-    } catch {
-      setMatch({ state: "error" });
-    }
-  }
-
   const statusText = {
     idle: "All changes saved",
     dirty: "Unsaved changes",
@@ -332,8 +316,8 @@ export default function ResumePage() {
       <div className="no-print">
         <h1>Resume</h1>
         <p className="lede">
-          One plain, single-column resume that applicant tracking systems can read. It saves as you type;
-          match it against a job goal to see which of the job&apos;s keywords it covers.
+          One plain, single-column resume that hiring systems can read. It saves as you type, and the checks
+          below show what a parser and a skimming recruiter see.
         </p>
       </div>
 
@@ -515,44 +499,7 @@ export default function ResumePage() {
             )}
             <Preview r={viewing ? viewing.resume : r} />
 
-            <section className="panel match no-print" aria-labelledby="match-h">
-              <h2 id="match-h">Match to a job goal</h2>
-              {goals === null ? (
-                <p className="status" aria-busy="true">Loading goals…</p>
-              ) : goals.length === 0 ? (
-                <p className="status">No job goals yet. <Link href="/">Create one from a job description</Link> under More options on the home page.</p>
-              ) : (
-                <>
-                  <div className="match-row">
-                    <label className="field">
-                      <span>Job goal</span>
-                      <select value={goalId} onChange={(e) => { setGoalId(e.target.value); setMatch({ state: "idle" }); }} data-testid="resume-match-goal">
-                        {goals.map((g) => <option key={g.id} value={g.id}>{g.title}</option>)}
-                      </select>
-                    </label>
-                    <button type="button" className="btn" onClick={checkMatch} disabled={match.state === "loading" || !goalId} data-testid="resume-match-btn">
-                      {match.state === "loading" ? "Checking…" : "Check match"}
-                    </button>
-                  </div>
-                  <div aria-live="polite">
-                    {match.state === "error" && <p className="error" role="alert">Could not compute a match for this goal.</p>}
-                    {match.state === "done" && (
-                      <div className="match-result">
-                        <p className="match-score" data-testid="resume-match-score" style={{ "--s": match.m.score } as React.CSSProperties}>
-                          <strong>{match.m.score}</strong><span>/ 100 keyword match</span>
-                        </p>
-                        {match.m.matched.length > 0 && (
-                          <><h3>Already on your resume</h3><ul className="kw kw-ok">{match.m.matched.map((k) => <li key={k}>{k}</li>)}</ul></>
-                        )}
-                        {match.m.missing.length > 0 && (
-                          <><h3>Missing, if true for you</h3><ul className="kw kw-miss">{match.m.missing.map((k) => <li key={k}>{k}</li>)}</ul></>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                </>
-              )}
-            </section>
+            <ResumeChecks goals={goals} goalId={goalId} onGoal={setGoalId} stamp={savedAt?.getTime() ?? 0} />
           </aside>
         </div>
       )}

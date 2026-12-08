@@ -20,6 +20,8 @@ import {
 import { createTopicAnimations } from "@/lib/animate";
 import { pregenDeepDives } from "@/lib/deepdive";
 import { createInterviewQuestions } from "@/lib/interview";
+import { blueprintPlanText, getBlueprint, inferProfile, prepTopics } from "@/lib/blueprints";
+import { getProfile } from "@/lib/profile";
 import type { CardRole, ConnectorName, Level, LlmUsage, RawItem, ResearchPlan, ResearchProgress, ResearchTrace, StoredTopic } from "@/lib/types";
 
 /** `fresh`: only recent results ("new this month"); connectors without a notion of recency ignore it. */
@@ -170,9 +172,15 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
     let topics = goal.topics;
     let academic = goal.academic ?? true;
     const hadPlan = topics.length > 0 && topics.every((t) => t.phrases?.length);
+    // Job and interview goals plan interview-first from the role x level blueprint (the user's profile, else inferred).
+    const hiring = goal.kind === "job" || goal.kind === "interview";
+    const profile = hiring && !hadPlan ? (await getProfile(goal.user_id)) ?? inferProfile(goal.context ?? goal.resume_text ?? goal.title, goal.level) : null;
+    const blueprint = profile && getBlueprint(profile.roleFamily, profile.level, profile.region);
     if (!hadPlan && !budgetLeft()) {
       trace.budgetExhausted = true;
-      topics = [{ name: goal.title, order: 0, phrases: [goal.title] }];
+      topics = blueprint
+        ? prepTopics(blueprint, 5).map((name, order) => ({ name, order, phrases: [name] }))
+        : [{ name: goal.title, order: 0, phrases: [goal.title] }];
     } else if (!hadPlan) {
       const plan = await llm(
         PlanSchema,
@@ -195,7 +203,8 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
                 ? `After the job's requirements, add a topic for a job skill the resume shows little evidence of, if any.`
                 : `Derive the topics from the technologies and skills on this resume that an interviewer would probe, most ` +
                   `important first, and add one final topic named "Interview questions".`)
-            : ""),
+            : "") +
+          (blueprint ? `\n\n${blueprintPlanText(blueprint)}` : ""),
       );
       const planned = cleanTopics(plan.topics);
       academic = plan.academic ?? true;

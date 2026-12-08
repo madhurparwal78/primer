@@ -92,7 +92,7 @@ export function ApplyAssistant({ appId, autoStart, onApplied }: { appId: string;
   if (st.status === "queued" || st.status === "running") return (
     <div className="apply">
       {honest}
-      <p className="js-running" role="status"><Loader2 size={16} className="spin" aria-hidden="true" /> {st.status === "queued" ? "Waiting to start…" : "Scoring fit, tailoring your resume and drafting answers…"}</p>
+      <p className="js-running" role="status"><Loader2 size={16} className="spin" aria-hidden="true" /> {st.status === "queued" ? "Waiting to start…" : "Checking the match, tailoring your resume and drafting answers…"}</p>
     </div>
   );
 
@@ -102,9 +102,9 @@ export function ApplyAssistant({ appId, autoStart, onApplied }: { appId: string;
   return (
     <div className="apply" data-testid="apply-ready">
       {honest}
-      <section className="apply-step" aria-label="Fit">
+      <section className="apply-step" aria-label="Recruiter search match">
         <div className="js-card-top">
-          <ProgressRing value={r.fitScore / 100} size={60} label="Fit score" />
+          <ProgressRing value={r.fitScore / 100} size={60} label="Recruiter search match" />
           <ul className="js-reasons">{r.reasons.map((x, i) => <li key={i}>{x}</li>)}</ul>
         </div>
       </section>

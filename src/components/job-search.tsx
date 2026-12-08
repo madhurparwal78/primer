@@ -313,7 +313,7 @@ function MatchCard({ m, sourceLabel, onAct }: { m: JobMatch; sourceLabel: string
   return (
     <li className="job-card js-card" data-testid="job-match-card" data-status={m.status}>
       <div className="js-card-top">
-        <ProgressRing value={m.score / 100} size={60} label="Fit score" />
+        <ProgressRing value={m.score / 100} size={60} label="Recruiter search match" />
         <div className="job-card-title">
           <strong>{l.title}</strong>
           <span>{l.company}{where && ` · ${where}`}</span>
