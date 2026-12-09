@@ -1,0 +1,144 @@
+import { readFileSync } from "node:fs";
+import { execSync } from "node:child_process";
+import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
+import { PgBoss } from "pg-boss";
+import { q, pool } from "@/lib/db";
+import { getAuth } from "@/lib/auth";
+import { wipeUser } from "@/lib/storage";
+import { stopBoss } from "@/lib/research/enqueue";
+import { runPlatformImport, runRewrite } from "@/lib/platform-profiles";
+import { GET as getProfile, PUT as putProfile } from "@/app/api/platform-profiles/[platform]/route";
+import { POST as importPost } from "@/app/api/platform-profiles/[platform]/import/route";
+import { GET as importGet } from "@/app/api/platform-profiles/[platform]/import/[id]/route";
+import { GET as checksGet } from "@/app/api/platform-profiles/[platform]/checks/route";
+import { GET as rewriteGet, POST as rewritePost } from "@/app/api/platform-profiles/[platform]/rewrite/route";
+import { PUT as putResume } from "@/app/api/resume/route";
+
+vi.spyOn(PgBoss.prototype, "send").mockResolvedValue("job");
+
+type U = { cookie: string; id: string };
+async function signUp(email: string): Promise<U> {
+  const { headers, response } = await getAuth().api.signUpEmail({ body: { name: "x", email, password: "correct horse battery" }, returnHeaders: true });
+  return { cookie: headers.getSetCookie().map((c) => c.split(";")[0]).join("; "), id: response.user.id };
+}
+const ctx = (platform: string, id = "") => ({ params: Promise.resolve({ platform, id }) });
+const json = (u: U, method: string, body: unknown) =>
+  new Request("http://x", { method, headers: { cookie: u.cookie, "content-type": "application/json" }, body: JSON.stringify(body) });
+const get = (u: U, url = "http://x") => new Request(url, { headers: { cookie: u.cookie } });
+const upload = (u: U, platform: string, text: string, name = "profile.txt") => {
+  const form = new FormData();
+  form.append("file", new File([text], name));
+  return importPost(new Request("http://x", { method: "POST", headers: { cookie: u.cookie }, body: form }), ctx(platform));
+};
+const exportText = readFileSync(new URL("../fixtures/linkedin-export.txt", import.meta.url), "utf8");
+const RESUME = {
+  name: "Asha Rao", headline: "Senior Backend Engineer", email: "asha@example.com", phone: "", location: "Bengaluru", links: [],
+  summary: "Backend engineer for payments and logistics.",
+  experience: [{ company: "Parcelly", title: "Senior Backend Engineer", location: "", start: "Apr 2023", end: "Present",
+    bullets: ["Led the move of order events to Kafka, cutting checkout p99 latency from 900 ms to 250 ms"] }],
+  education: [], skills: ["Go", "Kafka", "PostgreSQL", "Redis"], projects: [],
+};
+const PROFILE = { headline: "Senior Backend Engineer | Go", about: "", experience: [{ title: "Senior Backend Engineer", company: "Parcelly", dates: "April 2023 - Present", description: "Led the move of order events to Kafka." }],
+  skills: ["Go"], location: "Bengaluru, India", openToWork: null, extras: {} };
+
+let A: U, B: U;
+beforeAll(async () => {
+  execSync("npx tsx scripts/migrate.ts", { stdio: "inherit" });
+  A = await signUp("a-platform@example.com");
+  B = await signUp("b-platform@example.com");
+});
+afterAll(async () => {
+  for (const u of [A, B]) { await wipeUser(u.id); await q(`DELETE FROM "user" WHERE id = $1`, [u.id]); }
+  await stopBoss();
+  await pool.end();
+});
+
+describe("platform profiles", () => {
+  it("auth, unknown platform 404, PUT/GET round trip, private per user", async () => {
+    expect((await getProfile(new Request("http://x"), ctx("linkedin"))).status).toBe(401);
+    expect((await getProfile(get(A), ctx("myspace"))).status).toBe(404);
+    expect(await (await getProfile(get(A), ctx("linkedin"))).json()).toEqual({ profile: null });
+    expect((await putProfile(json(A, "PUT", { ...PROFILE, skills: "Go" }), ctx("linkedin"))).status).toBe(400);
+    const put = await putProfile(json(A, "PUT", PROFILE), ctx("linkedin"));
+    expect(put.status).toBe(200);
+    const { profile } = await (await getProfile(get(A), ctx("linkedin"))).json();
+    expect(profile).toMatchObject({ ...PROFILE, platform: "linkedin" });
+    expect(profile.updatedAt).toBeTruthy();
+    expect(await (await getProfile(get(B), ctx("linkedin"))).json()).toEqual({ profile: null });
+    expect(await (await getProfile(get(A), ctx("naukri"))).json()).toEqual({ profile: null });
+  });
+
+  it("LinkedIn export import: parsed without the model (ready at once), private", async () => {
+    const res = await upload(A, "linkedin", exportText);
+    expect(res.status).toBe(202);
+    const { id } = await res.json();
+    const body = await (await importGet(get(A), ctx("linkedin", id))).json();
+    expect(body.status).toBe("ready");
+    expect(body.draft.experience).toHaveLength(3);
+    expect(body.draft.headline).toMatch(/^Senior Backend Engineer at Parcelly/);
+    expect((await importGet(get(B), ctx("linkedin", id))).status).toBe(404);
+    expect((await importGet(get(A), ctx("naukri", id))).status).toBe(404);
+  });
+
+  it("pasted text with leftovers: worker structures them, fabrications dropped, text cleared", async () => {
+    const text = "Backend Engineer with Go and Kafka experience\nPune, Maharashtra\nThings I use daily:\n- Go\n- Kafka\nNotice Period: 15 Days";
+    const { id } = await (await upload(A, "naukri", text)).json();
+    await expect((await importGet(get(A), ctx("naukri", id))).json()).resolves.toMatchObject({ status: "queued" });
+    await runPlatformImport(id);
+    const body = await (await importGet(get(A), ctx("naukri", id))).json();
+    expect(body.status).toBe("ready");
+    expect(body.draft).toMatchObject({ headline: "Backend Engineer with Go and Kafka experience", location: "Pune, Maharashtra", extras: { noticePeriod: "15 Days" } });
+    expect(body.draft.skills).toEqual(["Go", "Kafka"]);
+    expect(JSON.stringify(body.draft)).not.toMatch(/Initech|Kubernetes/);
+    expect(body.warnings.join(" ")).toMatch(/left out/);
+    expect((await q<{ text: string | null }>(`SELECT text FROM platform_profile_imports WHERE id = $1`, [id]))[0].text).toBeNull();
+  });
+
+  it("checks: deterministic, cites rules, 404 for another user's goal", async () => {
+    await putResume(json(A, "PUT", RESUME));
+    const c = await (await checksGet(get(A, "http://x/checks"), ctx("linkedin"))).json();
+    expect(c.items.length).toBeGreaterThan(5);
+    expect(c.searchKeywords.find((k: { term: string }) => k.term === "redis")).toMatchObject({ inProfile: false });
+    expect(c.consistency).toEqual([]);
+    const [{ id: goalB }] = await q<{ id: string }>(`INSERT INTO goals (user_id, title, context) VALUES ($1, 'Job', 'Backend Engineer Go') RETURNING id`, [B.id]);
+    expect((await checksGet(get(A, `http://x/checks?goalId=${goalB}`), ctx("linkedin"))).status).toBe(404);
+    const empty = await (await checksGet(get(B, "http://x/checks"), ctx("naukri"))).json();
+    expect(empty.items.find((i: { id: string }) => i.id === "headline").status).toBe("fail");
+  });
+
+  it("rewrite: needs resume + profile, worker result grounded and within limits, private", async () => {
+    expect((await rewritePost(json(B, "POST", {}), ctx("linkedin"))).status).toBe(404); // no resume
+    const res = await rewritePost(json(A, "POST", {}), ctx("linkedin"));
+    expect(res.status).toBe(202);
+    const { id } = await res.json();
+    await expect((await rewritePost(json(A, "POST", {}), ctx("linkedin"))).json()).resolves.toEqual({ id }); // active one reused
+    await runRewrite(id);
+    const body = await (await rewriteGet(get(A, `http://x?id=${id}`), ctx("linkedin"))).json();
+    expect(body.status).toBe("ready");
+    const r = body.result;
+    expect(r.headlines).toHaveLength(3);
+    for (const h of r.headlines) expect(h.length).toBeLessThanOrEqual(220);
+    expect(JSON.stringify(r)).not.toMatch(/Google|Netflix|300%|Kubernetes/);
+    expect(r.about).toMatch(/900 ms to 250 ms/);
+    expect(r.skills.add).toEqual(expect.arrayContaining(["Kafka", "PostgreSQL", "Redis"]));
+    expect(await (await rewriteGet(get(B), ctx("linkedin"))).json()).toEqual({ status: null });
+    expect((await rewriteGet(get(B, `http://x?id=${id}`), ctx("linkedin"))).status).toBe(404);
+    expect((await q(`SELECT 1 FROM platform_profile_rewrites WHERE id = $1 AND input = '{}'::jsonb`, [id])).length).toBe(1); // snapshot dropped
+  });
+
+  it("daily cap: PROFILE_REWRITE_DAILY_CAP per user", async () => {
+    process.env.PROFILE_REWRITE_DAILY_CAP = "2";
+    try {
+      await putProfile(json(A, "PUT", PROFILE), ctx("naukri"));
+      const first = await (await rewritePost(json(A, "POST", {}), ctx("naukri"))).json();
+      await runRewrite(first.id);
+      const over = await rewritePost(json(A, "POST", {}), ctx("naukri"));
+      expect([over.status, (await over.json()).code]).toEqual([429, "daily_limit"]);
+      const n = await (await rewriteGet(get(A), ctx("naukri"))).json();
+      expect(n.result.naukri.resumeHeadline.length).toBeLessThanOrEqual(250);
+      expect(n.result.naukri.keySkills).not.toContain("Kubernetes");
+    } finally {
+      delete process.env.PROFILE_REWRITE_DAILY_CAP;
+    }
+  });
+});

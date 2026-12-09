@@ -1,0 +1,43 @@
+Contact
+asha.rao@example.com
+www.linkedin.com/in/asha-rao-be
+(LinkedIn)
+github.com/asharao (Portfolio)
+Top Skills
+Go
+Apache Kafka
+PostgreSQL
+Languages
+English (Full Professional)
+Hindi (Native or Bilingual)
+Certifications
+AWS Certified Solutions Architect – Associate
+Asha Rao
+Senior Backend Engineer at Parcelly | Go, Kafka, PostgreSQL |
+Payments and logistics platforms
+Bengaluru, Karnataka, India
+Summary
+Backend engineer building high-throughput order and payment systems.
+I like turning slow batch jobs into reliable event-driven services.
+Experience
+Parcelly
+3 years 2 months
+Senior Backend Engineer
+April 2023 - Present (1 year 9 months)
+Bengaluru, Karnataka, India
+Led the move of order events to Kafka, cutting checkout p99 latency from 900 ms to
+250 ms.
+Mentored 4 engineers on Go service design.
+Backend Engineer
+November 2021 - March 2023 (1 year 5 months)
+Built REST APIs in Go for parcel booking used by 300 merchants.
+Page 1 of 2
+Swiggy
+Software Engineer
+July 2019 - October 2021 (2 years 4 months)
+Bengaluru Area, India
+Wrote PostgreSQL reporting queries for city operations teams.
+Education
+National Institute of Technology Karnataka
+Bachelor of Technology - BTech, Computer Science · (2015 - 2019)
+Page 2 of 2

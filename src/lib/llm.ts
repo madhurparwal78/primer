@@ -222,6 +222,34 @@ function mockJson(prompt: string): unknown {
       questionsToAsk: ["What does a great first quarter look like in this role?", "How does the Zorblax team ship?", "Too short?"],
     };
   }
+  // [[PLATFORM_IMPORT]]: echoes the first two leftover lines as headline/location and the "- " lines as skills, plus a
+  // fabricated role (Initech) and skill (Kubernetes) the server must drop.
+  if (prompt.startsWith("[[PLATFORM_IMPORT]]")) {
+    const lines = (prompt.match(/Profile text:\n"""\n([\s\S]*)\n"""/)?.[1] ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
+    return {
+      headline: lines[0] ?? null, location: lines[1] ?? null,
+      experience: [{ title: "Staff Engineer", company: "Initech", dates: "2019 - 2020", description: "Led everything" }],
+      skills: [...lines.filter((l) => l.startsWith("- ")).map((l) => l.slice(2)), "Kubernetes"],
+    };
+  }
+  // [[PROFILE_REWRITE platform=p]]: headlines = one grounded (echoes the target role + first resume skill), one over 400
+  // characters and one fabricated (Kubernetes at Google); an about with one fabricated sentence (300% at Google); role E0
+  // echoed plus a fabrication; skillsAdd = one fabricated + one evidenced. The server must drop every fabrication.
+  const rw = prompt.match(/^\[\[PROFILE_REWRITE platform=(\w+)\]\]/);
+  if (rw) {
+    const role = prompt.match(/^Target role: (.*)$/m)?.[1] ?? "Engineer";
+    const resume = prompt.match(/Resume:\n"""\n([\s\S]*?)\n"""/)?.[1] ?? "";
+    const [, headline = "", , , skills = ""] = resume.split("\n");
+    const skill = skills.split(", ")[0] ?? "";
+    const e0 = prompt.match(/^E0: .*?\): (.*)$/m)?.[1] ?? "";
+    return {
+      headlines: [`${role} | ${skill}`, `${role} | ${"very long ".repeat(45)}`, `${role} | Kubernetes expert at Google`],
+      about: `I'm a ${headline.toLowerCase()} who works with ${skill}. I increased revenue 300% at Google. Let's connect.`,
+      experience: e0 ? [{ index: 0, after: `${e0} Also led 40 engineers at Netflix.` }] : [],
+      skillsAdd: ["Kubernetes", skill], skillsOrder: [skill],
+      naukri: rw[1] === "naukri" ? { resumeHeadline: `${role} with hands-on ${skill} work | Kubernetes at Google`, keySkills: [skill, "Kubernetes", "Communication"], profileSummary: `I work with ${skill}. I increased revenue 300% at Google.` } : null,
+    };
+  }
   // [[PLAN]]: goal title is the first non-marker line ("Goal: <title>" or bare title).
   const title = (prompt.split("\n").find((l) => l.trim() && !l.startsWith("[[")) ?? "goal").replace(/^goal:\s*/i, "").trim();
   const words = title.split(/\s+/).filter((w) => w.length > 2);

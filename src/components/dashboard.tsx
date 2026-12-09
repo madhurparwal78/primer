@@ -4,7 +4,7 @@
 // GET /api/dashboard is owned by another module, so every field is coerced before rendering.
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { BookOpen, CalendarClock, ChevronRight, ClipboardCheck, FileText, MessagesSquare, Search } from "lucide-react";
+import { BookOpen, CalendarClock, ChevronRight, ClipboardCheck, FileText, IdCard, MessagesSquare, Search } from "lucide-react";
 import { ProgressRing } from "@/components/progress-ring";
 import { STATUSES } from "@/components/careers";
 import { clean } from "@/components/text";
@@ -12,6 +12,7 @@ import { plural } from "@/components/format";
 import { mockHref } from "@/components/mock-interview";
 import { ProfileSetup, useProfile } from "@/components/career-profile";
 import { BlueprintCard } from "@/components/blueprint";
+import { platformLabel, platformOrder, usePlatformScores, type Platform } from "@/components/platform-profiles";
 
 const SKIP_KEY = "primer:profile-skip";
 
@@ -98,10 +99,14 @@ const Go = ({ href, children, testId, primary }: { href: string; children: React
 
 type Action = { key: string; title: string; why: string; href: string; cta: string };
 /** One next step, highest priority first. Pure, so the order is easy to check. */
-export function nextAction(d: Dash, needsProfile: boolean): Action {
+type Scores = { platform: Platform; has: boolean; score: number | null }[] | null;
+export function nextAction(d: Dash, needsProfile: boolean, profiles: Scores = null, first: Platform = "linkedin"): Action {
   const a = d.applications;
   if (needsProfile) return { key: "profile", title: "Finish your career profile", why: "Your role and level decide which questions, tests and openings Primer shows you.", href: "#pf-h", cta: "Finish profile" };
   if (!d.resume.hasResume) return { key: "resume", title: "Add your resume", why: "Tailoring, job scores and questions about your past all start from it.", href: "/resume", cta: "Add your resume" };
+  if (profiles && !profiles.some((p) => p.has)) return { key: "profiles", title: `Check your ${platformLabel(first)} profile`, why: "Recruiters search profiles before they open a resume. See what they find and what is missing.", href: `/profiles?p=${first}`, cta: "Check profile" };
+  const low = profiles?.find((p) => p.score !== null && p.score < 50);
+  if (low) return { key: "profiles", title: `Fix your ${platformLabel(low.platform)} profile`, why: `It scores ${low.score} / 100. The checks list what to fix first.`, href: `/profiles?p=${low.platform}`, cta: "See fixes" };
   if (d.prep.unfinishedMock) return { key: "mock", title: "Finish your mock interview", why: "You have a mock in progress. Finish it to get a score.", href: "/mock", cta: "Finish mock" };
   if (d.unfinishedTest) return { key: "test", title: "Finish your test", why: "You started a test and have not submitted it.", href: `/goals/${d.unfinishedTest.goalId}/test${d.unfinishedTest.id ? `?attempt=${d.unfinishedTest.id}` : ""}`, cta: "Finish test" };
   const next = a.upcomingInterviews[0];
@@ -130,6 +135,7 @@ function NextAction({ act }: { act: Action }) {
 
 export function Dashboard() {
   const prof = useProfile();
+  const scores = usePlatformScores();
   const [skipped, setSkipped] = useState(false);
   useEffect(() => { try { setSkipped(localStorage.getItem(SKIP_KEY) === "1"); } catch { /* private mode */ } }, []);
   const skip = (v: boolean) => { setSkipped(v); try { localStorage.setItem(SKIP_KEY, "1"); } catch { /* private mode */ } };
@@ -154,7 +160,7 @@ export function Dashboard() {
 
   return (
     <div className="dash-grid" data-testid="dashboard">
-      {prof[0] !== undefined && <NextAction act={nextAction(d, !prof[0] && !skipped)} />}
+      {prof[0] !== undefined && scores !== null && <NextAction act={nextAction(d, !prof[0] && !skipped, scores, platformOrder(prof[0]?.region)[0])} />}
       <CareerStart goalId={d.interview[0]?.goalId} p={prof} skipped={skipped} setSkipped={skip} />
       <Card id="dash-learning" icon={<BookOpen size={18} aria-hidden="true" />} title="Continue learning">
         {d.learning.length ? (
@@ -302,6 +308,26 @@ export function Dashboard() {
           </>
         ) : <p className="muted">Your resume has no bullets yet. Add your experience so it can be scored.</p>)
           : <p className="muted">Upload a resume to tailor it to each job and build interview questions from your own experience.</p>}
+      </Card>
+
+      <Card id="dash-profiles" icon={<IdCard size={18} aria-hidden="true" />} title="Profiles"
+        action={<Go href="/profiles">{scores?.some((p) => p.has) ? "Improve profiles" : "Check your profiles"}</Go>}>
+        {scores === null ? <div className="skeleton" style={{ height: 44 }} aria-busy="true" /> : (
+          <ul className="dash-list" data-testid="dash-profile-scores">
+            {platformOrder(prof[0]?.region).map((pl) => {
+              const x = scores.find((y) => y.platform === pl);
+              return (
+                <li key={pl} className="dash-row">
+                  <Link className="dash-goal-text" href={`/profiles?p=${pl}`}>
+                    <span className="dash-goal-title">{platformLabel(pl)}</span>
+                    <span className="meta">{x?.has ? (x.score === null ? "Saved, checks not run" : "Profile score") : "Not added yet"}</span>
+                  </Link>
+                  {x?.has && x.score !== null && <span className="dash-score" aria-label={`${platformLabel(pl)} profile score ${x.score} of 100`}>{x.score}</span>}
+                </li>
+              );
+            })}
+          </ul>
+        )}
       </Card>
 
     </div>

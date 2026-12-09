@@ -18,6 +18,7 @@ import { runQuestionGen } from "@/lib/question-gen";
 import { runStoryDraft } from "@/lib/stories";
 import { runMockScore } from "@/lib/mock";
 import { runBrief } from "@/lib/brief";
+import { runPlatformImport, runRewrite } from "@/lib/platform-profiles";
 
 const boss = await getBoss();
 // WORKER_ROLE: render = only the sidecar queue (no LLM, no research; e.g. in Docker next to the animator); llm = everything
@@ -46,6 +47,8 @@ if (role !== "render") {
   await interactive<{ id: string }>("story-draft", (d) => runStoryDraft(d.id));
   await interactive<{ id: string }>("mock-score", (d) => runMockScore(d.id));
   await interactive<{ id: string }>("company-brief", (d) => runBrief(d.id));
+  await interactive<{ id: string }>("platform-import", (d) => runPlatformImport(d.id));
+  await interactive<{ id: string }>("profile-rewrite", (d) => runRewrite(d.id));
   await boss.work("job-search-daily", async () => dailyJobSearches()); // reruns daily searches, purges 45-day-old listings
   await boss.work("curated-sync", async () => syncCurated());
   await boss.work("media-gc", async () => { await sweepMedia(); }); // the app's media mount is read-only

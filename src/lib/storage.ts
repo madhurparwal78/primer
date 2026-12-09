@@ -101,6 +101,7 @@ export async function storageStats(user: { id: string; role: string }) {
  * column is missing here, so new features can't silently escape "Delete all my data".
  */
 export const USER_DATA_TABLES = [
+  "platform_profile_rewrites", "platform_profile_imports", "platform_profiles",
   "interactions", "mock_scorings", "mock_sessions", "story_drafts", "stories", "company_briefs", "apply_preps",
   "test_attempts", "question_gens", "interview_questions", "job_matches", "job_search_runs", "job_searches",
   "applications", "resume_versions", "tailor_jobs", "resume_imports", "deepdive_requests", "goals", "resumes",

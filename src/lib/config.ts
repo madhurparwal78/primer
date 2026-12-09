@@ -49,6 +49,7 @@ const Env = z.object({
   JOB_SEARCH_DAILY_CAP: z.coerce.number().int().default(30), // job search runs per user per 24h (no LLM)
   QUESTION_GEN_DAILY_CAP: z.coerce.number().int().default(5), // MCQ top-ups per user per 24h (1 LLM call each)
   APPLY_PREP_DAILY_CAP: z.coerce.number().int().default(10), // apply preps per user per 24h (2 LLM calls each)
+  PROFILE_REWRITE_DAILY_CAP: z.coerce.number().int().default(10), // platform profile rewrites per user per 24h (1 LLM call each)
   ENRICH_BATCH: opt.pipe(z.coerce.number<string | undefined>().int().positive().optional()), // default: 8 for ollama, else 20
 });
 export type Config = z.infer<typeof Env>;

@@ -26,6 +26,10 @@ export const REAP_STALE_JOBS_SQL = [
     WHERE status IN ('queued', 'running') AND updated_at < now() - interval '40 minutes'`,
   `UPDATE apply_preps SET status = 'failed', error = 'Couldn''t prepare this application right now. Try again in a few minutes.', error_detail = 'worker lost', updated_at = now()
     WHERE status IN ('queued', 'running') AND updated_at < now() - interval '40 minutes'`,
+  `UPDATE platform_profile_rewrites SET status = 'failed', error = 'Couldn''t write suggestions right now. Try again in a few minutes.', error_detail = 'worker lost', updated_at = now()
+    WHERE status IN ('queued', 'running') AND updated_at < now() - interval '40 minutes'`,
+  `UPDATE platform_profile_imports SET status = 'ready', text = NULL, warnings = warnings || 'Some text outside the known sections wasn''t read: check the draft before saving.'::text, updated_at = now()
+    WHERE status IN ('queued', 'running') AND updated_at < now() - interval '40 minutes'`,
 ];
 
 /**
@@ -34,7 +38,7 @@ export const REAP_STALE_JOBS_SQL = [
  * concurrency and their LLM calls jump ahead of background ones (llm.ts lanes). test/unit/queues.test.ts checks that
  * every queue name used in src is listed here.
  */
-export const INTERACTIVE_QUEUES = ["interview-questions", "mock-score", "story-draft", "company-brief", "apply-prep", "tailor", "question-gen", "resume-import"] as const;
+export const INTERACTIVE_QUEUES = ["interview-questions", "mock-score", "story-draft", "company-brief", "apply-prep", "tailor", "question-gen", "resume-import", "platform-import", "profile-rewrite"] as const;
 export const BACKGROUND_QUEUES = [
   "research", "deepdive", "animate", "render", "media-gc", "job-search", "job-search-daily", "curated-sync", "youtube-purge",
 ] as const;

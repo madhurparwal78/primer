@@ -502,3 +502,37 @@ export interface ResumeChecks {
   empty?: true;        // no resume (or nothing in it) yet: every check is empty and `message` says what to do
   message?: string;
 }
+
+// --- P1: platform profiles ---
+
+export type Platform = "linkedin" | "indeed" | "naukri";
+
+/** platform_profiles.data: the user's own profile on a job platform (typed, imported from LinkedIn's PDF, or pasted). PRIVATE. */
+export interface PlatformProfile {
+  platform: Platform;
+  headline: string;              // LinkedIn headline / Naukri resume headline / Indeed job title
+  about: string;                 // LinkedIn About / Naukri profile summary / Indeed summary
+  experience: { title: string; company: string; dates: string; description: string }[];
+  skills: string[];              // display order
+  location: string;
+  openToWork: boolean | null;    // LinkedIn Open to Work / Indeed Ready to work; null = not set
+  extras: Record<string, string>; // naukri: currentCtc, expectedCtc, noticePeriod, preferredLocations; linkedin: customUrl, featured, photo; indeed: searchable
+  updatedAt: string;             // ISO
+}
+
+/** GET /api/platform-profiles/[platform]/checks: deterministic (no LLM). `why` cites a rule id from docs/PLATFORM-PROFILES.md. */
+export interface PlatformChecks {
+  score: number;                 // 0-100: pass 1, warn 0.5, fail 0, averaged
+  items: { id: string; label: string; status: "pass" | "warn" | "fail"; why: string; fix: string }[];
+  searchKeywords: { term: string; inProfile: boolean; where: string[] }[];
+  consistency: { field: string; resume: string; profile: string; issue: string }[];
+}
+
+/** Worker result: grounded rewrite suggestions; never adds a skill, number or name the resume/profile doesn't have. */
+export interface PlatformRewrite {
+  headlines: string[];           // 3 variants within the platform limit
+  about: string;
+  experience: { index: number; before: string; after: string }[];
+  skills: { add: string[]; reorder: string[] };
+  naukri?: { resumeHeadline: string; keySkills: string[]; profileSummary: string };
+}

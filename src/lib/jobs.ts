@@ -9,7 +9,7 @@ export const ENQUEUE_FAILED = "enqueue failed";
  * (a retry would re-spend the LLM call). A failed enqueue marks the row failed with `failMsg`.
  */
 export async function cappedJob(opts: {
-  userId: string; table: "tailor_jobs" | "resume_imports" | "job_search_runs" | "apply_preps" | "question_gens"; cap: number; queue: string; failMsg: string;
+  userId: string; table: "tailor_jobs" | "resume_imports" | "job_search_runs" | "apply_preps" | "question_gens" | "platform_profile_imports" | "platform_profile_rewrites"; cap: number; queue: string; failMsg: string;
   insert: (c: PoolClient) => Promise<string>;
 }): Promise<{ id: string } | "daily_limit"> {
   const client = await pool.connect();
