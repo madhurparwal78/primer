@@ -30,7 +30,7 @@ describe("mock rubric per round", () => {
       betterAnswer: "Start with the write path: hash the URL and store it in Cassandra keyed by the short code. Put Redis in front for hot reads. At Netflix I built this.", followUp: null };
     const r = buildRubric(out, "Acme Engineer Kafka", false, "system_design");
     expect(r.rubric).toMatchObject({ structure: 5, specifics: 5, metrics: 4, relevance: 5, communication: 4, dimensions: dimensionsOf("system_design") });
-    expect(r.rubric.total).toBe(90);
+    expect(r.rubric.total).toBe(92);
     expect(r.rubric.betterAnswer).toMatch(/Cassandra.*Redis/);
     expect(r.rubric.betterAnswer).not.toMatch(/Netflix/); // first-person claims stay grounded
   });

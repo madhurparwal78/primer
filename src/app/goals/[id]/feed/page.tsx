@@ -5,18 +5,21 @@ import { memo, useCallback, useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useParams, useSearchParams } from "next/navigation";
-import { Bookmark, BookOpen, Check, Code, ExternalLink, Flag, Heart, MoreHorizontal, PartyPopper, RotateCcw, X } from "lucide-react";
+import { Bookmark, BookOpen, Check, ChevronDown, ChevronUp, Code, ExternalLink, Flag, Heart, MoreHorizontal, PartyPopper, RefreshCw, RotateCcw, X } from "lucide-react";
 import type { Animation, CardRole, FeedCandidate, FeedCard } from "@/lib/types";
 import { FlowChart, FlowDialogButton } from "@/components/flow-diagram";
 import { sourceLabel } from "@/components/source-label";
 import { clean, cleanAll } from "@/components/text";
+import { friendlyError } from "@/components/format";
+import { httpHref } from "@/lib/safe-url";
 import { goalKind, readQuestion } from "@/components/careers";
 import { QuestionCard } from "@/components/question-card";
 import { matchSim, type SimId } from "@/components/sims/logic";
 import { Sim } from "@/components/sims/sims";
 
-type Kind = "view" | "like" | "unlike" | "save" | "unsave" | "skip" | "report" | "got_it" | "not_yet";
+type Kind = "view" | "like" | "unlike" | "save" | "unsave" | "skip" | "got_it" | "not_yet";
 type Post = (itemId: string, kind: Kind, dwellMs?: number) => void;
+type Patch = (itemId: string, p: { liked?: boolean; saved?: boolean } | null) => void;
 // Backend fields that may not be present on older rows or before the backend change lands.
 type Item = FeedCandidate & { role?: CardRole | null; keyPoints?: unknown; flow?: unknown; liked?: unknown; saved?: unknown };
 type Reason = "empty" | "all_seen" | "none_fresh";
@@ -48,6 +51,25 @@ function withSims(cards: Card[]): Card[] {
   return out;
 }
 const firstSentence = (s: string) => (s.match(/^.*?[.!?](?=\s|$)/)?.[0] ?? s).trim();
+const twoSentences = (s: string) => (s.match(/^(?:.*?[.!?](?=\s|$)){1,2}/)?.[0] ?? s).trim();
+// Curated-list summaries can open with the list's heading path ("Tools > Editors > ..."); drop it.
+const noBreadcrumb = (s: string) => s.replace(/^(?:[^>.!?\n]{1,60}\s>\s){2,}/, "").trim();
+const hostOf = (url: string) => { try { return new URL(url).hostname.replace(/^www\./, ""); } catch { return ""; } };
+
+// The loaded deck survives leaving the page (Deeper, back) within one tab: cards, position, answers. 6h, then refetch.
+type Saved = { cards: Card[]; index: number; memory: [string, unknown][]; viewed: string[]; reason: Reason | null; savedAt: number };
+const TTL = 6 * 3600_000;
+const deckKey = (goalId: string, query: string) => `primer:feed:${goalId}:${query || "all"}`;
+const readDeck = (key: string): Saved | null => {
+  try {
+    const d = JSON.parse(sessionStorage.getItem(key) ?? "null") as Saved | null;
+    return d && Array.isArray(d.cards) && Date.now() - d.savedAt < TTL ? d : null;
+  } catch { return null; }
+};
+const smooth = (): ScrollBehavior => (matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth");
+const forgetDeck = (key: string) => { try { sessionStorage.removeItem(key); } catch { /* private mode */ } };
+const REASONS = [["wrong", "Wrong or misleading"], ["broken_link", "Broken link"], ["off_topic", "Off-topic for this goal"],
+  ["thin", "Too thin to learn from"], ["other", "Other"]] as const;
 
 export default function FeedPage() {
   const { id: goalId } = useParams<{ id: string }>();
@@ -60,6 +82,7 @@ export default function FeedPage() {
   const [goalTitle, setGoalTitle] = useState("");
   const [hiring, setHiring] = useState(false);
   const [cards, setCards] = useState<Card[] | null>(null);
+  const [cardsKey, setCardsKey] = useState("");
   const [failed, setFailed] = useState(false);
   const [current, setCurrent] = useState(0);
   const [viewed, setViewed] = useState(0);
@@ -97,15 +120,83 @@ export default function FeedPage() {
       }).catch(() => {});
   }, [goalId]);
 
+  const key = deckKey(goalId, query);
+  const savedAt = useRef(0);
+  const restoreTo = useRef(-1);
   const load = useCallback(() => {
     setFailed(false);
+    const d = readDeck(key);
+    if (d) {
+      memory.clear();
+      d.memory.forEach(([k, v]) => memory.set(k, v));
+      viewedIds.current = new Set(d.viewed);
+      setViewed(d.viewed.length);
+      setQuizzed(d.memory.filter(([k]) => k.startsWith("quiz:")).length);
+      savedAt.current = d.savedAt;
+      restoreTo.current = d.index;
+      setCurrent(d.index);
+      setReason(d.reason);
+      setCards(d.cards);
+      setCardsKey(key);
+      return;
+    }
+    rootRef.current?.scrollTo({ top: 0 });
     setCards(null);
     fetch(`/api/goals/${goalId}/feed${query ? `?${query}` : ""}`)
       .then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
-      .then((d: { cards?: Card[]; reason?: Reason }) => { setReason(d.reason ?? null); setCards(Array.isArray(d.cards) ? withSims(d.cards) : []); })
+      .then((d: { cards?: Card[]; reason?: Reason }) => {
+        savedAt.current = Date.now();
+        setCurrent(0);
+        setReason(d.reason ?? null);
+        setCards(Array.isArray(d.cards) ? withSims(d.cards) : []);
+        setCardsKey(key);
+      })
       .catch(() => setFailed(true));
-  }, [goalId, query]);
+  }, [goalId, query, key, memory]);
   useEffect(load, [load]);
+  const refresh = useCallback(() => {
+    forgetDeck(key);
+    memory.clear();
+    viewedIds.current = new Set();
+    setViewed(0);
+    setQuizzed(0);
+    load();
+  }, [key, memory, load]);
+  // Links that should start a fresh deck: same URL just refetches in place (Next keeps the page mounted).
+  const freshLink = (q: string) => (e: React.MouseEvent) => {
+    if (q === query) { e.preventDefault(); refresh(); } else forgetDeck(deckKey(goalId, q));
+  };
+
+  // Persist on every move, and on leaving (Deeper, back) so like/save and answers made since are kept.
+  // Only under the key the deck was loaded for: after a filter change the old deck is still on screen until the new one lands.
+  const deck = useRef({ cards, current, reason, key: cardsKey });
+  deck.current = { cards, current, reason, key: cardsKey };
+  const persist = useCallback(() => {
+    const { cards: cs, current: index, reason: why } = deck.current;
+    if (deck.current.key !== key || !cs?.some((c) => c.kind === "item" || c.kind === "animation" || c.kind === "question")) return;
+    const d: Saved = { cards: cs, index, memory: [...memory], viewed: [...viewedIds.current], reason: why, savedAt: savedAt.current };
+    try { sessionStorage.setItem(key, JSON.stringify(d)); } catch { /* quota or private mode */ }
+  }, [key, memory]);
+  useEffect(persist, [persist, cards, current]);
+  useEffect(() => persist, [persist]);
+  useEffect(() => {
+    window.addEventListener("pagehide", persist);
+    return () => window.removeEventListener("pagehide", persist);
+  }, [persist]);
+  // Rail state is read from the item on (re)mount, so like/save write through to the card; null drops a reported card.
+  const patch: Patch = useCallback((itemId, p) => {
+    if (!p) { setCards((cs) => cs && cs.filter((c) => c.kind !== "item" || c.item.id !== itemId)); return; }
+    for (const c of deck.current.cards ?? []) if (c.kind === "item" && c.item.id === itemId) Object.assign(c.item, p);
+    persist();
+  }, [persist]);
+
+  // A restored deck opens on the card the reader left; runs before the observer below so it reports that card.
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root || !cards || restoreTo.current < 0) return;
+    root.scrollTo({ top: restoreTo.current * root.clientHeight });
+    restoreTo.current = -1;
+  }, [cards]);
 
   // Track dwell per card: 3s on screen records the view; leaving within 2s without interacting records `skip`.
   useEffect(() => {
@@ -158,28 +249,31 @@ export default function FeedPage() {
 
   // j/k, arrows, Page Up/Down and Space move one card; Home/End jump to the first/last card. Cards scroll internally,
   // so native keys would stay inside one. Ignored while typing, in a dialog, or (for Space) on a focused control.
+  // One card up or down; the Previous/Next buttons share it with the keys.
+  const step = useCallback((d: number) => {
+    const root = rootRef.current;
+    root?.scrollBy({ top: d * root.clientHeight, behavior: smooth() });
+  }, []);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement;
       if (e.metaKey || e.ctrlKey || e.altKey || t.closest("input, textarea, select, dialog[open], [popover]")) return;
       if (e.key === " " && t.closest("button, a, summary, [role=button]")) return;
-      const root = rootRef.current;
-      if (!root) return;
-      const behavior: ScrollBehavior = matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
       if (e.key === "Home" || e.key === "End") {
         e.preventDefault();
-        root.scrollTo({ top: e.key === "Home" ? 0 : root.scrollHeight, behavior });
+        const root = rootRef.current;
+        root?.scrollTo({ top: e.key === "Home" ? 0 : root.scrollHeight, behavior: smooth() });
         return;
       }
       const d = ["j", "ArrowDown", "PageDown"].includes(e.key) || (e.key === " " && !e.shiftKey) ? 1
         : ["k", "ArrowUp", "PageUp"].includes(e.key) || (e.key === " " && e.shiftKey) ? -1 : 0;
       if (!d) return;
       e.preventDefault();
-      root.scrollBy({ top: d * root.clientHeight, behavior });
+      step(d);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [step]);
 
   const back = <Link className="btn" href={`/goals/${goalId}`}>Back to goal</Link>;
   const filterChip = (topic || fresh) && (
@@ -207,16 +301,18 @@ export default function FeedPage() {
         <div className="empty">
           <title>{`${goalTitle || "Feed"} · Feed`}</title>
           <h1>{topic ? `Nothing new in “${topic}”` : fresh || reason === "none_fresh" ? "No new cards published this month"
-            : reason === "empty" ? "No cards yet" : review ? "Nothing to review yet" : "You are all caught up"}</h1>
+            : reason === "empty" ? "No cards yet" : review ? "Nothing to review yet" : "No unseen cards right now"}</h1>
           <p className="muted">
             {reason === "empty" ? "Research is still preparing cards for this goal, or found nothing yet. Check the goal page."
-              : topic || fresh || reason === "none_fresh" ? "Every card here is already seen, or nothing new was published. Try the full feed, or research more."
-              : "You have seen everything collected for this goal so far. Review what you have seen, research more, or come back tomorrow."}
+              : topic || fresh || reason === "none_fresh" ? "You have viewed every card here, or nothing new was published. Try the full feed, or research more."
+              : review ? "Cards you view show up here to review later."
+              : "Cards you have viewed don't come back to the feed. Refresh to check for new ones, review what you have seen, or research more."}
           </p>
           {filterChip}
           <div className="row">
-            {(topic || fresh) && <Link className="btn primary" href={`/goals/${goalId}/feed`}>Open full feed</Link>}
-            {reason !== "empty" && !review && <Link className="btn" href={`/goals/${goalId}/feed?review=1`} data-testid="review-btn"><RotateCcw size={16} aria-hidden="true" /> Review again</Link>}
+            {(topic || fresh) && <Link className="btn primary" href={`/goals/${goalId}/feed`} onClick={freshLink("")}>Open full feed</Link>}
+            {reason !== "empty" && !review && <Link className="btn" href={`/goals/${goalId}/feed?review=1`} onClick={freshLink("review=1")} data-testid="review-btn"><RotateCcw size={16} aria-hidden="true" /> Review again</Link>}
+            <button className="btn" onClick={refresh} data-testid="feed-refresh"><RefreshCw size={16} aria-hidden="true" /> Refresh</button>
             {back}
           </div>
         </div>
@@ -240,6 +336,9 @@ export default function FeedPage() {
           <Link className="icon-btn" href={`/goals/${goalId}`} aria-label="Close and go back to goal"><X size={22} aria-hidden="true" /></Link>
           {filterChip}
           <span className="meta" aria-label={`Card ${current + 1} of ${total}`}>{current + 1} / {total}</span>
+          <button className="icon-btn" data-testid="feed-refresh" onClick={refresh} aria-label="Refresh feed" title="Refresh feed">
+            <RefreshCw size={20} aria-hidden="true" />
+          </button>
         </nav>
         <QaThrow />
         <title>{`${goalTitle || "Feed"} · Feed`}</title>
@@ -251,7 +350,7 @@ export default function FeedPage() {
           Math.abs(i - current) > WINDOW ? (
             <div key={`slot-${i}`} data-idx={i} className="card card-slot" aria-hidden="true" />
           ) : c.kind === "item" ? (
-            <ItemCard key={c.item.id} idx={i} item={c.item as Item} post={post} goalId={goalId} deepReady={deepReady.has(c.item.id)} near={Math.abs(i - current) <= 1} memory={memory} />
+            <ItemCard key={c.item.id} idx={i} item={c.item as Item} post={post} patch={patch} goalId={goalId} deepReady={deepReady.has(c.item.id)} near={Math.abs(i - current) <= 1} memory={memory} />
           ) : c.kind === "quiz" ? (
             <QuizCard key={c.quizId} idx={i} card={c} goalId={goalId} onAnswered={onAnswered} memory={memory} />
           ) : c.kind === "question" ? (
@@ -269,31 +368,36 @@ export default function FeedPage() {
                   <div><strong>{viewed}</strong><span>{viewed === 1 ? "card" : "cards"}</span></div>
                   <div><strong>{quizzed}</strong><span>{quizzed === 1 ? "check" : "checks"}</span></div>
                 </div>
-                <p className="muted">The feed stops here on purpose. Short sessions on separate days stick better than one long scroll.</p>
+                <p className="muted">That was every card in this session. It stops here on purpose: short sessions on separate days stick better than one long scroll.</p>
                 <div className="row">
                   <Link className="btn primary xl" href={`/goals/${goalId}`}>Back to goal</Link>
-                  <Link className="btn xl" href={`/goals/${goalId}/feed?review=1`} data-testid="review-btn"><RotateCcw size={18} aria-hidden="true" /> Review again</Link>
+                  <Link className="btn xl" href={`/goals/${goalId}/feed?review=1`} onClick={freshLink("review=1")} data-testid="review-btn"><RotateCcw size={18} aria-hidden="true" /> Review again</Link>
+                  <button className="btn xl" onClick={refresh} data-testid="end-refresh"><RefreshCw size={18} aria-hidden="true" /> New session</button>
                 </div>
               </div>
             </section>
           ),
         )}
       </div>
+      <div className="feed-step" role="group" aria-label="Move between cards">
+        <button className="rail-btn" data-testid="prev-card" aria-label="Previous card" disabled={current === 0} onClick={() => step(-1)}>
+          <ChevronUp size={24} aria-hidden="true" />
+        </button>
+        <button className="rail-btn" data-testid="next-card" aria-label="Next card" disabled={current >= total - 1} onClick={() => step(1)}>
+          <ChevronDown size={24} aria-hidden="true" />
+        </button>
+      </div>
     </>
   );
 }
 
-function Rail({ item, post, goalId, deepReady }: { item: Item; post: Post; goalId: string; deepReady: boolean }) {
+function Rail({ item, post, patch, goalId, deepReady, resource }: { item: Item; post: Post; patch: Patch; goalId: string; deepReady: boolean; resource: boolean }) {
   const [liked, setLiked] = useState(item.liked === true);
   const [saved, setSaved] = useState(item.saved === true);
-  const toggleLike = () => { const v = !liked; setLiked(v); post(item.id, v ? "like" : "unlike"); };
-  const toggleSave = () => { const v = !saved; setSaved(v); post(item.id, v ? "save" : "unsave"); };
-  const [done, setDone] = useState<Partial<Record<Kind, boolean>>>({});
-  const act = (kind: Kind) => {
-    if (done[kind]) return;
-    setDone((d) => ({ ...d, [kind]: true }));
-    post(item.id, kind);
-  };
+  const toggleLike = () => { const v = !liked; setLiked(v); patch(item.id, { liked: v }); post(item.id, v ? "like" : "unlike"); };
+  const toggleSave = () => { const v = !saved; setSaved(v); patch(item.id, { saved: v }); post(item.id, v ? "save" : "unsave"); };
+  const report = useRef<HTMLDialogElement>(null);
+  const href = httpHref(item.url);
   const menu = `more-${item.id}`;
   return (
     <div className="rail" role="toolbar" aria-label="Card actions" aria-orientation="vertical">
@@ -301,7 +405,8 @@ function Rail({ item, post, goalId, deepReady }: { item: Item; post: Post; goalI
         <Heart size={24} aria-hidden="true" fill={liked ? "currentColor" : "none"} /><span>{liked ? "Liked" : "Like"}</span>
       </button>
       <button className="rail-btn" data-testid="save-btn" aria-pressed={saved} onClick={toggleSave}>
-        <Bookmark size={24} aria-hidden="true" fill={saved ? "currentColor" : "none"} /><span>{saved ? "Saved" : "Save"}</span>
+        <Bookmark size={24} aria-hidden="true" fill={saved ? "currentColor" : "none"} />
+        <span>{resource ? (saved ? "On your Board" : "Explore later") : saved ? "Saved" : "Save"}</span>
       </button>
       <Link className="rail-btn" data-testid="go-deeper-btn" onClick={() => post(item.id, "view")} data-ready={deepReady ? "true" : undefined} href={`/learn/${item.id}?goal=${goalId}`}
         aria-label={deepReady ? "Go deeper: article ready" : "Go deeper"}>
@@ -312,20 +417,89 @@ function Rail({ item, post, goalId, deepReady }: { item: Item; post: Post; goalI
         <MoreHorizontal size={24} aria-hidden="true" /><span>More</span>
       </button>
       <div id={menu} popover="auto" className="menu rail-menu">
-        <a className="menu-item" data-testid="source-btn" href={item.url} target="_blank" rel="noopener noreferrer"
-          onClick={(e) => { post(item.id, "view"); (e.currentTarget.closest("[popover]") as HTMLElement | null)?.hidePopover?.(); }}>
-          <ExternalLink size={18} aria-hidden="true" /><span className="menu-text"><strong>Open original</strong><small>{sourceLabel(item)}</small></span>
-        </a>
-        <button className="menu-item" data-testid="report-btn" disabled={!!done.report} onClick={() => act("report")}>
-          <Flag size={18} aria-hidden="true" /><span className="menu-text"><strong>{done.report ? "Reported" : "Report"}</strong><small>Wrong, broken or off-topic</small></span>
+        {href && (
+          <a className="menu-item" data-testid="source-btn" href={href} target="_blank" rel="noopener noreferrer"
+            onClick={(e) => { post(item.id, "view"); (e.currentTarget.closest("[popover]") as HTMLElement | null)?.hidePopover?.(); }}>
+            <ExternalLink size={18} aria-hidden="true" /><span className="menu-text"><strong>Open original</strong><small>{sourceLabel(item)}</small></span>
+          </a>
+        )}
+        <button className="menu-item" data-testid="report-btn"
+          onClick={(e) => { (e.currentTarget.closest("[popover]") as HTMLElement | null)?.hidePopover?.(); report.current?.showModal(); }}>
+          <Flag size={18} aria-hidden="true" /><span className="menu-text"><strong>Report</strong><small>Wrong, broken or off-topic</small></span>
         </button>
       </div>
+      <ReportDialog ref={report} item={item} goalId={goalId} onReported={() => patch(item.id, null)} />
     </div>
   );
 }
 
-const ItemCard = memo(function ItemCard({ item, idx, post, goalId, deepReady, near, memory }: {
-  item: Item; idx: number; post: Post; goalId: string; deepReady: boolean; near: boolean; memory: Memory;
+function ReportDialog({ ref, item, goalId, onReported }: {
+  ref: React.RefObject<HTMLDialogElement | null>; item: Item; goalId: string; onReported: () => void;
+}) {
+  const [reason, setReason] = useState("");
+  const [note, setNote] = useState("");
+  const [state, setState] = useState<"idle" | "sending" | "done" | "error">("idle");
+  const [error, setError] = useState("");
+  const h = `report-h-${item.id}`;
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!reason || state === "sending") return;
+    setState("sending");
+    try {
+      const r = await fetch("/api/reports", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ goalId, itemId: item.id, reason, ...(note.trim() ? { note: note.trim() } : {}) }),
+      });
+      if (!r.ok) throw new Error(friendlyError(((await r.json().catch(() => ({}))) as { error?: unknown }).error, ""));
+      // Closed mid-request (Escape) or scrolled away: drop the card now. Otherwise confirm first; closing drops it.
+      if (!ref.current?.open) { onReported(); return; }
+      setState("done");
+      setTimeout(() => ref.current?.close(), 1500);
+    } catch (err) {
+      setError((err as Error).message || "The report did not send. Try again.");
+      setState("error");
+    }
+  }
+  return (
+    <dialog ref={ref} className="sheet report-dialog" aria-labelledby={h} data-testid="report-dialog"
+      onClose={() => { if (state === "done") onReported(); }}>
+      {state === "done" ? (
+        <div className="report-done">
+          <p role="status" data-testid="report-done"><Check size={18} aria-hidden="true" /> Reported. You won&apos;t see this card again.</p>
+          <button className="btn" onClick={() => ref.current?.close()} autoFocus>Close</button>
+        </div>
+      ) : (
+        <form onSubmit={submit}>
+          <h2 id={h}>Report this card</h2>
+          <p className="muted report-title">{clean(item.title)}</p>
+          <fieldset className="report-reasons">
+            <legend>What is wrong with it?</legend>
+            {REASONS.map(([id, label]) => (
+              <label key={id} className="report-reason">
+                <input type="radio" name={`reason-${item.id}`} value={id} checked={reason === id} onChange={() => setReason(id)} required /> {label}
+              </label>
+            ))}
+          </fieldset>
+          <label className="report-note">
+            <span>Note (optional)</span>
+            <textarea value={note} onChange={(e) => setNote(e.target.value)} maxLength={500} rows={3} data-testid="report-note" />
+            <small className="meta">{note.length}/500</small>
+          </label>
+          {state === "error" && <p className="error" role="alert">{error}</p>}
+          <div className="row">
+            <button className="btn primary" type="submit" data-testid="report-submit" disabled={!reason || state === "sending"}>
+              {state === "sending" ? "Sending…" : "Submit"}
+            </button>
+            <button className="btn" type="button" onClick={() => ref.current?.close()}>Cancel</button>
+          </div>
+        </form>
+      )}
+    </dialog>
+  );
+}
+
+const ItemCard = memo(function ItemCard({ item, idx, post, patch, goalId, deepReady, near, memory }: {
+  item: Item; idx: number; post: Post; patch: Patch; goalId: string; deepReady: boolean; near: boolean; memory: Memory;
 }) {
   const points = strings(item.keyPoints, 4);
   const flow = strings(item.flow, 6);
@@ -370,23 +544,51 @@ const ItemCard = memo(function ItemCard({ item, idx, post, goalId, deepReady, ne
             <div className="row"><FlowDialogButton steps={flow} title={title} id={item.id} /></div>
             <Lesson memory={memory} itemId={item.id} points={[]} summary="" post={post} />
           </>
+        ) : isResource ? (
+          <ResourcePreview item={item} title={title} points={points.slice(0, 3)} post={post} />
         ) : (
           <>
-            {isResource && <p className="kicker">Explore later</p>}
-            <h2 id={`t-${item.id}`} className={keyIdea && !isResource ? "card-title small" : "card-title"}>{title}</h2>
-            {keyIdea && !isResource && <p className="key-idea">{keyIdea}</p>}
+            <h2 id={`t-${item.id}`} className={keyIdea ? "card-title small" : "card-title"}>{title}</h2>
+            {keyIdea && <p className="key-idea">{keyIdea}</p>}
             {learn && <p className="card-sub"><Check size={16} aria-hidden="true" /> {learn}</p>}
             {flow.length >= 2 && <div className="row"><FlowDialogButton steps={flow} title={title} id={item.id} /></div>}
-            {(points.length > 0 || !isResource) && (
-              <Lesson memory={memory} itemId={item.id} points={points} summary={points.length ? "" : keyIdea ? "" : summary} post={post} />
-            )}
+            <Lesson memory={memory} itemId={item.id} points={points} summary={points.length || keyIdea ? "" : summary} post={post} />
           </>
         )}
       </div>
-      <Rail item={item} post={post} goalId={goalId} deepReady={deepReady} />
+      <Rail item={item} post={post} patch={patch} goalId={goalId} deepReady={deepReady} resource={isResource} />
     </article>
   );
 });
+
+// A link worth opening later: enough of a preview to decide, then the source.
+function ResourcePreview({ item, title, points, post }: { item: Item; title: string; points: string[]; post: Post }) {
+  const desc = [clean(item.about), clean(item.summary)].map(noBreadcrumb)
+    .filter((t) => t && t !== title && !/^curated list:/i.test(t))
+    .sort((a, b) => b.length - a.length)[0];
+  const learn = clean(item.learn);
+  const href = httpHref(item.url);
+  // The page it links to, not "Curated list": its host, else the list's repo.
+  const where = (href && hostOf(href)) || (item.source.startsWith("github:") ? item.source.slice(7) : sourceLabel(item));
+  return (
+    <div className="resource-preview">
+      <h2 id={`t-${item.id}`} className="card-title">{title}</h2>
+      {desc && <p className="card-summary">{twoSentences(desc)}</p>}
+      {learn && (
+        <div className="resource-get">
+          <p className="kicker">What you&apos;ll get</p>
+          <p>{learn}</p>
+        </div>
+      )}
+      {points.length > 0 && <ul className="resource-points">{points.map((p, i) => <li key={i}>{p}</li>)}</ul>}
+      {href ? (
+        <a className="resource-src" href={href} target="_blank" rel="noopener noreferrer" onClick={() => post(item.id, "view")}>
+          {where} <ExternalLink size={14} aria-hidden="true" /><span className="sr-only"> (opens in a new tab)</span>
+        </a>
+      ) : <p className="muted">{where}</p>}
+    </div>
+  );
+}
 
 // A hands-on exercise hosted elsewhere: open it in a new tab, then mark it done here (a got_it).
 function Practice({ item, title, post, memory }: { item: Item; title: string; post: Post; memory: Memory }) {

@@ -1,3 +1,4 @@
+import "@/lib/env-clean";
 import { q } from "@/lib/db";
 import { getBoss, INTERACTIVE_QUEUES, REAP_STALE_DEEPDIVES_SQL, REAP_STALE_RUNS_SQL } from "@/lib/research/enqueue";
 import { llmLane } from "@/lib/llm";

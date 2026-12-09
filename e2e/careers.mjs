@@ -106,7 +106,7 @@ try {
     await shot(page, "tailor-running-412");
 
     // 3. Jobs board (no LLM): add two, move one, delete one; phone then desktop.
-    await page.goto(`${BASE}/jobs`);
+    await page.goto(`${BASE}/jobs?tab=tracker`);
     for (const [company, role] of [["Globex", "Backend Engineer"], ["Initech", "Platform Engineer"]]) {
       await page.getByTestId("jobs-add").click();
       await page.getByTestId("job-company").fill(company);
@@ -127,7 +127,7 @@ try {
 
   if (PHASE === "setup" || PHASE === "jobsdesk") {
     const desk = await newPage("desk");
-    await desk.goto(`${BASE}/jobs`);
+    await desk.goto(`${BASE}/jobs?tab=tracker`);
     await desk.getByTestId("job-card").first().waitFor();
     await audit(desk, "jobs 1280");
     await shot(desk, "jobs-1280");
@@ -234,7 +234,7 @@ try {
     await desk.pdf?.({ path: "/tmp/primer8-version.pdf" }).catch(() => {});
     ok(!(await desk.getByTestId("viewing-version").isVisible()) && await desk.getByTestId("resume-preview").isVisible(), "print shows only the version sheet");
     await desk.emulateMedia({ media: "screen" });
-    await desk.goto(`${BASE}/jobs`);
+    await desk.goto(`${BASE}/jobs?tab=tracker`);
     await desk.getByTestId("job-card").first().waitFor();
     await shot(desk, "jobs-linked-1280");
   }

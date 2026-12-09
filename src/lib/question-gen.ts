@@ -64,7 +64,7 @@ export const questionGenJob = defineJob<{ goal_id: string }>({
       `SELECT ci.id, ci.title, concat_ws(' ', ci.summary, array_to_string(ci.key_points, ' ')) AS text,
               ($3 AND (coalesce(gi.topic, '') ~* $4 OR ci.title ~* $4)) AS fundamentals
          FROM goal_items gi JOIN content_items ci ON ci.id = gi.item_id
-        WHERE gi.goal_id = $1 AND length(ci.summary) >= 80 AND NOT EXISTS (SELECT 1 FROM quiz_questions qq WHERE qq.item_id = ci.id)
+        WHERE gi.goal_id = $1 AND ci.hidden_at IS NULL AND length(ci.summary) >= 80 AND NOT EXISTS (SELECT 1 FROM quiz_questions qq WHERE qq.item_id = ci.id)
         ORDER BY 4 DESC, gi.relevance DESC, ci.id LIMIT $2`, [job.goal_id, MAX_NEW, hiring, PG_FUNDAMENTALS]);
     let added = 0;
     if (items.length) {

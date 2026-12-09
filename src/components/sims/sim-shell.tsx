@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useState, type InputHTMLAttributes, type ReactNode } from "react";
 import { Lock, Pause, Play, RotateCcw, StepForward } from "lucide-react";
 import { useReducedMotion } from "../use-reduced-motion";
 
@@ -54,8 +54,7 @@ export function SimShell({ title, question, guess, frames, tickMs, render, actua
           <input type="range" min={guess.min} max={guess.max} step={guess.step ?? 1} value={value} disabled={locked}
             aria-label={`${guess.label} (slider)`} onChange={(e) => setValue(Number(e.target.value))} />
           <span className="sim-guess-num">
-            <input id={gid} type="number" inputMode="decimal" min={guess.min} max={guess.max} step={guess.step ?? 1} value={value} disabled={locked}
-              onChange={(e) => setValue(Math.min(guess.max, Math.max(guess.min, Number(e.target.value) || 0)))} />
+            <NumInput id={gid} inputMode="decimal" min={guess.min} max={guess.max} step={guess.step ?? 1} value={value} disabled={locked} onChange={setValue} />
             {unit && <span aria-hidden="true">{unit}</span>}
           </span>
         </div>
@@ -103,16 +102,25 @@ export function SimShell({ title, question, guess, frames, tickMs, render, actua
   );
 }
 
-/** A labelled number input: applies in-range values as typed, clamps the rest when focus leaves. */
-export function NumField({ label, value, min, max, step = 1, onChange }: { label: string; value: number; min: number; max: number; step?: number; onChange: (n: number) => void }) {
+type NumProps = { value: number; min: number; max: number; step?: number; onChange: (n: number) => void };
+
+/** A number input that keeps the raw text while typing: applies in-range values as typed, clamps the rest when focus leaves. */
+function NumInput({ value, min, max, step = 1, onChange, ...rest }: NumProps & Omit<InputHTMLAttributes<HTMLInputElement>, keyof NumProps | "type">) {
   const [text, setText] = useState(String(value));
   useEffect(() => setText(String(value)), [value]);
   return (
+    <input type="number" inputMode="numeric" {...rest} min={min} max={max} step={step} value={text}
+      onChange={(e) => { setText(e.target.value); const n = Number(e.target.value); if (e.target.value !== "" && n >= min && n <= max) onChange(n); }}
+      onBlur={() => { const n = Number(text); const c = Number.isFinite(n) && text !== "" ? Math.min(max, Math.max(min, n)) : value; onChange(c); setText(String(c)); }} />
+  );
+}
+
+/** A labelled number input (see NumInput). */
+export function NumField({ label, ...props }: NumProps & { label: string }) {
+  return (
     <label className="field">
-      <span>{label} <span className="muted">({min} to {max})</span></span>
-      <input type="number" inputMode="numeric" min={min} max={max} step={step} value={text}
-        onChange={(e) => { setText(e.target.value); const n = Number(e.target.value); if (e.target.value !== "" && n >= min && n <= max) onChange(n); }}
-        onBlur={() => { const n = Number(text); const c = Number.isFinite(n) && text !== "" ? Math.min(max, Math.max(min, n)) : value; onChange(c); setText(String(c)); }} />
+      <span>{label} <span className="muted">({props.min} to {props.max})</span></span>
+      <NumInput {...props} />
     </label>
   );
 }

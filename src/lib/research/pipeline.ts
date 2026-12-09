@@ -287,9 +287,10 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
       await client.query("SET LOCAL enable_indexscan = off");
       for (const t of topics) {
         const { rows } = await client.query<{ id: string; sim: number; lex: boolean; text: string }>(
-          `SELECT id, 1 - (embedding <=> $1::vector) AS sim, title || ' ' || coalesce(summary, '') AS text,
+          `SELECT id, 1 - (embedding <=> $1::vector) AS sim,
+                  title || ' ' || coalesce(summary, '') || CASE WHEN curated AND type = 'resource' THEN ' ' || coalesce(topic, '') ELSE '' END AS text,
                   search_tsv @@ replace(plainto_tsquery('english', $2)::text, '&', '|')::tsquery AS lex
-             FROM content_items WHERE embedding IS NOT NULL
+             FROM content_items WHERE embedding IS NOT NULL AND hidden_at IS NULL
             ORDER BY embedding <=> $1::vector, canonical_url LIMIT $3`,
           [toVec(t.embedding!), topicText(t), REL.LIBRARY_K],
         );

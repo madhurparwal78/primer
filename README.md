@@ -98,6 +98,8 @@ ollama pull qwen3:4b            # if LLM_PROVIDER=ollama
 docker compose --profile app up --build                    # db + app + worker on http://localhost:3000
 ```
 
+After editing `.env`, run `docker compose up -d <service>` (e.g. `app worker`); `docker compose restart` keeps the old environment.
+
 Optional sources: set `CRAWL4AI_API_TOKEN` (any random string), `SEARXNG_URL_DOCKER=http://searxng:8080` and `CRAWL4AI_URL_DOCKER=http://crawl4ai:11235` in `.env`, then add `--profile search`.
 
 Local development (Node 24+):

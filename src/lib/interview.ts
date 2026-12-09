@@ -244,7 +244,7 @@ export const INTERVIEW_BANKS = [
 export async function questionSources(goalId: string, limit = 20): Promise<SourceRef[]> {
   return q<SourceRef>(
     `SELECT ci.title, ci.canonical_url AS url, gi.topic FROM goal_items gi JOIN content_items ci ON ci.id = gi.item_id
-      WHERE gi.goal_id = $1 ORDER BY (ci.source = ANY($2) OR ci.title ILIKE '%interview%') DESC, gi.relevance DESC, ci.canonical_url LIMIT $3`,
+      WHERE gi.goal_id = $1 AND ci.hidden_at IS NULL ORDER BY (ci.source = ANY($2) OR ci.title ILIKE '%interview%') DESC, gi.relevance DESC, ci.canonical_url LIMIT $3`,
     [goalId, INTERVIEW_BANKS, limit],
   );
 }

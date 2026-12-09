@@ -54,10 +54,12 @@ export const ROUND_DIMS: Record<MockRoundType, Dim[]> = {
 export const dimensionsOf = (roundType: MockRoundType) => ROUND_DIMS[roundType].map((x) => x.label);
 /** Knowledge rounds are judged on the answer's merit, not on whether it comes from the candidate's own work. */
 const KNOWLEDGE: MockRoundType[] = ["technical", "system_design", "product", "case"];
-/** An off-topic answer (relevance 1-2) cannot score above this. */
+/** An off-topic answer (relevance 0-2) cannot score above this. */
 export const OFF_TOPIC_MAX = 40;
 /** ...and none of its dimensions above this. */
 export const OFF_TOPIC_DIM_MAX = 2;
+/** A total at or above this marks the question confident (sum ≥ 19 of 25, the old 1-5 scale's 70). */
+export const CONFIDENT_MIN = 76;
 
 /** Interview-question categories that serve each round (others use the bank below). */
 const ROUND_CATS: Partial<Record<MockRoundType, QuestionCategory[]>> = {
@@ -294,8 +296,8 @@ export function scorePrompt(ctx: { roundType: MockRoundType; question: string; a
   return (
     `Round: ${ctx.roundType}\nQuestion: ${ctx.question}\n` +
     `Answer:\n"""\n${ctx.answer.slice(0, 6000)}\n"""\nCandidate background (resume and stories):\n"""\n${ctx.background.slice(0, 6000)}\n"""\n` +
-    `Score the answer 1-5 on each: ${dims.map((x) => `${x.key} (${x.guide})`).join(", ")}. ` +
-    `Also score relevance 1-5: does it answer THIS question? 1 = off-topic or answers a different question; an off-topic answer ` +
+    `Score the answer 0-5 on each: ${dims.map((x) => `${x.key} (${x.guide})`).join(", ")}; 0 = not attempted or nothing relevant. ` +
+    `Also score relevance 0-5: does it answer THIS question? 0 = nothing relevant, 1 = off-topic or answers a different question; an off-topic answer ` +
     `scores low however good it is otherwise. Judge EVERY dimension (correctness included) relative to THIS question: content ` +
     `that is true but does not address what was asked is not correct, deep or well-exampled for this question and scores 1-2. ` +
     (knowledge ? `This is a ${ctx.roundType.replace("_", " ")} round: judge the answer on its merit; do NOT mark it down for not ` +
@@ -308,8 +310,8 @@ export function scorePrompt(ctx: { roundType: MockRoundType; question: string; a
   );
 }
 
-const clamp = (n: unknown) => Math.min(5, Math.max(1, Math.round(typeof n === "number" && Number.isFinite(n) ? n : 1)));
-export const totalOf = (r: Slots) => Math.round(((DIMS.reduce((s, d) => s + r[d], 0) - 5) / 20) * 100);
+const clamp = (n: unknown) => Math.min(5, Math.max(0, Math.round(typeof n === "number" && Number.isFinite(n) ? n : 0)));
+export const totalOf = (r: Slots) => Math.round((DIMS.reduce((s, d) => s + r[d], 0) / 25) * 100);
 const points = (xs: string[] | undefined) => [...new Set((xs ?? []).map((x) => x.replace(/\s+/g, " ").trim().slice(0, 200)).filter((x) => x.length > 2))].slice(0, 3);
 const FIRST_PERSON = /\b(I|I'm|I've|I'd|my|me|we|our|us)\b/;
 
@@ -371,7 +373,7 @@ export const scoreJob = defineJob<ScoringRow>({
       await q(
         `INSERT INTO interactions (user_id, goal_id, question_id, kind) SELECT $1, $2, $3, $4
           WHERE EXISTS (SELECT 1 FROM interview_questions WHERE id = $3 AND user_id = $1)`,
-        [job.user_id, s.goalId, t.questionId, rubric.total >= 70 ? "confident" : "practice_again"]);
+        [job.user_id, s.goalId, t.questionId, rubric.total >= CONFIDENT_MIN ? "confident" : "practice_again"]);
     }
     console.log(`[mock] ${id}: total ${rubric.total}, follow-up ${followUp ? "yes" : "no"}, dropped ${dropped} ungrounded sentences`);
     return {};

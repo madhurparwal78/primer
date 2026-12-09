@@ -159,7 +159,7 @@ describe("mock interviews", () => {
     await scoreJob.process(await lastJob("mock_scorings"));
     let t = (await session(s.id)).turns[0];
     expect(t).toMatchObject({ answer: long, scoring: false, followUp: "What was the measurable result of your work?" });
-    expect(t.score).toMatchObject({ structure: 4, metrics: 3, relevance: 5, total: 75, dimensions: ["structure", "specifics", "metrics", "relevance", "communication"] });
+    expect(t.score).toMatchObject({ structure: 4, metrics: 3, relevance: 5, total: 80, dimensions: ["structure", "specifics", "metrics", "relevance", "communication"] });
     expect(t.score!.betterAnswer).not.toMatch(/Netflix|40/);
     const [m] = await q<{ kind: string }>(`SELECT kind FROM interactions WHERE user_id = $1 AND goal_id = $2 AND question_id IS NOT NULL`, [A.id, goal]);
     expect(m.kind).toBe("confident");
@@ -167,7 +167,7 @@ describe("mock interviews", () => {
     expect((await answer(A.cookie, s.id, { turn: 0, answer: "Short.", isFollowUp: true })).status).toBe(202);
     await scoreJob.process(await lastJob("mock_scorings"));
     t = (await session(s.id)).turns[0];
-    expect(t.followUpScore?.total).toBe(25);
+    expect(t.followUpScore?.total).toBe(40);
     expect(t.followUp).toBe("What was the measurable result of your work?"); // follow-ups don't chain
     expect((await answer(A.cookie, s.id, { turn: 0, answer: "again" })).status).toBe(409);
     expect((await answer(A.cookie, s.id, { turn: 7, answer: "x" })).status).toBe(400);
@@ -176,13 +176,13 @@ describe("mock interviews", () => {
     const res = await finishPost(get(A.cookie), ctx(s.id));
     const done = (await res.json()).session as MockSession;
     expect(done.status).toBe("done");
-    expect(done.overall).toMatchObject({ total: 50, structure: 3, betterAnswer: "" });
+    expect(done.overall).toMatchObject({ total: 60, structure: 3, betterAnswer: "" });
     expect(done.overall!.improve[0]).toBe("Add a measurable result");
     expect(done.dimensions).toHaveLength(5);
     expect((await answer(A.cookie, s.id, { turn: 1, answer: "late" })).status).toBe(409);
     // History includes the session just finished, with its total.
     const hist = (await (await mocksGet(get(A.cookie, `http://localhost:3000/api/mocks?goalId=${goal}`))).json()).mocks;
-    expect(hist).toEqual([{ id: s.id, roundType: "behavioral", status: "done", total: 50, createdAt: s.createdAt }]);
+    expect(hist).toEqual([{ id: s.id, roundType: "behavioral", status: "done", total: 60, createdAt: s.createdAt }]);
     expect((await (await mocksGet(get(A.cookie))).json()).mocks.map((m: { id: string }) => m.id)).toContain(s.id);
     expect((await (await mocksGet(get(B.cookie))).json()).mocks).toEqual([]);
     expect((await finishPost(get(B.cookie), ctx(s.id))).status).toBe(404);
@@ -200,7 +200,7 @@ describe("mock interviews", () => {
     expect((await answer(A.cookie, sd.id, { turn: 0, answer: strong })).status).toBe(202);
     await scoreJob.process(await lastJob("mock_scorings"));
     const good = (await session(sd.id)).turns[0].score!;
-    expect(good.total).toBe(75);
+    expect(good.total).toBe(80);
     const offTopic = "Object oriented programming has four pillars: encapsulation, inheritance, polymorphism and abstraction, with classes.";
     expect((await answer(A.cookie, sd.id, { turn: 1, answer: offTopic })).status).toBe(202);
     await scoreJob.process(await lastJob("mock_scorings"));
@@ -219,7 +219,7 @@ describe("mock interviews", () => {
     expect(d.stories.count).toBe(1);
     expect(d.stories.gaps).toContain("conflict");
     expect(d.stories.gaps).not.toContain("ownership");
-    expect(d.mocks).toMatchObject({ lastTotal: 50, trend: [50], change: null });
+    expect(d.mocks).toMatchObject({ lastTotal: 60, trend: [60], change: null });
     expect(d.mocks.count).toBeGreaterThanOrEqual(4);
   });
   it("caps scored answers per day", async () => {

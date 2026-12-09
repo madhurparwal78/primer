@@ -7,7 +7,7 @@ import type { FeedCandidate } from "@/lib/types";
 /** Hybrid FTS + vector search fused with Reciprocal Rank Fusion (k=60); weak vector-only hits are dropped. */
 export async function hybridSearch(goalId: string | null, query: string, limit = 20): Promise<FeedCandidate[]> {
   const [vec] = await embed([query]);
-  const scope = `($3::uuid IS NULL OR id IN (SELECT item_id FROM goal_items WHERE goal_id = $3))`;
+  const scope = `hidden_at IS NULL AND ($3::uuid IS NULL OR id IN (SELECT item_id FROM goal_items WHERE goal_id = $3))`;
   return q<FeedCandidate>(
     `WITH fts AS (
        SELECT id, row_number() OVER (ORDER BY rank DESC) AS r FROM (

@@ -39,6 +39,20 @@ const HTML_LINK = /<a href="(https?:\/\/[^"]+)"[^>]*>(.*?)<\/a>(.*)$/; // html l
 const stripMd = (s: string) =>
   s.replace(/&[a-z]+;/g, " ").replace(/\[\[?TOC\]\]?/g, "").replace(/\[?!\[[^\]]*\]\([^)]*\)(?:\]\([^)]*\))?/g, "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`~]/g, "").replace(/<[^>]*>/g, "").replace(/^[\s\-–—:|]+/, "").replace(/\s+/g, " ").trim();
 
+/**
+ * A curated card's own description: without the list's heading path ("Awesome Python > Projects: "), a leading
+ * "Curated list:" and the repeated title. Older rows stored "<path>: <title> <description>" as the summary. Pure.
+ */
+export function stripBreadcrumb(text: string, title: string): string {
+  let t = text.replace(/^\s*curated list:?\s*/i, "");
+  const at = t.toLowerCase().indexOf(`: ${title.toLowerCase()}`);
+  if (at >= 0) t = t.slice(at + 2);
+  else t = t.replace(/^(?:[^>\n]*? > )+[^:\n]*?:\s+/, "");
+  // Drop a leading title only when a separator follows it: "requests - HTTP for Humans", not "Foo is a library".
+  if (title && t.toLowerCase().startsWith(title.toLowerCase()) && /^\s*(?:[-–—:|,.]|$)/.test(t.slice(title.length))) t = t.slice(title.length);
+  return t.replace(/^[\s\-–—:|,.]+/, "").trim();
+}
+
 // base: resolves relative links (e.g. ossu course pages) to GitHub blob URLs; without it they are skipped.
 export function parseMarkdownLinks(md: string, source: string, license: string, base?: string): RawItem[] {
   const out: RawItem[] = [];
@@ -66,7 +80,8 @@ export function parseMarkdownLinks(md: string, source: string, license: string, 
     const desc = license ? stripMd(rest) : ""; // unlicensed list: never copy its prose
     out.push({
       type: "resource", url, title, curated: true, topicHint, source, license: license || undefined, attribution: `via ${source.replace(/^github:/, "")}`,
-      text: `${topicHint}: ${title}${desc ? ` ${desc}` : ""}`.slice(0, 1500),
+      // text keeps the heading path (embedding and topic matching); the card shows only the description.
+      text: `${topicHint}: ${title}${desc ? ` ${desc}` : ""}`.slice(0, 1500), summary: desc.slice(0, 1500),
     });
   }
   return out;

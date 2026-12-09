@@ -4,6 +4,7 @@
  */
 export const WIPE_COPY: { label: string; tables: string[] }[] = [
   { label: "Goals and progress (likes and quiz answers too)", tables: ["goals", "interactions", "deepdive_requests"] },
+  { label: "Board (saved cards, notes and comments) and your card reports", tables: ["board_comments", "board_entries", "item_reports"] },
   { label: "Resume and tailored versions", tables: ["resumes", "resume_versions", "tailor_jobs", "resume_imports"] },
   { label: "Stories", tables: ["stories", "story_drafts"] },
   { label: "Mock interviews", tables: ["mock_sessions", "mock_scorings"] },
