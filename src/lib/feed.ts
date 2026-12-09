@@ -36,11 +36,14 @@ export const SPECIALTIES: [string, RegExp][] = [
 // tune per model if good items get dropped.
 export const ROLE_MIN_SIM = 0.2;
 
+/** Sentences or lines that mention a pattern: "embedded firmware for microcontrollers" is one mention, not three. */
+const mentions = (text: string, re: RegExp) => text.split(/[\n.!?;]+/).filter((sentence) => sentence.search(re) >= 0).length;
+
 /** The specialisation an item's title belongs to that this role (title + job text) doesn't, else null. Pure. */
 export function offRole(itemTitle: string, role: { title: string; job: string | null }): string | null {
   for (const [name, re] of SPECIALTIES) {
     if (!itemTitle.match(re)) continue;
-    if (role.title.match(re) || (role.job?.match(re)?.length ?? 0) >= 2) continue;
+    if (role.title.match(re) || mentions(role.job ?? "", re) >= 2) continue;
     return name;
   }
   return null;
@@ -95,6 +98,13 @@ export const domainOf = (url: string) => {
 const MAX_PER_DOMAIN = 3;
 const MAX_RUN = 3; // never more than 3 cards of one topic in a row
 
+/** The most cards of one topic in a row. */
+const longestTopicRun = (cs: FeedCandidate[]) => cs.reduce((m, c, i) => {
+  let n = 1;
+  while (i - n >= 0 && cs[i - n].topic === c.topic) n++;
+  return Math.max(m, n);
+}, 0);
+
 /** At most 1 curated card in every 4 (prefix-wise): adding one more curated to `sel` must keep the ratio. */
 const curatedRoom = (sel: FeedCandidate[]) => sel.filter((c) => c.curated).length < Math.ceil((sel.length + 1) / 4);
 
@@ -136,9 +146,11 @@ export function rankAndArrange(
   }).map((x) => x.c);
   const rest = scored.filter((x) => !picked.includes(x.c)).map((x) => x.c);
   for (let i = 0; i < k; i++) {
+    // Explore picks follow the same rules as MMR (topic quota, curated ratio, domain cap) whenever some card allows it.
     const domainOk = (c: FeedCandidate) => picked.filter((p) => domainOf(p.url) === domainOf(c.url)).length < MAX_PER_DOMAIN;
+    const quotaOk = (c: FeedCandidate) => picked.filter((p) => p.topic === c.topic).length < quota;
     const ok = rest.filter((c) => (!c.curated || curatedRoom(picked)) && domainOk(c));
-    const from = ok.length ? ok : rest;
+    const from = [ok.filter(quotaOk), rest.filter(quotaOk), ok, rest].find((xs) => xs.length)!;
     const pick = from[Math.floor(opts.rng() * from.length)];
     picked.push(rest.splice(rest.indexOf(pick), 1)[0]);
   }
@@ -188,10 +200,17 @@ export function rankAndArrange(
       [out[i], out[j]] = [out[j], out[i]];
     }
   }
-  // Never open a session on a bare curated link: lead with a concept card that has key points (or any card with them).
-  const opener = [(c: FeedCandidate) => !c.curated && c.keyPoints.length > 0 && lessonSlot(c) === 0, (c: FeedCandidate) => !c.curated && c.keyPoints.length > 0]
-    .map((f) => out.findIndex(f)).find((x) => x >= 0);
-  if (opener !== undefined && opener > 0 && (out[0].curated || !out[0].keyPoints.length)) out.unshift(out.splice(opener, 1)[0]);
+  // Never open a session on a bare curated link: lead with a concept card that has key points (or any card with them),
+  // the first one whose move doesn't lengthen a topic run.
+  if (!out.length || (!out[0].curated && out[0].keyPoints.length)) return out;
+  const run = longestTopicRun(out);
+  for (const pref of [(c: FeedCandidate) => !c.curated && c.keyPoints.length > 0 && lessonSlot(c) === 0, (c: FeedCandidate) => !c.curated && c.keyPoints.length > 0]) {
+    for (let i = 1; i < out.length; i++) {
+      if (!pref(out[i])) continue;
+      const moved = [out[i], ...out.slice(0, i), ...out.slice(i + 1)];
+      if (longestTopicRun(moved) <= run) return moved;
+    }
+  }
   return out;
 }
 

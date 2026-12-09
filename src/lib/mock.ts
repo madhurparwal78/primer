@@ -9,6 +9,7 @@ import { getProfile } from "@/lib/profile";
 import { getBlueprint } from "@/lib/blueprints";
 import type { Competency, MockRoundType, MockSession, MockTurn, QuestionCategory, Rubric, Story } from "@/lib/types";
 import { groundText, PLACEHOLDER } from "@/lib/grounding";
+import { plainWords, sentences } from "@/lib/text";
 
 /** Rubric-scored mock interviews (text). The worker scores each answer; one follow-up per turn. PRIVATE per user. */
 const SCORE_FAILED = "Couldn't score that answer right now. Send it again in a minute.";
@@ -291,7 +292,7 @@ export function scorePrompt(ctx: { roundType: MockRoundType; question: string; a
   const dims = ROUND_DIMS[ctx.roundType];
   const knowledge = KNOWLEDGE.includes(ctx.roundType);
   return (
-    `[[MOCK_SCORE followUp=${ctx.allowFollowUp ? "yes" : "no"} dims=${dims.map((x) => x.key).join(",")}]]\nRound: ${ctx.roundType}\nQuestion: ${ctx.question}\n` +
+    `Round: ${ctx.roundType}\nQuestion: ${ctx.question}\n` +
     `Answer:\n"""\n${ctx.answer.slice(0, 6000)}\n"""\nCandidate background (resume and stories):\n"""\n${ctx.background.slice(0, 6000)}\n"""\n` +
     `Score the answer 1-5 on each: ${dims.map((x) => `${x.key} (${x.guide})`).join(", ")}. ` +
     `Also score relevance 1-5: does it answer THIS question? 1 = off-topic or answers a different question; an off-topic answer ` +
@@ -315,7 +316,7 @@ const FIRST_PERSON = /\b(I|I'm|I've|I'd|my|me|we|our|us)\b/;
 /** Knowledge rounds: only first-person sentences (claims about the candidate) must be grounded; explanations may add terms. */
 function groundPersonal(text: string, reference: string): { text: string; dropped: number } {
   let dropped = 0;
-  const kept = text.split(/(?<=[.!?])\s+/).filter((sen) => {
+  const kept = sentences(text).filter((sen) => {
     if (!FIRST_PERSON.test(sen)) return true;
     const g = groundText(sen, reference);
     dropped += g.dropped;
@@ -363,7 +364,7 @@ export const scoreJob = defineJob<ScoringRow>({
     const question = job.is_follow_up ? t.followUp! : t.question;
     const [{ resume }, stories] = await Promise.all([getResume(job.user_id), listStories(job.user_id)]);
     const background = [resume ? resumeAllText(resume) : "", ...stories.map(storyText)].join("\n").trim();
-    const { output } = await llmObject(scoreSchema(s.roundType), SYSTEM, scorePrompt({ roundType: s.roundType, question, answer, background, allowFollowUp: !job.is_follow_up }));
+    const { output } = await llmObject(scoreSchema(s.roundType), { task: "mock-score", followUp: !job.is_follow_up, dims: ROUND_DIMS[s.roundType].map((x) => x.key) }, SYSTEM, scorePrompt({ roundType: s.roundType, question, answer, background, allowFollowUp: !job.is_follow_up }));
     const { rubric, followUp, dropped } = buildRubric(output, `${background}\n${answer}\n${question}`, !job.is_follow_up, s.roundType);
     await patchTurn(s.id, job.turn, job.is_follow_up ? { followUpScore: rubric, scoring: false } : { score: rubric, followUp, scoring: false });
     if (!job.is_follow_up && t.questionId && s.goalId) {
@@ -377,8 +378,7 @@ export const scoreJob = defineJob<ScoringRow>({
   },
 });
 
-const norm = (x: string) => x.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
-const wordSet = (x: string) => new Set(norm(x).split(" ").filter((w) => w.length > 2));
+const wordSet = (x: string) => new Set(plainWords(x).split(" ").filter((w) => w.length > 2));
 /** Same point in other words: most of the shorter one's words appear in the other. */
 function samePoint(a: string, b: string): boolean {
   const [x, y] = [wordSet(a), wordSet(b)].sort((p, q) => p.size - q.size);

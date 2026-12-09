@@ -11,6 +11,7 @@ import { fetchPageText } from "@/lib/connectors/crawl";
 import { fetchWikipediaText } from "@/lib/connectors/wikipedia";
 import { fetchArxivById } from "@/lib/connectors/arxiv";
 import type { DeepDive, Scene } from "@/lib/types";
+import { sentences } from "@/lib/text";
 
 // Compact on purpose (small local models): flat fields, short slide objects, nullable extras.
 export const DeepDiveOutSchema = z.object({
@@ -96,8 +97,9 @@ export async function runDeepDive(itemId: string): Promise<void> {
     const context = sources.map((s, i) => `[${s.n}] ${s.title} (${s.source})\n${clip(texts[i], i === 0 ? 6000 : 1200)}`).join("\n\n");
     const out = (await llmObject(
       DeepDiveOutSchema,
+      { task: "deepdive" },
       SYSTEM,
-      `[[DEEPDIVE]]\nTopic: ${it.title}\n\nSources (cite as [n], use only these):\n${context}\n\n` +
+      `Topic: ${it.title}\n\nSources (cite as [n], use only these):\n${context}\n\n` +
         `Write a Medium-style "go deeper" article in markdown (500-900 words) with these sections as ## headings: Why it matters, ` +
         `The core idea, How it works, Worked example, Common misconceptions, Key takeaways. Cite sources inline as [n]: cite ` +
         `every source you draw on (use several where relevant, not only [1]). No URLs. ` +
@@ -120,11 +122,11 @@ export async function runDeepDive(itemId: string): Promise<void> {
       [itemId],
     );
     let scene: Scene | null = prior ? parseScene(prior.scene) : null;
-    const facts = [it.title, ...(flow ?? []), ...it.key_points, ...it.summary.split(/(?<=[.!?])\s+/)].filter(Boolean).slice(0, 12);
+    const facts = [it.title, ...(flow ?? []), ...it.key_points, ...sentences(it.summary)].filter(Boolean).slice(0, 12);
     let madeScene = false;
     if (!scene) {
       try {
-        const s = parseScene((await llmObject(SceneOutSchema, SYSTEM, scenePrompt(sceneBrief(it.title, `Explain ${it.title}`, facts)))).output);
+        const s = parseScene((await llmObject(SceneOutSchema, { task: "scene" }, SYSTEM, scenePrompt(sceneBrief(it.title, `Explain ${it.title}`, facts)))).output);
         if (s && groundedScene(s, facts.join(" "))) {
           scene = s;
           madeScene = true;
@@ -160,7 +162,7 @@ export async function runDeepDive(itemId: string): Promise<void> {
     if (videosEnabled() && scene && (flow || hasMath(markdown) || isVisualTopic(it.title))) {
       const [existing] = await q(`SELECT 1 FROM animations WHERE item_id = $1 AND render_status IN ('queued', 'writing', 'rendering', 'ready')`, [itemId]);
       if (!existing) {
-        const request = `[[MANIM]]\nTopic: ${it.title}. Learner level: ${it.level ?? "beginner"}.\nGoal: Explain ${it.title}.\n` +
+        const request = `Topic: ${it.title}. Learner level: ${it.level ?? "beginner"}.\nGoal: Explain ${it.title}.\n` +
           `Key facts:\n${(flow ?? facts).slice(0, 8).map((f) => `- ${f}`).join("\n")}`;
         const [{ id }] = await q<{ id: string }>(
           `INSERT INTO animations (item_id, topic, title, scene, manim_request, render_status, queued_at) VALUES ($1, $2, $3, $4, $5, 'queued', now()) RETURNING id`,

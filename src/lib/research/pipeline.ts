@@ -3,7 +3,7 @@ import { config } from "@/lib/config";
 import { fetchPageText } from "@/lib/connectors/crawl";
 import { q, pool, toVec } from "@/lib/db";
 import { embed, cosine } from "@/lib/embed";
-import { llmObject, llmText } from "@/lib/llm";
+import { llmObject, llmText, type LlmCall, type LlmTask } from "@/lib/llm";
 import { canonicalUrl } from "@/lib/url";
 import { cached } from "@/lib/cache";
 import { fetchArxiv } from "@/lib/connectors/arxiv";
@@ -95,7 +95,7 @@ export function cleanTopics(raw: z.infer<typeof PlanSchema>["topics"]): Research
 /** ENRICH prompt for one batch (exported for diagnostics/tests). */
 export function enrichPrompt(goal: { title: string; level: string }, topics: Pick<StoredTopic, "name" | "objectives">[], items: Pick<RawItem, "title" | "text">[]): string {
   return (
-    `[[ENRICH n=${items.length}]]\nGoal: ${goal.title} (${goal.level})\nTopics and learning objectives:\n` +
+    `Goal: ${goal.title} (${goal.level})\nTopics and learning objectives:\n` +
       topics.map((t) => `- ${t.name}${t.objectives?.length ? `: ${t.objectives.join("; ")}` : ""}`).join("\n") + "\n" +
       `Act as the learner's teacher. For EVERY item give: index, summary (<=60 words, only from its text), topic (one of ` +
       `the topics), difficulty (beginner|intermediate|advanced), quality 0..1 for this goal, about (one line: what it is ` +
@@ -119,16 +119,16 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
     curatedEnriched: 0, llmCalls: 0, budgetExhausted: false, junkDropped: 0, deepdivesQueued: 0,
   };
   const budgetLeft = () => usage.calls < config.MAX_LLM_CALLS;
-  const llmTextCounted = async (system: string, messages: Parameters<typeof llmText>[1]): Promise<string> => {
+  const llmTextCounted = async (task: LlmTask, system: string, messages: Parameters<typeof llmText>[2]): Promise<string> => {
     usage.calls++;
-    const r = await llmText(system, messages);
+    const r = await llmText(task, system, messages);
     usage.inputTokens += r.usage.inputTokens;
     usage.outputTokens += r.usage.outputTokens;
     return r.text;
   };
-  const llm = async <T>(schema: z.ZodType<T>, prompt: string): Promise<T> => {
+  const llm: LlmCall = async (schema, task, prompt) => {
     usage.calls++; // a failed call still spends budget
-    const r = await llmObject(schema, SYSTEM, prompt);
+    const r = await llmObject(schema, task, SYSTEM, prompt);
     usage.inputTokens += r.usage.inputTokens;
     usage.outputTokens += r.usage.outputTokens;
     return r.output;
@@ -186,7 +186,8 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
     } else if (!hadPlan) {
       const plan = await llm(
         PlanSchema,
-        `[[PLAN]]\nGoal: ${goal.title}\nLevel: ${goal.level}\nPreferred formats: ${goal.formats.join(", ") || "any"}\n` +
+        { task: "plan" },
+        `Goal: ${goal.title}\nLevel: ${goal.level}\nPreferred formats: ${goal.formats.join(", ") || "any"}\n` +
           `The goal can be any subject (a craft, sport, language, hobby, history, science, a job skill…). Plan like a teacher: ` +
           `return up to 6 topics in prerequisite order (a topic never depends on a later one), sized for this level. For each ` +
           `topic give 2-3 measurable learning objectives that start with an action verb (Explain, Compute, Compare, Apply, ` +
@@ -463,7 +464,8 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
       try {
         reflected = await llm(
           PlanSchema,
-          `[[REFLECT]]\nGoal: ${goal.title} (${goal.level})\nThese topics found too few relevant sources. For EACH topic give 2 NEW short ` +
+          { task: "reflect" },
+          `Goal: ${goal.title} (${goal.level})\nThese topics found too few relevant sources. For EACH topic give 2 NEW short ` +
             `keyword search phrases (2-5 words): broader terms, synonyms or the standard name of the concept, different from the ` +
             `failed ones. Keep the topic names exactly.\n` +
             thin.map((t) => `Topic: ${t.name} | failed: ${[...tried.get(t.name)!].join("; ")}`).join("\n"),
@@ -583,7 +585,7 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
       else {
         try {
           enriched = (
-            await llm(EnrichSchema, enrichPrompt(goal, topics, batch.map((c) => c.it)))
+            await llm(EnrichSchema, { task: "enrich", n: batch.length }, enrichPrompt(goal, topics, batch.map((c) => c.it)))
           ).items;
         } catch (e) {
           console.warn("[research] enrich batch failed, using extractive fallback:", e);
@@ -663,7 +665,8 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
           out = (
             await llm(
               CuratedSchema,
-              `[[CURATED n=${batch.length}]]\nGoal: ${goal.title} (${goal.level})\nThese are curated resources known only by title and ` +
+              { task: "curated", n: batch.length },
+              `Goal: ${goal.title} (${goal.level})\nThese are curated resources known only by title and ` +
                 `list section. For EVERY item give: index, about (one line: what the resource is), learn (one line starting ` +
                 `with a verb: what the learner gets from it). Use only what the title and section say; omit a field if unsure.\n\n` +
                 batch.map((b, i) => `#${i} ${b.title}\n${b.section ?? ""}`).join("\n\n"),

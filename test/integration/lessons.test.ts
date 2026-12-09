@@ -149,7 +149,7 @@ describe("animations", () => {
     expect(run.trace).toMatchObject({ animations: 1, manimQueued: 1 });
     expect(anim.render_status).toBe("queued");
     expect(anim.manim_code).toMatch(/^from manim import \*[\s\S]*class Explainer\(Scene\)/);
-    expect(anim.manim_request).toMatch(/^\[\[MANIM\]\]\nTopic: .*Learner level: intermediate/);
+    expect(anim.manim_request).toMatch(/^Topic: .*Learner level: intermediate/);
     expect(send).toHaveBeenCalledWith("render", { animationId: anim.id }, { retryLimit: 0, expireInSeconds: 1800 });
     expect((await videoRoute(new Request("http://t"), ctx(anim.id))).status).toBe(404); // not rendered yet
 
@@ -304,7 +304,7 @@ describe("deep dive", () => {
     const [anim] = await q<{ id: string; goal_id: string | null; render_status: string; manim_code: string | null; manim_request: string }>(
       `SELECT id, goal_id, render_status, manim_code, manim_request FROM animations WHERE item_id = $1`, [itemId]);
     expect(anim).toMatchObject({ goal_id: null, render_status: "queued", manim_code: null });
-    expect(anim.manim_request).toMatch(/^\[\[MANIM\]\]\nTopic: /);
+    expect(anim.manim_request).toMatch(/^Topic: /);
     expect(send).toHaveBeenCalledWith("animate", { animationId: anim.id }, { retryLimit: 0, expireInSeconds: 1800 });
     // render job writes the code itself (article rows are queued without it), then the GET resolves videoUrl live
     vi.spyOn(animator, "post").mockResolvedValue(new Response(new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112]), { status: 200 }));

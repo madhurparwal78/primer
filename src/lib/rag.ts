@@ -1,6 +1,7 @@
 // Pure retrieval/ranking helpers shared by research, feed and search. No DB, no LLM.
 import { cosine } from "@/lib/embed";
 import type { ConnectorName, Level, PlannedQuery, StoredTopic } from "@/lib/types";
+import { plainWords, sentences } from "@/lib/text";
 
 /** Every relevance knob in one place (cosine sims are for MiniLM-L6 normalized vectors). */
 export const REL = {
@@ -153,7 +154,7 @@ export function quizProblems(quiz: Pick<Quiz, "question" | "choices" | "answerIn
   if (MCQ_MULTI.test(quiz.question)) out.push("asks for several answers");
   const choices = quiz.choices.map((c) => String(c).trim());
   if (choices.some((c) => MCQ_META_CHOICE.test(c))) out.push("meta distractor");
-  const norm = choices.map((c) => ` ${c.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `);
+  const norm = choices.map((c) => ` ${plainWords(c)} `);
   for (let i = 0; i < choices.length; i++) {
     for (let j = 0; j < choices.length; j++) {
       if (i === j) continue;
@@ -249,7 +250,7 @@ export function clip(s: string, max: number): string {
   return `${s.slice(0, cut > max / 2 ? cut : max - 1)}…`;
 }
 
-const sentences = (text: string) => text.replace(/\s+/g, " ").trim().split(/(?<=[.!?])\s+/).filter(Boolean);
+const normalizedSentences = (text: string) => sentences(text.replace(/\s+/g, " ").trim()).filter(Boolean);
 
 /** LLM key points: one line each, ≤160 chars, each must share a non-stopword token with the source; max 4. */
 export function groundedPoints(points: unknown, source: string): string[] {
@@ -263,7 +264,7 @@ export function groundedPoints(points: unknown, source: string): string[] {
 
 /** No-LLM card text: about = first sentence (≤140), keyPoints = up to 2 sentences (≤160 each), learn = null. */
 export function fallbackCard(text: string): { about: string | null; learn: null; keyPoints: string[] } {
-  const s = sentences(text);
+  const s = normalizedSentences(text);
   return { about: s[0] ? clip(s[0], 140) : null, learn: null, keyPoints: s.slice(0, 2).map((x) => clip(x, 160)) };
 }
 
@@ -347,7 +348,7 @@ export function cleanSourceText(text: string): string {
       .replace(/!\[[^\]]*\]\([^)]*\)/g, " ").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/<[^>]+>/g, " ")
       .replace(/^[\s#>*+\-|]+/, "").replace(/[*`]/g, "").replace(/\|/g, " ").replace(/\s+/g, " ").trim();
     if (!line) continue;
-    const kept = line.split(/(?<=[.!?])\s+/).filter((s) => {
+    const kept = sentences(line).filter((s) => {
       const key = s.toLowerCase();
       if (seen.has(key) || isChromeSentence(s)) return false;
       seen.add(key);
@@ -367,7 +368,7 @@ type CardText = { summary: string; about: string | null; learn: string | null; k
  */
 export function gateCard<T extends CardText>(c: T, title = ""): T | null {
   const seenSentences = new Set<string>();
-  const summary = stripEmoji(c.summary).split(/(?<=[.!?])\s+/)
+  const summary = sentences(stripEmoji(c.summary))
     .filter((x) => {
       const k = x.trim().toLowerCase();
       if (!k || isChromeSentence(x) || seenSentences.has(k)) return false;

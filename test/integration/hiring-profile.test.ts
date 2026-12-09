@@ -92,7 +92,7 @@ describe("interview-first research and feed", () => {
     const none = async (): Promise<RawItem[]> => [];
     const [r] = await q<{ id: string }>(`INSERT INTO research_runs (goal_id) VALUES ($1) RETURNING id`, [goalId]);
     await runResearch(r.id, { fetchers: { arxiv: none, hn: none, youtube: none, searxng: none, wikipedia: none } });
-    const plan = vi.mocked(llmObject).mock.calls.map((c) => c[2]).find((p) => p.startsWith("[[PLAN]]"))!;
+    const plan = vi.mocked(llmObject).mock.calls.find((c) => c[1].task === "plan")![3];
     expect(plan).toContain("Interview rounds for a fresher software role (india)");
     expect(plan).toContain("Quantitative aptitude");
     expect(plan).toContain("OOP; DBMS and SQL");

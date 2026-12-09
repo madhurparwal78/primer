@@ -219,9 +219,9 @@ describe("agentic research pipeline", () => {
     } finally {
       delete process.env.MAX_LLM_CALLS;
     }
-    const prompts = vi.mocked(llmObject).mock.calls.map((c) => c[2]);
-    expect(prompts).toHaveLength(1);
-    expect(prompts[0]).toMatch(/^\[\[PLAN\]\]/);
+    const calls = vi.mocked(llmObject).mock.calls;
+    expect(calls.map((c) => c[1].task)).toEqual(["plan"]);
+    const prompts = calls.map((c) => c[3]);
     expect(prompts[0]).toContain("Kafka streaming, gRPC services");
     expect(prompts[0]).toContain('"Interview questions"');
   });
@@ -244,11 +244,11 @@ describe("agentic research pipeline", () => {
     const goalId = await newGoal(`${TAG}p1 ${TAG}p2`);
     const linkedAtEnrich: number[] = [];
     const orig = vi.mocked(llmObject).getMockImplementation()!;
-    vi.mocked(llmObject).mockImplementation(async (schema, system, prompt) => {
-      if (prompt.startsWith("[[ENRICH")) {
+    vi.mocked(llmObject).mockImplementation(async (schema, task, system, prompt) => {
+      if (task.task === "enrich") {
         linkedAtEnrich.push((await q<{ n: number }>(`SELECT count(*)::int AS n FROM goal_items WHERE goal_id = $1`, [goalId]))[0].n);
       }
-      return orig(schema, system, prompt);
+      return orig(schema, task, system, prompt);
     });
     try {
       process.env.ENRICH_BATCH = "5";
@@ -276,7 +276,7 @@ describe("agentic research pipeline", () => {
       delete process.env.ENRICH_BATCH;
       delete process.env.DEEPDIVE_PREGEN;
     }
-    const enrichOrders = vi_.mock.calls.flatMap((c, i) => (String(c[2]).startsWith("[[ENRICH") ? [vi_.mock.invocationCallOrder[i]] : []));
+    const enrichOrders = vi_.mock.calls.flatMap((c, i) => (c[1].task === "enrich" ? [vi_.mock.invocationCallOrder[i]] : []));
     // one batched insert per pregen wave: one call order per queued job
     const pregenOrders = insert.mock.calls.flatMap((c, i) => (c[0] === "deepdive" ? c[1].map(() => insert.mock.invocationCallOrder[i]) : []));
     expect(pregenOrders).toHaveLength(4);

@@ -10,21 +10,30 @@ import { config } from "./config";
 import { cliObject, cliText, isCliProvider } from "./cli-llm";
 import type { LlmUsage } from "./types";
 
-function mockJson(prompt: string): unknown {
-  // [[CURATED n=k]]: blocks "#i title\nsection" → about/learn echoing the title (grounded).
-  const curated = prompt.match(/\[\[CURATED n=(\d+)\]\]/);
-  if (curated) {
+/**
+ * What an LLM call is for. Real providers never see it; the mock provider (tests) answers by it, so prompts carry no
+ * test markers. Fields beyond `task` are what the mock needs to shape its answer.
+ */
+export type LlmTask =
+  | { task: "plan" } | { task: "reflect" } | { task: "enrich"; n: number } | { task: "curated"; n: number }
+  | { task: "scene" } | { task: "manim" } | { task: "deepdive" } | { task: "interview"; kind: "tech" | "story"; n: number }
+  | { task: "questions"; n: number } | { task: "tailor" } | { task: "apply-prep" } | { task: "import" } | { task: "stories" }
+  | { task: "mock-score"; followUp: boolean; dims: string[] } | { task: "brief" } | { task: "platform-import" }
+  | { task: "profile-rewrite"; platform: string };
+
+function mockJson(t: LlmTask, prompt: string): unknown {
+  // curated: blocks "#i title\nsection" → about/learn echoing the title (grounded).
+  if (t.task === "curated") {
     return {
-      items: Array.from({ length: Number(curated[1]) }, (_, i) => {
+      items: Array.from({ length: t.n }, (_, i) => {
         const block = prompt.match(new RegExp(`^#${i} (.*)\\n(.*)$`, "m"));
         return { index: i, about: `${block?.[1] ?? "Item"} (${block?.[2] || "curated"})`, learn: `Use ${block?.[1] ?? "it"}` };
       }),
     };
   }
-  const enrich = prompt.match(/\[\[ENRICH n=(\d+)\]\]/);
-  if (enrich) {
+  if (t.task === "enrich") {
     return {
-      items: Array.from({ length: Number(enrich[1]) }, (_, i) => {
+      items: Array.from({ length: t.n }, (_, i) => {
         // Grounded answer: the longest word of item i's text (prompt block "#i title\ntext").
         const block = prompt.match(new RegExp(`^#${i} (.*)\\n(.*)$`, "m"));
         const answer = (block ? `${block[2]} ${block[1]}` : "").split(/[^\p{L}\p{N}]+/u).sort((a, b) => b.length - a.length)[0] || "A";
@@ -44,8 +53,8 @@ function mockJson(prompt: string): unknown {
       }),
     };
   }
-  // [[SCENE]]: "Topic: …", "- fact" lines → a valid scene whose boxes/captions echo the facts (grounded).
-  if (prompt.startsWith("[[SCENE]]")) {
+  // scene: "Topic: …", "- fact" lines → a valid scene whose boxes/captions echo the facts (grounded).
+  if (t.task === "scene") {
     const topic = prompt.match(/^Topic: (.*)$/m)?.[1] ?? "Topic";
     const facts = [...prompt.matchAll(/^- (.+)$/gm)].map((m) => m[1]).slice(0, 3);
     const boxes = facts.map((f, i) => ({ id: `b${i}`, type: "box" as const, label: f.slice(0, 60), x: 10 + i * 30, y: 50 }));
@@ -56,15 +65,15 @@ function mockJson(prompt: string): unknown {
       steps: facts.map((f, i) => ({ caption: f.slice(0, 140), show: i === 0 ? ["t", "b0"] : [`b${i}`, `a${i - 1}`], highlight: [`b${i}`] })),
     };
   }
-  // [[MANIM]] (plain-text turn, PROMPT.md protocol): a python block; a retry turn ("failed with:") gets "fixed" code.
-  if (prompt.includes("[[MANIM]]")) {
+  // manim (plain-text turn, PROMPT.md protocol): a python block; a retry turn ("failed with:") gets "fixed" code.
+  if (t.task === "manim") {
     const topic = prompt.match(/^Topic: (.*)$/m)?.[1] ?? "Topic";
     const fixed = prompt.includes("failed with:") ? "  # fixed" : "";
     return `\`\`\`python\nfrom manim import *\n\n\nclass Explainer(Scene):\n    def construct(self):${fixed}\n        self.play(Write(Text(${JSON.stringify(topic)})))\n\`\`\`\n`;
   }
-  // [[DEEPDIVE]]: sources "[n] title (source)\ntext" → sectioned markdown echoing them with citations, plus one
+  // deepdive: sources "[n] title (source)\ntext" → sectioned markdown echoing them with citations, plus one
   // ungrounded paragraph and a URL (both must be removed server-side) and a messy mermaid (must be sanitized).
-  if (prompt.startsWith("[[DEEPDIVE]]")) {
+  if (t.task === "deepdive") {
     const topic = prompt.match(/^Topic: (.*)$/m)?.[1] ?? "Topic";
     const srcs = [...prompt.matchAll(/^\[(\d+)\] (.+)\n(.+)$/gm)].map((m) => ({ n: m[1], title: m[2], text: m[3] }));
     const para = (k: number) => { const s = srcs[k % srcs.length]; return `${s.title}: ${s.text.slice(0, 300)} [${s.n}]`; };
@@ -84,15 +93,14 @@ function mockJson(prompt: string): unknown {
       ],
     };
   }
-  // [[INTERVIEW kind=tech|story n=k]]: k questions cycling "Categories:" over "Topics:". Story outlines echo the first
+  // interview (kind tech|story, n): k questions cycling "Categories:" over "Topics:". Story outlines echo the first
   // resume line (grounded) plus one fabricated bullet the server must drop.
-  const interview = prompt.match(/\[\[INTERVIEW kind=(\w+) n=(\d+)\]\]/);
-  if (interview) {
+  if (t.task === "interview") {
     const cats = (prompt.match(/^Categories: (.*)$/m)?.[1] ?? "technical").split(", ");
     const topics = (prompt.match(/^Topics: (.*)$/m)?.[1] ?? "Basics").split("; ").filter(Boolean);
     const resumeLine = prompt.match(/^Resume:\n"""\n([\s\S]*?)\n"""/m)?.[1].split("\n").find((l) => l.trim().length > 20)?.trim();
     return {
-      questions: Array.from({ length: Number(interview[2]) }, (_, i) => {
+      questions: Array.from({ length: t.n }, (_, i) => {
         const category = cats[i % cats.length];
         const topic = topics[i % topics.length] ?? "Basics";
         const story = category === "behavioral" || category === "resume";
@@ -105,11 +113,10 @@ function mockJson(prompt: string): unknown {
       }),
     };
   }
-  // [[QUESTIONS n=k]]: blocks "#i title\ntext" → one quiz per item whose answer is the item's longest word (grounded);
+  // questions (n): blocks "#i title\ntext" → one quiz per item whose answer is the item's longest word (grounded);
   // item 0 also gets a duplicate, and the last item an ungrounded answer (both must be dropped).
-  const gen = prompt.match(/\[\[QUESTIONS n=(\d+)\]\]/);
-  if (gen) {
-    const n = Number(gen[1]);
+  if (t.task === "questions") {
+    const n = t.n;
     return {
       items: Array.from({ length: n }, (_, i) => {
         const block = prompt.match(new RegExp(`^#${i} (.*)\\n(.*)$`, "m"));
@@ -118,12 +125,12 @@ function mockJson(prompt: string): unknown {
       }).concat(n ? [{ index: 0, question: "Duplicate?", choices: ["x", "y"], answerIndex: 0, explanation: "" }] : []),
     };
   }
-  // [[TAILOR]]: B0 gets a fabricated rewrite (Kubernetes, 40%: must be dropped); B1 a grounded one with the metric
+  // tailor: B0 gets a fabricated rewrite (Kubernetes, 40%: must be dropped); B1 a grounded one with the metric
   // placeholder; others a grounded one with the first supported keyword. Summary: one line per "Skills:" entry (grounded).
   // Skills: one evidenced + one invented of each kind (the invented ones must be dropped).
-  // [[APPLY_PREP]]: a letter echoing the resume's first skill and headline, plus one fabricated sentence (Google, 300%:
+  // apply-prep: a letter echoing the resume's first skill and headline, plus one fabricated sentence (Google, 300%:
   // must be dropped); 3 answers, one fabricated (the server fills up to 4 with placeholders).
-  if (prompt.startsWith("[[APPLY_PREP]]")) {
+  if (t.task === "apply-prep") {
     const resume = prompt.match(/Resume:\n"""\n([\s\S]*?)\n"""/)?.[1] ?? "";
     const [, headline = "", , , skills = ""] = resume.split("\n");
     const skill = skills.split(", ")[0] ?? "";
@@ -136,7 +143,7 @@ function mockJson(prompt: string): unknown {
       ],
     };
   }
-  if (prompt.startsWith("[[TAILOR]]")) {
+  if (t.task === "tailor") {
     const kws = (prompt.match(/^Job keywords the resume already supports, most important first: (.*)$/m)?.[1] ?? "").split(", ").filter((k) => k && k !== "(none)");
     const bullets = [...prompt.matchAll(/^B(\d+): (.+)$/gm)].map((m) => ({ id: Number(m[1]), text: m[2] }));
     const skills = (prompt.match(/^Skills: (.*)$/m)?.[1] ?? "").split(", ").filter(Boolean);
@@ -153,9 +160,9 @@ function mockJson(prompt: string): unknown {
       skills: { functional: ["data pipelines", "on-call leadership"], technical: [...kws.slice(0, 2), "Kubernetes"] },
     };
   }
-  // [[IMPORT]]: echoes the text (first line = name, "- " lines = bullets, "Skills" line) plus one fabricated bullet
+  // import: echoes the text (first line = name, "- " lines = bullets, "Skills" line) plus one fabricated bullet
   // and a fabricated company the server must drop.
-  if (prompt.startsWith("[[IMPORT]]")) {
+  if (t.task === "import") {
     const text = prompt.match(/Resume text:\n"""\n([\s\S]*)\n"""/)?.[1] ?? "";
     const lines = text.split("\n").map((l) => l.trim()).filter(Boolean);
     const skills = lines.find((l) => /^skills:/i.test(l))?.replace(/^skills:\s*/i, "").split(/,\s*/) ?? [];
@@ -169,14 +176,14 @@ function mockJson(prompt: string): unknown {
       skills,
     };
   }
-  // [[REFLECT]]: one "Topic: <name> | failed: ..." line per thin topic → two new phrases each.
-  if (prompt.startsWith("[[REFLECT]]")) {
+  // reflect: one "Topic: <name> | failed: ..." line per thin topic → two new phrases each.
+  if (t.task === "reflect") {
     const names = [...prompt.matchAll(/^Topic: (.+?) \|/gm)].map((m) => m[1]);
     return { topics: names.map((name) => ({ name, phrases: [`${name} alternative`, `${name} explained`] })) };
   }
-  // [[STORIES]]: one story per resume line (>= 15 chars, max 5) echoing it, plus a fabricated result/metric (Google, 300%)
+  // stories: one story per resume line (>= 15 chars, max 5) echoing it, plus a fabricated result/metric (Google, 300%)
   // and an unknown competency that the server must drop.
-  if (prompt.startsWith("[[STORIES]]")) {
+  if (t.task === "stories") {
     const lines = (prompt.match(/Resume:\n"""\n([\s\S]*?)\n"""/)?.[1] ?? "").split("\n").map((l) => l.trim()).filter((l) => l.length >= 15).slice(0, 5);
     return {
       stories: lines.map((l) => ({
@@ -185,11 +192,10 @@ function mockJson(prompt: string): unknown {
       })),
     };
   }
-  // [[MOCK_SCORE followUp=yes|no dims=a,b,...]]: long answers (> 80 chars) score 4s, short ones 2s (the "metrics" dim one
+  // mock-score (followUp, dims): long answers (> 80 chars) score 4s, short ones 2s (the "metrics" dim one
   // less); relevance s+1, or 1 when a long answer shares no content word (5+ letters) with the question (off-topic). The
   // better answer echoes the first background line plus a fabricated sentence (Netflix, 40) the server must drop.
-  const mock = prompt.match(/^\[\[MOCK_SCORE followUp=(yes|no)(?: dims=([\w,]+))?\]\]/);
-  if (mock) {
+  if (t.task === "mock-score") {
     const answer = prompt.match(/Answer:\n"""\n([\s\S]*?)\n"""/)?.[1] ?? "";
     const question = prompt.match(/^Question: (.*)$/m)?.[1] ?? "";
     const bg = (prompt.match(/background \(resume and stories\):\n"""\n([\s\S]*?)\n"""/)?.[1] ?? "").split("\n").find((l) => l.trim().length > 10)?.trim() ?? "";
@@ -198,18 +204,18 @@ function mockJson(prompt: string): unknown {
     const content = (t: string) => new Set((t.toLowerCase().match(/[a-z]{5,}/g) ?? []).filter((w) => !common.has(w)));
     const qw = content(question);
     const offTopic = answer.length > 80 && ![...content(answer)].some((w) => qw.has(w));
-    const dims = (mock[2] ?? "structure,specifics,metrics,relevance,communication").split(",");
+    const dims = t.dims;
     return {
       // Off-topic answers still get a confident correctness 5 (the real bug: the server's relevance gate must cap it).
       ...Object.fromEntries(dims.map((k) => [k, k === "metrics" ? s - 1 : offTopic && k === "correctness" ? 5 : s])), relevance: offTopic ? 1 : s + 1,
       strengths: ["Clear structure"], improve: ["Add a measurable result", "Say what you did yourself"],
       betterAnswer: `In my work as described: ${bg}. I then focused on the outcome for the team. I led 40 engineers at Netflix.`,
-      followUp: mock[1] === "yes" ? "What was the measurable result of your work?" : null,
+      followUp: t.followUp ? "What was the measurable result of your work?" : null,
     };
   }
-  // [[BRIEF]]: sources "[n] title\ntext" → summary/products echoing them with citations, plus uncited and fabricated
+  // brief: sources "[n] title\ntext" → summary/products echoing them with citations, plus uncited and fabricated
   // claims (Mars, 1802, quantum toaster) the server must drop; a pitch echoing the resume's headline + one fabrication.
-  if (prompt.startsWith("[[BRIEF]]")) {
+  if (t.task === "brief") {
     const company = prompt.match(/^Company: (.*)$/m)?.[1] ?? "Company";
     const srcs = [...prompt.matchAll(/^\[(\d+)\] (.+)\n(.+)$/gm)].map((m) => ({ n: m[1], title: m[2], text: m[3] }));
     const headline = (prompt.match(/Resume:\n"""\n([\s\S]*?)\n"""/)?.[1] ?? "").split("\n")[1] ?? "";
@@ -222,9 +228,9 @@ function mockJson(prompt: string): unknown {
       questionsToAsk: ["What does a great first quarter look like in this role?", "How does the Zorblax team ship?", "Too short?"],
     };
   }
-  // [[PLATFORM_IMPORT]]: echoes the first two leftover lines as headline/location and the "- " lines as skills, plus a
+  // platform-import: echoes the first two leftover lines as headline/location and the "- " lines as skills, plus a
   // fabricated role (Initech) and skill (Kubernetes) the server must drop.
-  if (prompt.startsWith("[[PLATFORM_IMPORT]]")) {
+  if (t.task === "platform-import") {
     const lines = (prompt.match(/Profile text:\n"""\n([\s\S]*)\n"""/)?.[1] ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
     return {
       headline: lines[0] ?? null, location: lines[1] ?? null,
@@ -232,11 +238,10 @@ function mockJson(prompt: string): unknown {
       skills: [...lines.filter((l) => l.startsWith("- ")).map((l) => l.slice(2)), "Kubernetes"],
     };
   }
-  // [[PROFILE_REWRITE platform=p]]: headlines = one grounded (echoes the target role + first resume skill), one over 400
+  // profile-rewrite (platform): headlines = one grounded (echoes the target role + first resume skill), one over 400
   // characters and one fabricated (Kubernetes at Google); an about with one fabricated sentence (300% at Google); role E0
   // echoed plus a fabrication; skillsAdd = one fabricated + one evidenced. The server must drop every fabrication.
-  const rw = prompt.match(/^\[\[PROFILE_REWRITE platform=(\w+)\]\]/);
-  if (rw) {
+  if (t.task === "profile-rewrite") {
     const role = prompt.match(/^Target role: (.*)$/m)?.[1] ?? "Engineer";
     const resume = prompt.match(/Resume:\n"""\n([\s\S]*?)\n"""/)?.[1] ?? "";
     const [, headline = "", , , skills = ""] = resume.split("\n");
@@ -247,11 +252,11 @@ function mockJson(prompt: string): unknown {
       about: `I'm a ${headline.toLowerCase()} who works with ${skill}. I increased revenue 300% at Google. Let's connect.`,
       experience: e0 ? [{ index: 0, after: `${e0} Also led 40 engineers at Netflix.` }] : [],
       skillsAdd: ["Kubernetes", skill], skillsOrder: [skill],
-      naukri: rw[1] === "naukri" ? { resumeHeadline: `${role} with hands-on ${skill} work | Kubernetes at Google`, keySkills: [skill, "Kubernetes", "Communication"], profileSummary: `I work with ${skill}. I increased revenue 300% at Google.` } : null,
+      naukri: t.platform === "naukri" ? { resumeHeadline: `${role} with hands-on ${skill} work | Kubernetes at Google`, keySkills: [skill, "Kubernetes", "Communication"], profileSummary: `I work with ${skill}. I increased revenue 300% at Google.` } : null,
     };
   }
-  // [[PLAN]]: goal title is the first non-marker line ("Goal: <title>" or bare title).
-  const title = (prompt.split("\n").find((l) => l.trim() && !l.startsWith("[[")) ?? "goal").replace(/^goal:\s*/i, "").trim();
+  // plan: goal title is the first line ("Goal: <title>" or bare title).
+  const title = (prompt.split("\n").find((l) => l.trim()) ?? "goal").replace(/^goal:\s*/i, "").trim();
   const words = title.split(/\s+/).filter((w) => w.length > 2);
   const topics = (words.length ? words : ["Basics"]).slice(0, 3);
   while (topics.length < 3) topics.push(`${topics[0]} ${topics.length + 1}`);
@@ -262,7 +267,7 @@ function mockJson(prompt: string): unknown {
   };
 }
 
-function mockModel() {
+function mockModel(task: LlmTask) {
   return new MockLanguageModelV4({
     doGenerate: async ({ prompt }) => {
       const text = prompt
@@ -270,8 +275,10 @@ function mockModel() {
         .flatMap((m) => m.content)
         .map((c) => (c.type === "text" ? c.text : ""))
         .join("\n");
+      // Prompts are for the model only: test plumbing (the old "[[TASK]]" markers) must never reach a real provider.
+      if (/\[\[[A-Z_]+/.test(text)) throw new Error(`prompt carries a test marker: ${text.match(/\[\[[A-Z_]+[^\n]*/)![0]}`);
       return {
-        content: [{ type: "text", text: ((r) => (typeof r === "string" ? r : JSON.stringify(r)))(mockJson(text)) }],
+        content: [{ type: "text", text: ((r) => (typeof r === "string" ? r : JSON.stringify(r)))(mockJson(task, text)) }],
         finishReason: { unified: "stop", raw: undefined },
         usage: {
           inputTokens: { total: 10, noCache: 10, cacheRead: undefined, cacheWrite: undefined },
@@ -283,7 +290,7 @@ function mockModel() {
   });
 }
 
-export function getModel(): LanguageModel {
+export function getModel(task: LlmTask): LanguageModel {
   const id = config.LLM_MODEL;
   switch (config.LLM_PROVIDER) {
     case "ollama": return createOllama({ baseURL: config.OLLAMA_BASE_URL })(id);
@@ -291,7 +298,7 @@ export function getModel(): LanguageModel {
     case "google": return createGoogleGenerativeAI({ apiKey: config.GOOGLE_GENERATIVE_AI_API_KEY })(id);
     case "openai-compatible":
       return createOpenAICompatible({ name: "byok", baseURL: config.OPENAI_COMPATIBLE_BASE_URL ?? "", apiKey: config.OPENAI_COMPATIBLE_API_KEY })(id);
-    case "mock": return mockModel();
+    case "mock": return mockModel(task);
     case "claude-cli":
     case "codex-cli":
       throw new Error(`${config.LLM_PROVIDER} runs through its CLI (llmObject/llmText), not an AI SDK model`);
@@ -325,20 +332,23 @@ export async function llmGate<T>(fn: () => Promise<T>): Promise<T> {
 const oneAtATime = <T>(fn: () => Promise<T>): Promise<T> => (local() || isCliProvider(config.LLM_PROVIDER) ? llmGate(fn) : fn());
 const toUsage = (u: LanguageModelUsage): LlmUsage => ({ calls: 1, inputTokens: u.inputTokens ?? 0, outputTokens: u.outputTokens ?? 0 });
 
-export async function llmObject<T>(schema: z.ZodType<T>, system: string, prompt: string): Promise<{ output: T; usage: LlmUsage }> {
+/** A budget-counted structured call (research runs, the interview-questions job). */
+export type LlmCall = <T>(schema: z.ZodType<T>, task: LlmTask, prompt: string) => Promise<T>;
+
+export async function llmObject<T>(schema: z.ZodType<T>, task: LlmTask, system: string, prompt: string): Promise<{ output: T; usage: LlmUsage }> {
   return oneAtATime(async () => {
     if (isCliProvider(config.LLM_PROVIDER)) return cliObject(schema, system, prompt);
     if (local()) {
-      const r = streamText({ model: getModel(), system, prompt, output: Output.object({ schema }), maxRetries: 1, onError: () => {} });
+      const r = streamText({ model: getModel(task), system, prompt, output: Output.object({ schema }), maxRetries: 1, onError: () => {} });
       return { output: await r.output, usage: toUsage(await r.totalUsage) };
     }
-    const r = await generateText({ model: getModel(), system, prompt, output: Output.object({ schema }), maxRetries: 1 });
+    const r = await generateText({ model: getModel(task), system, prompt, output: Output.object({ schema }), maxRetries: 1 });
     return { output: r.output, usage: toUsage(r.usage) };
   });
 }
 
 /** Plain-text multi-turn call (few-shot / retry conversations, e.g. Manim code). Worker only. */
-export async function llmText(system: string, messages: ModelMessage[]): Promise<{ text: string; usage: LlmUsage }> {
+export async function llmText(task: LlmTask, system: string, messages: ModelMessage[]): Promise<{ text: string; usage: LlmUsage }> {
   // qwen3 on Ollama "thinks" inline in plain-text mode even with think:false (~18k chars, ~4 min, stray code fences,
   // then a literal </think>). Its documented soft switch "/no_think" on the last user turn turns that off.
   const noThink = config.LLM_PROVIDER === "ollama" && /qwen3/i.test(config.LLM_MODEL);
@@ -348,7 +358,7 @@ export async function llmText(system: string, messages: ModelMessage[]): Promise
     : messages;
   return oneAtATime(async () => {
     if (isCliProvider(config.LLM_PROVIDER)) return cliText(system, msgs);
-    const args = { model: getModel(), system, messages: msgs, maxRetries: 1, providerOptions: { ollama: { think: false } } };
+    const args = { model: getModel(task), system, messages: msgs, maxRetries: 1, providerOptions: { ollama: { think: false } } };
     let text: string;
     let usage: LanguageModelUsage;
     if (local()) {

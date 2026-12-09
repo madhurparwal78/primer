@@ -4,6 +4,7 @@ import { ITEM_COLS, getFeed } from "@/lib/feed";
 import { clip, jaccard, lexicalMatch, publisherLabel, terms } from "@/lib/rag";
 import { getBoss } from "@/lib/research/enqueue";
 import type { DeepDive, FeedCandidate, Slide, VideoStatus } from "@/lib/types";
+import { sentences } from "@/lib/text";
 
 // pg-boss fetches by priority DESC: a learner's click jumps ahead of pre-generation.
 const ON_DEMAND = 10;
@@ -166,7 +167,7 @@ const noCites = (s: string) => s.replace(/\s*\[\d+\]/g, "").trim();
 export function distinctSubtitle(subtitle: string, title: string, markdown: string): string {
   const s = clip(subtitle.trim(), 200);
   if (s && s.toLowerCase() !== title.trim().toLowerCase() && jaccard(s, title) <= 0.85) return s;
-  const first = markdown.replace(/^#.*$/gm, "").replace(/\s*\[\d+\]/g, "").split(/(?<=[.!?])\s+/).map((x) => x.trim()).find((x) => x.split(" ").length >= 5);
+  const first = sentences(markdown.replace(/^#.*$/gm, "").replace(/\s*\[\d+\]/g, "")).map((x) => x.trim()).find((x) => x.split(" ").length >= 5);
   return first ? clip(first, 140) : "";
 }
 
@@ -224,8 +225,8 @@ export function slidesFromArticle(markdown: string, flow: string[] | null, title
   const sections = markdown.split(/^##\s+/m).slice(1).map((sec) => {
     const [head, ...body] = sec.split("\n");
     const prose = body.join(" ").replace(/^[-*>]\s+/gm, "").replace(/[*_`#]/g, "");
-    const sentences = noCites(prose).split(/(?<=[.!?])\s+/).filter((x) => x.split(" ").length >= 4).slice(0, 2);
-    return { title: clip(head, 60), points: sentences.map((x) => clip(x, 110)) };
+    const lead = sentences(noCites(prose)).filter((x) => x.split(" ").length >= 4).slice(0, 2);
+    return { title: clip(head, 60), points: lead.map((x) => clip(x, 110)) };
   }).filter((x) => x.title && x.points.length);
   const flowSlides: Slide[] = (flow ?? []).map((step, i) => ({ title: clip(`Step ${i + 1}`, 60), points: [clip(step, 110)], visual: "flow", focus: i }));
   const slides: Slide[] = [];
@@ -235,7 +236,7 @@ export function slidesFromArticle(markdown: string, flow: string[] | null, title
     if (!placed && /how it works/i.test(s.title)) { slides.push(...flowSlides); placed = true; }
   }
   if (!placed) slides.push(...flowSlides);
-  const firstSentence = noCites(markdown.replace(/^#.*$/gm, "")).split(/(?<=[.!?])\s+/).find((x) => x.trim());
+  const firstSentence = sentences(noCites(markdown.replace(/^#.*$/gm, ""))).find((x) => x.trim());
   return slides.length ? slides.slice(0, 8) : [{ title: clip(title, 60), points: [clip(firstSentence ?? title, 110)], visual: "none" }];
 }
 

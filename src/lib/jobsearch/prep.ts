@@ -51,7 +51,7 @@ export function strongestResult(resume: Resume, jobText: string): string | null 
 export function prepPrompt(resume: Resume, jobText: string): string {
   const best = strongestResult(resume, jobText);
   return (
-    `[[APPLY_PREP]]\nJob listing:\n"""\n${jobText.slice(0, 4000)}\n"""\nResume:\n"""\n${resumeAllText(resume).slice(0, 5000)}\n"""\n` +
+    `Job listing:\n"""\n${jobText.slice(0, 4000)}\n"""\nResume:\n"""\n${resumeAllText(resume).slice(0, 5000)}\n"""\n` +
     `1. coverLetter: 3 short paragraphs (under 250 words) for this job, built only on facts in the resume, naming the ` +
     `company and role from the listing. Where a specific detail would help but the resume lacks it, write the literal ` +
     `placeholder "${PLACEHOLDER}" instead of inventing it.` +
@@ -113,7 +113,7 @@ export const prepJob = defineJob<{ user_id: string; application_id: string; job_
     if (!app) throw new Error("application deleted");
     // Same number as /resume's "Recruiter search match" for this resume + job text.
     const match = recruiterSearchMatch(job.resume, job.job_text);
-    const { output } = await llmObject(PrepSchema, SYSTEM, prepPrompt(job.resume, job.job_text));
+    const { output } = await llmObject(PrepSchema, { task: "apply-prep" }, SYSTEM, prepPrompt(job.resume, job.job_text));
     const { coverLetter, answers, dropped } = buildPrep(job.resume, job.job_text, output, app);
     let resumeVersionId: string | null = null;
     try {

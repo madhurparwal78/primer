@@ -44,7 +44,7 @@ describe("interview questions for job goals", () => {
     expect(FUNDAMENTALS.test("DBMS and SQL")).toBe(true);
     expect(FUNDAMENTALS.test("Company research")).toBe(false);
     const p = genPrompt([{ id: "x", title: "Hash tables", text: "A hash table maps keys to buckets." }], true);
-    expect(p.startsWith("[[QUESTIONS n=1]]")).toBe(true);
+    expect(p).toContain("#0 Hash tables");
     expect(p).toContain("time complexity");
     expect(genPrompt([{ id: "x", title: "t", text: "x" }])).not.toContain("time complexity");
   });

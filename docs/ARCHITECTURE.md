@@ -10,7 +10,7 @@ interactive lane first).
 |---|---|
 | Platform | `config` (zod env, lazy), `db` (pool, `q`), `http` (`authed`/`route`/`readJson`/`apiError`: auth, 415, zod → friendly `{error, code}`), `session`, `auth`, `cache`, `url` |
 | Jobs | `jobs` (`defineJob`, `jobView`), `user-jobs` (the list the worker serves and reaps), `research/enqueue` (pg-boss, queue names, research runs) |
-| LLM + grounding | `llm` (providers + mock provider), `cli-llm`, `grounding` (`introducedTerms`, `groundText`, `PLACEHOLDER`), `embed`, `rerank` |
+| LLM + text | `llm` (`llmObject(schema, task, system, prompt)`, `llmText(task, …)`, providers + mock provider), `cli-llm`, `grounding` (`introducedTerms`, `isGrounded`, `groundText`, `PLACEHOLDER`), `text` (`sentences`, `plainWords`, `techWords`, `padded`), `embed`, `rerank` |
 | Learning | `research/*` (plan → retrieve → fetch → enrich → quizzes), `connectors/*`, `rag`, `feed`, `deepdive`, `animate`, `scene`, `goals`, `tests`, `aptitude` |
 | Careers | `resume`, `resume-import`, `resume-checks`, `skills`, `tailor`, `bullet-coach`, `interview`, `question-gen`, `stories`, `mock`, `brief`, `blueprints`, `profile`, `platform-profiles`, `applications`, `dashboard` |
 | Job search | `jobsearch/sources` (APIs), `jobsearch/search` (runs, scoring), `jobsearch/prep` (apply prep) |
@@ -33,9 +33,18 @@ no-op), the ready/failed finish, and the stale-row reaper (`reapSql`: run for th
 at worker start and daily). Research runs, deep dives, interview questions and animations are shared or goal-keyed and
 keep their own flows (`research/enqueue`, `deepdive`, `research/questions-job`, `animate`).
 
+**LLM tasks.** Every call names its task: `llmObject(schema, { task: "enrich", n }, system, prompt)`. Real providers see
+only system + prompt; the mock provider (tests) shapes its answer from the typed task (`LlmTask` in `llm.ts`) and rejects
+any prompt carrying a `[[MARKER`, so test plumbing can't reach a model. Budget-counted callers share `LlmCall`.
+
 **Grounding.** Anything written about the user is filtered by `grounding.ts`: `introducedTerms(after, reference)` lists
-new numbers, capitalised names and job tools; `groundText` drops each sentence that introduces one. Features pass their
-own reference (resume, profile, listing, cited sources) and their own placeholder policy.
+new numbers, capitalised names and job tools; `isGrounded(text, reference, {placeholder?, jobKeywords?})` is the one
+predicate every guard uses (tailor bullets/summary, profile rewrites, brief claims, story metrics, interview outlines);
+`groundText` applies it per sentence. Features pass their own reference (resume, profile, listing, cited sources).
+
+**Feed arrangement.** `rankAndArrange` takes an injected `rng` (`getFeed(goalId, rng)`; tests pass `seededRng`). Explore
+picks follow the topic quota whenever a card allows it, and the opener move is skipped if it would lengthen a topic run,
+so "at most 3 cards of one topic in a row" holds whenever the topics have enough cards (property-tested over 200 seeds).
 
 ## Audit (ranked, Dec 2026)
 
@@ -54,18 +63,21 @@ Done in this pass:
 6. **Dead code**: arXiv RSS fetch/parser (+ fixture, test); `export` dropped from job failure messages.
 7. **Poll responses** built by hand in 6 places → `jobView`.
 
+Done in the second pass:
+
+8. **Mock-LLM markers in prompts** (`[[TAILOR]]`, `[[MOCK_SCORE followUp=… dims=…]]`, … at 19 prompt sites) → typed
+   `LlmTask` beside the prompt; markers removed; the mock rejects marker prompts. Manim requests stored with the old
+   marker line are stripped before use.
+9. **Feed "≤ 3 of a topic in a row" (bug)**: explore picks ignored the topic quota and the opener move could extend the
+   first topic's run (seen as a flaky test) → both fixed, property test added, integration test seeded.
+10. **Repeated guard/normalisers** → `isGrounded` (8 call sites), `text.ts` (sentence split ×9, `plainWords` ×2,
+    `techWords`/`padded` ×4), with property tests.
+11. **Role-family mentions (behaviour fix)**: "named twice in the job text" counted regex hits, so "embedded firmware for
+    microcontrollers" counted as 3; it now counts sentences/lines that mention the family.
+
 Remaining (largest first):
 
-1. **Mock-LLM markers in production prompts** (`[[TAILOR]]`, `[[MOCK_SCORE followUp=… dims=…]]`, … in ~15 prompts):
-   every real model receives test plumbing. Fix: `llmObject(schema, system, prompt, {task, meta})`, the mock dispatches
-   on `task`, prompts lose the markers. Touches every prompt + `llm.ts` mock (~250 lines), so it needs its own pass.
-2. **`introducedTerms` callers re-implement sentence filtering** (`tailor` bullets, `platform-profiles` headlines,
-   `brief` citations, `stories` metrics): each could be `groundText` with an options bag (job keywords, placeholder).
-3. **Word tokenisers**: ~8 local `words`/`norm`/`wordSet` regexes (prep, mock, brief, skills, resume, platform-profiles,
-   resume-import) with slightly different rules. One `tokens(text, {minLen})` in `grounding.ts` would do.
-4. **Specialisation count**: "named at least twice in the job text" counts regex hits, so one mention of "embedded
-   firmware" counts twice. Count distinct lines instead (behaviour change, so not done here).
-5. **Flaky `feed.test.ts` "≤ 3 of a topic in a row"**: `getFeed` defaults to `Math.random`; the explore step can break
-   the run limit. Seed the rng in the test, then check `rankAndArrange`'s final pass.
-6. **Exports used only in their own file** (~60, mostly prompts and schemas exported "for tests" that no test imports).
-7. Large files: `research/pipeline.ts` (710), `platform-profiles.ts` (~620: parse + checks + rewrite in one file).
+1. **Exports used only in their own file** (~60, mostly prompts and schemas exported "for tests" that no test imports).
+2. Large files: `research/pipeline.ts` (~710), `platform-profiles.ts` (~620: parse + checks + rewrite in one file).
+3. Tokenisers with deliberately different rules stay local and named for their rule: `prep` metric words, `brief`
+   citation-aware sentences and content words, `feed` ASCII title words, `skills` aliases, `resume-import` URL keys.

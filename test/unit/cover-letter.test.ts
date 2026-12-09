@@ -22,7 +22,7 @@ describe("cover letter carries the strongest relevant quantified result (QA)", (
   });
   it("the prompt requires it, and the letter gets it even when the model leaves it out (mock LLM)", async () => {
     expect(prepPrompt(resume, JD)).toMatch(/MUST include this result.*cutting monthly churn 8%/);
-    const { output } = await llmObject(z.object({ coverLetter: z.string(), answers: z.array(z.object({ question: z.string(), answer: z.string() })).optional() }), "s", prepPrompt(resume, JD));
+    const { output } = await llmObject(z.object({ coverLetter: z.string(), answers: z.array(z.object({ question: z.string(), answer: z.string() })).optional() }), { task: "apply-prep" }, "s", prepPrompt(resume, JD));
     const r = buildPrep(resume, JD, output, { company: "Acme", role: "Data Scientist" });
     expect(r.coverLetter).toContain("cutting monthly churn 8% and saving ₹1.2 crore a year");
     expect(r.coverLetter).not.toMatch(/Google|300/);

@@ -1,8 +1,9 @@
+import type { LlmCall } from "@/lib/llm";
 import { z } from "zod";
 import { q } from "@/lib/db";
 import { keywords } from "@/lib/resume";
 import type { BlueprintRound, CareerLevel, InterviewBlueprint, InterviewQuestion, Level, QuestionCategory, StoredTopic } from "@/lib/types";
-import { introducedTerms } from "@/lib/grounding";
+import { isGrounded } from "@/lib/grounding";
 
 export const CATEGORIES: QuestionCategory[] = ["technical", "system_design", "behavioral", "resume", "role"];
 const MIN_QUESTIONS = 8;
@@ -58,7 +59,7 @@ const STORY = (about: string) => `Prepare a story about ${about.replace(/[.?]+$/
 
 /** Behavioral/resume outlines may only use what the resume says: bullets that add numbers/names it lacks are dropped. */
 export function groundOutline(outline: string[], resume: string | null, about: string): string[] {
-  const kept = resume?.trim() ? outline.filter((b) => !introducedTerms(b, resume).length) : [];
+  const kept = resume?.trim() ? outline.filter((b) => isGrounded(b, resume)) : [];
   return kept.length ? kept : [STORY(about)];
 }
 
@@ -206,7 +207,7 @@ export function interviewPrompt(kind: "tech" | "story", ctx: {
   const story = kind === "story";
   const rounds = (ctx.rounds ?? []).filter((r) => r.questionTypes.some((t) => ctx.categories.includes(t)));
   return (
-    `[[INTERVIEW kind=${kind} n=${ctx.n}]]\nGoal: ${ctx.title}\nLevel: ${ctx.level}\nCategories: ${ctx.categories.join(", ")}\n` +
+    `Goal: ${ctx.title}\nLevel: ${ctx.level}\nCategories: ${ctx.categories.join(", ")}\n` +
     `Topics: ${ctx.topics.map((t) => t.name).filter((n) => !isPractice(n)).join("; ")}\n` +
     `Write ${ctx.n} likely interview questions for this candidate, most important first, using ONLY these categories ` +
     `(technical = skills/technologies from the job; system_design = design and scale; role = this company/role; ` +
@@ -258,7 +259,7 @@ export async function createInterviewQuestions(args: {
   userId: string;
   topics: Pick<StoredTopic, "name">[];
   callsLeft: () => number;
-  llm: <T>(schema: z.ZodType<T>, prompt: string) => Promise<T>;
+  llm: LlmCall;
 }): Promise<number> {
   const { goal, topics } = args;
   const [{ n }] = await q<{ n: number }>(`SELECT count(*)::int AS n FROM interview_questions WHERE goal_id = $1`, [goal.id]);
@@ -278,7 +279,7 @@ export async function createInterviewQuestions(args: {
   const drafts: Draft[] = [];
   for (const c of calls) {
     try {
-      const out = await args.llm(QuestionsSchema, interviewPrompt(c.kind, { ...ctx, title: goal.title, categories: c.categories, n: c.n, rounds }));
+      const out = await args.llm(QuestionsSchema, { task: "interview", kind: c.kind, n: c.n }, interviewPrompt(c.kind, { ...ctx, title: goal.title, categories: c.categories, n: c.n, rounds }));
       drafts.push(...normalizeQuestions(out.questions, { ...ctx, fallback: c.categories[0], allowed: c.categories }));
     } catch (e) {
       console.warn("[research] interview questions call failed:", e);

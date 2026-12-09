@@ -8,6 +8,7 @@ import { canonSkill, listingSkills, resumeHas } from "@/lib/skills";
 import { getProfile } from "@/lib/profile";
 import type { CareerLevel, CareerProfile, Resume } from "@/lib/types";
 import { INDIA_COMPANIES, SOURCES, usable, type ListingIn, type SearchInput } from "./sources";
+import { padded } from "@/lib/text";
 
 const SEARCH_FAILED = "Couldn't reach any job source right now. Try again in a few minutes.";
 const MAX_PER_RUN = 300;
@@ -108,7 +109,7 @@ const simScale = (sim: number) => Math.min(1, Math.max(0, (sim - 0.2) / 0.6));
  */
 export function skillMatch(resume: Resume, jobText: string, company = "") {
   const text = resumeText(resume);
-  const lower = ` ${text.toLowerCase().replace(/[^\p{L}\p{N}+#.]+/gu, " ")} `;
+  const lower = padded(text);
   const wanted = listingSkills(jobText, company, resume.skills, lower);
   const skills = new Set(resume.skills.map(canonSkill));
   const matched = wanted.filter((t) => resumeHas(resume, t.term, skills, text));

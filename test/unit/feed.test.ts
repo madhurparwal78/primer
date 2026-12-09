@@ -64,6 +64,28 @@ describe("rankAndArrange", () => {
   });
 });
 
+describe("rankAndArrange topic runs (property)", () => {
+  const longestRun = (out: FeedCandidate[]) => out.reduce((m, c, i) => {
+    let n = 1;
+    while (i - n >= 0 && out[i - n].topic === c.topic) n++;
+    return Math.max(m, n);
+  }, 0);
+
+  it("never serves more than 3 cards of one topic in a row when every topic has enough cards (200 random pools/seeds)", () => {
+    const types = ["article", "video", "paper", "news", "resource"] as const;
+    for (let seed = 1; seed <= 200; seed++) {
+      const r = seeded(seed);
+      const topics = ["A", "B", "C"].slice(0, 2 + Math.floor(r() * 2));
+      const pool = Array.from({ length: 45 }, (_, i) => cand(`p${seed}-${i}`, types[Math.floor(r() * types.length)], r(), {
+        topic: topics[i % topics.length], curated: r() < 0.3, keyPoints: r() < 0.3 ? ["k"] : [], role: r() < 0.5 ? "concept" : "example",
+        url: `https://d${i % 15}.test/${i}`,
+      }));
+      const out = rankAndArrange(pool, {}, { rng: seeded(seed * 7), size: 20, topicOrder: topics });
+      expect(longestRun(out), `seed ${seed}: ${out.map((c) => c.topic).join("")}`).toBeLessThanOrEqual(3);
+    }
+  });
+});
+
 describe("rankAndArrange RAG features", () => {
   it("boosts weak topics via mastery", () => {
     const cs = [cand("strong", "article", 0.6, { topic: "A" }), cand("weak", "article", 0.6, { topic: "B" })];

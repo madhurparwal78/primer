@@ -6,7 +6,8 @@ import { llmObject } from "@/lib/llm";
 import { keywords, resumeAllText } from "@/lib/resume";
 import { canonSkill, lexiconSkills, listingSkills, termPattern, type SkillTerm } from "@/lib/skills";
 import type { Resume, TailorResult } from "@/lib/types";
-import { introducedTerms } from "@/lib/grounding";
+import { isGrounded } from "@/lib/grounding";
+import { padded, techWords } from "@/lib/text";
 
 const TAILOR_FAILED = "Couldn't tailor your resume right now. Try again in a few minutes.";
 
@@ -62,7 +63,7 @@ function isNoise(term: string, companyWords: Set<string>): boolean {
 export function jobTerms(resume: Resume, jobText: string): SkillTerm[] {
   const companies = jobCompanies(jobText);
   const companyWords = new Set(companies.flatMap((c) => c.toLowerCase().split(/\s+/)));
-  const lower = ` ${resumeAllText(resume).toLowerCase().replace(/[^\p{L}\p{N}+#.]+/gu, " ")} `;
+  const lower = padded(resumeAllText(resume));
   return listingSkills(jobText, companies.join(" | "), resume.skills, lower).filter((t) => !isNoise(t.term, companyWords));
 }
 
@@ -116,7 +117,7 @@ function resumeFacts(r: Resume, evidenced: string[]): string[] {
 
 export function tailorPrompt(resume: Resume, jobText: string, evidenced: string[], refs: BulletRef[]): string {
   return (
-    `[[TAILOR]]\nJob description:\n"""\n${jobText.slice(0, 3000)}\n"""\n` +
+    `Job description:\n"""\n${jobText.slice(0, 3000)}\n"""\n` +
     `Job keywords the resume already supports, most important first: ${evidenced.join(", ") || "(none)"}\n` +
     `Tailor this resume to the job using ONLY what the resume already says. Never add an employer, title, date, metric, ` +
     `number, tool or skill that is not in the resume.\n` +
@@ -145,13 +146,12 @@ export function buildTailorResult(resume: Resume, jobText: string, out: z.infer<
   const evidenced = before.matched;
   const refs = bulletRefs(resume);
   let dropped = 0;
-  const lower = (s: string) => ` ${s.toLowerCase().replace(/[^\p{L}\p{N}+#.]+/gu, " ")} `;
   const added = (b: string, a: string) => before.matched.filter((k) => termPattern(k).test(a) && !termPattern(k).test(b));
   // A bullet without a number may carry the exact metric placeholder; everything else must already be in the resume.
   const safeBullet = (b: string, a: string) => {
     if (!a || a === b.trim()) return false;
     const placeholder = a.includes(METRIC_PLACEHOLDER);
-    const ok = a.length <= MAX_BULLET && !(placeholder && /\d/.test(b)) && !introducedTerms(a.replaceAll(METRIC_PLACEHOLDER, ""), ref, jobKw).length;
+    const ok = a.length <= MAX_BULLET && !(placeholder && /\d/.test(b)) && isGrounded(a, ref, { placeholder: METRIC_PLACEHOLDER, jobKeywords: jobKw });
     if (!ok) dropped++;
     return ok;
   };
@@ -168,7 +168,7 @@ export function buildTailorResult(resume: Resume, jobText: string, out: z.infer<
   const facts = resumeFacts(resume, evidenced);
   const rawLines = out.summaryLines ?? out.summary?.split(/\n|(?<=\.)\s+/) ?? [];
   const lines = rawLines.map((l) => l.replace(/^[-•*\d.)\s]+/, "").replace(/\s+/g, " ").trim()).filter(Boolean);
-  const grounded = lines.length === 3 && lines.every((l) => l.length <= 200 && !introducedTerms(l, ref, jobKw).length && facts.some((f) => lower(l).includes(` ${f} `) || l.toLowerCase().includes(f) && /\d/.test(f)));
+  const grounded = lines.length === 3 && lines.every((l) => l.length <= 200 && isGrounded(l, ref, { jobKeywords: jobKw }) && facts.some((f) => padded(l).includes(` ${f} `) || l.toLowerCase().includes(f) && /\d/.test(f)));
   if (lines.length && !grounded) dropped++;
   const summary = grounded ? { before: resume.summary, after: lines.join("\n") } : null;
   const skillSet = new Set(resume.skills.map(canonSkill));
@@ -198,7 +198,7 @@ export function buildTailorResult(resume: Resume, jobText: string, out: z.infer<
  * when empty. Unevidenced job skills never appear here (they're gaps).
  */
 function skillsSection(ref: string, resume: Resume, model: { functional?: string[]; technical?: string[] } | null, evidenced: string[], priority: string[], refLower: string, companyWords: Set<string>): TailorResult["skillsSection"] {
-  const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}+#.]+/gu, " ").trim();
+  const norm = (s: string) => techWords(s).trim();
   const inResume = (s: string) => !!norm(s) && refLower.includes(` ${norm(s)} `);
   const spelling = new Map(resume.skills.map((s) => [norm(s), s]));
   const rank = (s: string) => { const i = priority.findIndex((p) => norm(s) === p || norm(s).includes(p)); return i < 0 ? 99 : i; };
@@ -235,7 +235,7 @@ export function applyTailor(resume: Resume, r: Pick<TailorResult, "summary" | "b
 export async function tailorResume(resume: Resume, jobText: string): Promise<{ result: TailorResult; dropped: number }> {
   const terms = jobTerms(resume, jobText);
   const evidenced = rankKeywords(jobText, terms, tailorScore(resume, terms).matched).filter((k) => k.inResume).map((k) => k.term);
-  const { output } = await llmObject(TailorSchema, SYSTEM, tailorPrompt(resume, jobText, evidenced, bulletRefs(resume)));
+  const { output } = await llmObject(TailorSchema, { task: "tailor" }, SYSTEM, tailorPrompt(resume, jobText, evidenced, bulletRefs(resume)));
   return buildTailorResult(resume, jobText, output);
 }
 

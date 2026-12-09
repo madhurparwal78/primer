@@ -34,7 +34,7 @@ else
   echo '{"is_error":false,"result":"","structured_output":{"topics":[{"name":"Bread","phrases":["x"]}]},"usage":{"input_tokens":3,"output_tokens":4}}'
 fi`);
     Object.assign(process.env, { PATH: `${bin}:${saved.PATH}`, LLM_PROVIDER: "claude-cli" });
-    const r = await llmObject(PlanSchema, "SYS", "Plan sourdough; it's 'quoted' & $(not-a-shell)");
+    const r = await llmObject(PlanSchema, { task: "plan" }, "SYS", "Plan sourdough; it's 'quoted' & $(not-a-shell)");
     expect(r.output).toEqual({ topics: [{ name: "Bread", phrases: ["x"] }] });
     expect(r.usage).toEqual({ calls: 2, inputTokens: 6, outputTokens: 8 });
     const stdins = calls("claude").map((f) => readFileSync(path.join(bin, f), "utf8")).sort((a, b) => a.length - b.length);
@@ -49,7 +49,7 @@ fi`);
     script("codex", `while [ $# -gt 0 ]; do if [ "$1" = "-o" ]; then out="$2"; fi; if [ "$1" = "--output-schema" ]; then cp "$2" "${bin}/codex.schema.json"; fi; shift; done
 echo '{"topics":[{"name":"Bread","phrases":null,"objectives":null}],"academic":null}' > "$out"`);
     Object.assign(process.env, { PATH: `${bin}:${saved.PATH}`, LLM_PROVIDER: "codex-cli" });
-    const r = await llmObject(PlanSchema, "SYS", "Plan sourdough");
+    const r = await llmObject(PlanSchema, { task: "plan" }, "SYS", "Plan sourdough");
     expect(r.output).toEqual({ topics: [{ name: "Bread" }] });
     expect(JSON.parse(readFileSync(path.join(bin, "codex.schema.json"), "utf8")).required).toEqual(["topics", "academic"]);
     expect(readFileSync(path.join(bin, calls("codex")[0]), "utf8")).toBe("SYS\n\nPlan sourdough"); // no system flag: prepended
@@ -58,11 +58,11 @@ echo '{"topics":[{"name":"Bread","phrases":null,"objectives":null}],"academic":n
   it("text calls flatten the conversation; a failing CLI surfaces as an error", async () => {
     script("claude", `echo '{"is_error":false,"result":"print(1)"}'`);
     Object.assign(process.env, { PATH: `${bin}:${saved.PATH}`, LLM_PROVIDER: "claude-cli" });
-    const r = await llmText("SYS", [{ role: "user", content: "a" }, { role: "assistant", content: "b" }, { role: "user", content: "c" }]);
+    const r = await llmText({ task: "manim" }, "SYS", [{ role: "user", content: "a" }, { role: "assistant", content: "b" }, { role: "user", content: "c" }]);
     expect(r.text).toBe("print(1)");
     const stdin = readFileSync(path.join(bin, calls("claude").at(-1)!), "utf8");
     expect(stdin).toBe("User:\na\n\nAssistant:\nb\n\nUser:\nc");
     script("claude", `echo "not logged in" >&2; exit 1`);
-    await expect(llmText("SYS", [{ role: "user", content: "a" }])).rejects.toThrow(/claude failed.*not logged in/s);
+    await expect(llmText({ task: "manim" }, "SYS", [{ role: "user", content: "a" }])).rejects.toThrow(/claude failed.*not logged in/s);
   });
 });

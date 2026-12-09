@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { llmObject } from "@/lib/llm";
-import { buildRubric, OFF_TOPIC_DIM_MAX, OFF_TOPIC_MAX, scorePrompt, scoreSchema } from "@/lib/mock";
+import { buildRubric, ROUND_DIMS, OFF_TOPIC_DIM_MAX, OFF_TOPIC_MAX, scorePrompt, scoreSchema } from "@/lib/mock";
 
 const question = "Explain the difference between an INNER JOIN and a LEFT JOIN in SQL, and when would you add an index to speed up a join?";
 const score = async (answer: string) => {
-  const { output } = await llmObject(scoreSchema("technical"), "score", scorePrompt({ roundType: "technical", question, answer, background: "", allowFollowUp: false }));
+  const { output } = await llmObject(scoreSchema("technical"), { task: "mock-score", followUp: false, dims: ROUND_DIMS.technical.map((d) => d.key) }, "score", scorePrompt({ roundType: "technical", question, answer, background: "", allowFollowUp: false }));
   return { raw: output, ...buildRubric(output, "", false, "technical") };
 };
 

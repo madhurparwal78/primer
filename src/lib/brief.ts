@@ -12,7 +12,7 @@ import { getProfile } from "@/lib/profile";
 import { resumeAllText } from "@/lib/resume";
 import { isBlockedUrl } from "@/lib/rag";
 import type { CompanyBrief, RawItem, Resume } from "@/lib/types";
-import { groundText, introducedTerms, PLACEHOLDER } from "@/lib/grounding";
+import { groundText, isGrounded, PLACEHOLDER } from "@/lib/grounding";
 
 /**
  * Company brief + pitch for one application: public company info (Wikipedia, SearXNG, HN via the query cache), then ONE
@@ -127,7 +127,7 @@ const SYSTEM =
 
 export function briefPrompt(ctx: { company: string; role: string; jobText: string; resume: Resume; profile: string; sources: Source[] }): string {
   return (
-    `[[BRIEF]]\nCompany: ${ctx.company}\nRole: ${ctx.role}\n` +
+    `Company: ${ctx.company}\nRole: ${ctx.role}\n` +
     `Sources:\n${ctx.sources.map((s) => `[${s.n}] ${s.title}\n${s.text}`).join("\n") || "(none)"}\n` +
     (ctx.jobText ? `Job description:\n"""\n${ctx.jobText.slice(0, 3000)}\n"""\n` : "") +
     `Resume:\n"""\n${resumeAllText(ctx.resume).slice(0, 5000)}\n"""\n` + (ctx.profile ? `Profile: ${ctx.profile}\n` : "") +
@@ -148,7 +148,7 @@ function cited(claim: string, byN: Map<number, Source>, company: string, used: S
   const ns = [...claim.matchAll(CITE)].map((m) => Number(m[1])).filter((n) => byN.has(n));
   if (!ns.length) return null;
   const text = claim.replace(CITE, "").replace(/\s+/g, " ").trim();
-  if (!text || introducedTerms(text, `${ns.map((n) => `${byN.get(n)!.title}\n${byN.get(n)!.text}`).join("\n")}\n${company}`).length) return null;
+  if (!text || !isGrounded(text, `${ns.map((n) => `${byN.get(n)!.title}\n${byN.get(n)!.text}`).join("\n")}\n${company}`)) return null;
   ns.forEach((n) => used.add(n));
   return text;
 }
@@ -190,7 +190,7 @@ export function buildBrief(out: z.infer<typeof BriefSchema>, ctx: {
   const qs: string[] = [];
   for (const x of new Set((out.questionsToAsk ?? []).map((x) => x.replace(CITE, "").replace(/\s+/g, " ").trim().slice(0, 300)))) {
     if (x.length <= 10 || !x.endsWith("?") || qs.length >= 6) continue;
-    if (introducedTerms(x, questionRef).length) dropped++;
+    if (!isGrounded(x, questionRef)) dropped++;
     else qs.push(x);
   }
   for (const g of GENERIC_QUESTIONS) if (qs.length < 4 && !qs.includes(g)) qs.push(g);
@@ -259,7 +259,7 @@ export const briefJob = defineJob<{ user_id: string; application_id: string; res
     const jobText = app.job_text?.trim() || app.notes.trim();
     const [{ sources, news, thin }, profile] = await Promise.all([gatherCompany(app.company, app.url), profileText(job.user_id)]);
     const ctx = { company: app.company, role: app.role, jobText, resume: job.resume, profile, sources, news, thin };
-    const { output } = await llmObject(BriefSchema, SYSTEM, briefPrompt(ctx));
+    const { output } = await llmObject(BriefSchema, { task: "brief" }, SYSTEM, briefPrompt(ctx));
     const { brief, dropped } = buildBrief(output, ctx);
     console.log(`[brief] ${id}: ${sources.length} sources, dropped ${dropped} ungrounded claims`);
     return { result: JSON.stringify(brief) };

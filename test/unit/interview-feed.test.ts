@@ -109,7 +109,7 @@ describe("role-relevance gate (job goals)", () => {
   // One title per specialisation (each matches only its own entry).
   const SAMPLE: Record<string, string> = {
     frontend: "Front end interview preparation", backend: "Back-end interview questions", mobile: "Android interview questions",
-    "accounting software": "Open-source accounting software tour", "game development": "Unreal Engine basics", embedded: "Firmware basics",
+    "accounting software": "Open-source accounting software tour", "game development": "Unreal Engine basics", embedded: "Firmware for microcontrollers",
     "visual design": "Figma for beginners",
   };
   const neutral = { title: "Prepare for: Data Engineer", job: "Data Engineer\nBuild batch pipelines in Python and SQL." };
@@ -123,6 +123,9 @@ describe("role-relevance gate (job goals)", () => {
       expect(offRole(title, { ...neutral, job: `${neutral.job}\n${title}.\nMore ${title}.` }), title).toBeNull();
     }
     expect(offRole("Designing idempotent payment APIs", backend)).toBeNull(); // no specialisation at all
+    // Mentions are counted per sentence/line, not per matching word.
+    expect(offRole("Arduino projects", { ...neutral, job: `${neutral.job}\nSome embedded firmware on microcontrollers.` })).toBe("embedded");
+    expect(offRole("Arduino projects", { ...neutral, job: `${neutral.job}\nSome embedded work.\nFirmware updates too.` })).toBeNull();
     expect(offRole("Front end interview preparation", backend)).toBe("frontend"); // backend job says "frontend team" once
   });
 

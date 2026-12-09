@@ -5,6 +5,7 @@ import { execSync } from "node:child_process";
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { q, pool, LOCAL_USER } from "@/lib/db";
 import { runResearch } from "@/lib/research/pipeline";
+import { seededRng } from "@/lib/aptitude";
 import { getFeed, topicStats } from "@/lib/feed";
 import { hybridSearch } from "@/lib/search";
 import type { ContentType, FeedCard, RawItem } from "@/lib/types";
@@ -76,7 +77,7 @@ describe("feed", () => {
   });
 
   it("returns one lesson block per topic in curriculum order: animation in the visual slot, recall quiz in the block", async () => {
-    const cards = await getFeed(goalId);
+    const cards = await getFeed(goalId, seededRng(7));
     const items = itemCards(cards);
     expect(items).toHaveLength(20);
     const order = items.map((c) => TOPICS.indexOf(c.topic!));

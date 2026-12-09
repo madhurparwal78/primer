@@ -12,7 +12,7 @@ import { strongestResult } from "@/lib/jobsearch/prep";
 import { canonSkill, termPattern } from "@/lib/skills";
 import { jobTerms, rankKeywords } from "@/lib/tailor";
 import type { Platform, PlatformChecks, PlatformProfile, PlatformRewrite, Resume } from "@/lib/types";
-import { groundText, introducedTerms, PLACEHOLDER } from "@/lib/grounding";
+import { groundText, isGrounded, PLACEHOLDER } from "@/lib/grounding";
 
 export const PLATFORMS = ["linkedin", "indeed", "naukri"] as const satisfies readonly Platform[];
 export const isPlatform = (p: string): p is Platform => (PLATFORMS as readonly string[]).includes(p);
@@ -219,7 +219,7 @@ const IMPORT_SYSTEM =
   "You copy profile text into JSON fields. Respond only with JSON matching the schema. Every value must be copied from the " +
   "given text: never add, guess, reword or improve anything. Leave a field empty when the text lacks it.";
 export const leftoverPrompt = (platform: Platform, leftovers: string) =>
-  `[[PLATFORM_IMPORT]]\nThis text is from the user's own ${platform} profile. Put it into: headline, about, location, ` +
+  `This text is from the user's own ${platform} profile. Put it into: headline, about, location, ` +
   `experience [{title, company, dates, description}], skills. Copy text exactly.\n\nProfile text:\n"""\n${leftovers.slice(0, 6000)}\n"""`;
 
 /** Merge the model's structuring of the leftovers into the deterministic draft: only empty fields, only words the text has. Pure. */
@@ -274,7 +274,7 @@ export const platformImportJob = defineJob<{ platform: Platform; text: string | 
     let draft = job.draft;
     const warnings = [...job.warnings];
     try {
-      const { output } = await llmObject(LeftoverSchema, IMPORT_SYSTEM, leftoverPrompt(job.platform, job.text ?? ""));
+      const { output } = await llmObject(LeftoverSchema, { task: "platform-import" }, IMPORT_SYSTEM, leftoverPrompt(job.platform, job.text ?? ""));
       const m = mergeLeftovers(draft, output, job.text ?? "");
       draft = m.profile;
       if (m.dropped) warnings.push(`${m.dropped} detail${m.dropped > 1 ? "s" : ""} that weren't in your text were left out.`);
@@ -486,7 +486,7 @@ export function rewritePrompt(i: RewriteInput): string {
   const terms = targetTerms(i.resume, i.jobText, i.roleTitle);
   const best = strongestResult(i.resume, i.jobText ?? terms.join(" "));
   return (
-    `[[PROFILE_REWRITE platform=${i.platform}]]\nTarget role: ${i.roleTitle || terms[0] || "(not set)"}\n` +
+    `Target role: ${i.roleTitle || terms[0] || "(not set)"}\n` +
     `Recruiter search terms for the target, most important first: ${terms.join(", ") || "(none)"}\n` +
     (i.jobText ? `Target job description:\n"""\n${i.jobText.slice(0, 2500)}\n"""\n` : "") +
     `Resume:\n"""\n${resumeAllText(i.resume).slice(0, 4000)}\n"""\nCurrent ${i.platform} profile:\nHeadline: ${i.profile.headline}\nAbout: ${i.profile.about.slice(0, 2000)}\n` +
@@ -517,7 +517,7 @@ export function buildRewrite(i: RewriteInput, out: RewriteOut): { result: Platfo
   const resumeRef = resumeAllText(i.resume);
   const jobKw = i.jobText ? jobTerms(i.resume, i.jobText).map((t) => t.term) : [];
   let dropped = 0;
-  const grounded = (t: string) => !introducedTerms(t.replaceAll(PLACEHOLDER, ""), ref, jobKw).length;
+  const grounded = (t: string) => isGrounded(t, ref, { placeholder: PLACEHOLDER, jobKeywords: jobKw });
   const evidenced = (skill: string) => !!skill.trim() && has(resumeRef, skill.trim()) && grounded(skill);
 
   // Headlines: grounded, within the limit, distinct; topped up with deterministic ones built from the resume.
@@ -600,7 +600,7 @@ export function fallbackHeadlines(i: RewriteInput): string[] {
 export const rewriteJob = defineJob<{ input: RewriteInput }>({
   table: "platform_profile_rewrites", queue: "profile-rewrite", tag: "profile-rewrite", cap: () => config.PROFILE_REWRITE_DAILY_CAP, failMsg: REWRITE_FAILED, claim: "input",
   work: async (job, id) => {
-    const { output } = await llmObject(RewriteSchema, REWRITE_SYSTEM, rewritePrompt(job.input));
+    const { output } = await llmObject(RewriteSchema, { task: "profile-rewrite", platform: job.input.platform }, REWRITE_SYSTEM, rewritePrompt(job.input));
     const { result, dropped } = buildRewrite(job.input, output);
     console.log(`[profile-rewrite] ${id}: ${result.headlines.length} headlines, ${result.experience.length} roles, dropped ${dropped} ungrounded`);
     return { result: JSON.stringify(result), input: "{}" };

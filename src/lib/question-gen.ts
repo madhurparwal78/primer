@@ -30,7 +30,7 @@ export const FUNDAMENTALS = /\b(oops?|object[- ]oriented|dbms|sql|database|opera
 const PG_FUNDAMENTALS = FUNDAMENTALS.source.replace(/\\b/g, "\\y");
 
 export const genPrompt = (items: Src[], fundamentals = false) =>
-  `[[QUESTIONS n=${items.length}]]\nFor each item below write one multiple-choice question (3-4 choices, one correct) ` +
+  `For each item below write one multiple-choice question (3-4 choices, one correct) ` +
   `whose facts come from that item's text only, with a one-sentence explanation. ${MCQ_RULES} Return {items: [{index, ` +
   `question, choices, answerIndex, explanation}]}.` +
   (fundamentals
@@ -68,7 +68,7 @@ export const questionGenJob = defineJob<{ goal_id: string }>({
         ORDER BY 4 DESC, gi.relevance DESC, ci.id LIMIT $2`, [job.goal_id, MAX_NEW, hiring, PG_FUNDAMENTALS]);
     let added = 0;
     if (items.length) {
-      const { output } = await llmObject(GenSchema, SYSTEM, genPrompt(items, items.some((x) => x.fundamentals)));
+      const { output } = await llmObject(GenSchema, { task: "questions", n: items.length }, SYSTEM, genPrompt(items, items.some((x) => x.fundamentals)));
       const quizzes = groundGenerated(items, output);
       if (quizzes.length) {
         await q(

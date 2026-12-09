@@ -55,7 +55,7 @@ describe("tests: drawing and grading", () => {
 describe("generated questions", () => {
   it("keeps only grounded, one per item", () => {
     const items = [{ id: "i0", title: "Paxos", text: "Paxos reaches consensus among replicas using a quorum of acceptors." }];
-    expect(genPrompt(items)).toMatch(/^\[\[QUESTIONS n=1\]\]/);
+    expect(genPrompt(items)).toContain("#0 Paxos");
     const out = groundGenerated(items, { items: [
       { index: 0, question: "Paxos needs?", choices: ["quorum", "token", "leaderboard"], answerIndex: 0 },
       { index: 0, question: "Again?", choices: ["quorum", "x"], answerIndex: 0 },

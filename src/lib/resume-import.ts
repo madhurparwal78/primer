@@ -58,7 +58,7 @@ const SYSTEM =
   "given text: never add, guess, reword or improve anything. Dates exactly as written. Leave a field empty when the text lacks it.";
 
 export const importPrompt = (text: string) =>
-  `[[IMPORT]]\nPut this resume into the JSON fields: name, headline, email, phone, location, summary, links [{label, url}], ` +
+  `Put this resume into the JSON fields: name, headline, email, phone, location, summary, links [{label, url}], ` +
   `experience [{company, title, location, start, end, bullets}], education [{school, degree, start, end, details}], skills, ` +
   `projects [{name, url, bullets}], certifications (one string per certification/licence). Copy text exactly; one bullet per bullet point.\n\nResume text:\n"""\n${text}\n"""`;
 
@@ -217,7 +217,7 @@ async function structure(text: string, id: string) {
   if (text.length > MAX_TEXT) warnings.push("Your resume is long: only its first part was read. Check the later sections.");
   let resume: Resume | null = null;
   try {
-    const { output } = await llmObject(DraftSchema, SYSTEM, importPrompt(text.slice(0, MAX_TEXT)));
+    const { output } = await llmObject(DraftSchema, { task: "import" }, SYSTEM, importPrompt(text.slice(0, MAX_TEXT)));
     const g = groundDraft(output, text);
     if (g.dropped) warnings.push(`${g.dropped} detail${g.dropped > 1 ? "s" : ""} that weren't in your file were left out.`);
     if (g.resume.name || g.resume.experience.length) resume = g.resume;

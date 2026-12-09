@@ -5,7 +5,7 @@ import { defineJob, jobView } from "@/lib/jobs";
 import { llmObject } from "@/lib/llm";
 import { resumeAllText } from "@/lib/resume";
 import { COMPETENCIES, type Competency, type Resume, type Story, type StoryDraft } from "@/lib/types";
-import { groundText, introducedTerms, PLACEHOLDER } from "@/lib/grounding";
+import { groundText, isGrounded, PLACEHOLDER } from "@/lib/grounding";
 
 /** Story bank: STAR stories tagged to competencies, PRIVATE per user. Drafts from the resume never invent facts. */
 export const MAX_STORIES = 50;
@@ -141,7 +141,7 @@ export const ASK_DECISION = "[what did you decide and why?]";
 
 export function storiesPrompt(resume: Resume): string {
   return (
-    `[[STORIES]]\nResume:\n"""\n${resumeAllText(resume).slice(0, 6000)}\n"""\n` +
+    `Resume:\n"""\n${resumeAllText(resume).slice(0, 6000)}\n"""\n` +
     `Draft 4-8 STAR interview stories from distinct pieces of work in this resume, each built for a DIFFERENT competency ` +
     `where the resume allows (ownership, conflict, failure, impact, learning...). A story is not a restated bullet: ` +
     `situation = the context AND what made it hard (a constraint, conflict, risk, deadline or obstacle); task = what you ` +
@@ -184,7 +184,7 @@ export function buildDrafts(resume: Resume, raw: z.infer<typeof DraftSchema>["st
     star.situation = ask(star.situation, TENSION, ASK_HARD);
     star.action = ask(star.action, DECISION, ASK_DECISION);
     const title = ground(s.title);
-    const metrics = (s.metrics ?? []).map((m) => m.trim().slice(0, 200)).filter((m) => m && /\d/.test(m) && !introducedTerms(m, ref).length);
+    const metrics = (s.metrics ?? []).map((m) => m.trim().slice(0, 200)).filter((m) => m && /\d/.test(m) && isGrounded(m, ref));
     dropped += (s.metrics?.length ?? 0) - metrics.length;
     drafts.push({
       title: title === PLACEHOLDER ? `Story ${drafts.length + 1}` : title.slice(0, 160), ...star,
@@ -222,7 +222,7 @@ export function buildDrafts(resume: Resume, raw: z.infer<typeof DraftSchema>["st
 export const storyDraftJob = defineJob<{ resume: Resume }>({
   table: "story_drafts", queue: "story-draft", tag: "stories", cap: () => config.STORY_DRAFT_DAILY_CAP, failMsg: DRAFT_FAILED, claim: "resume",
   work: async (job, id) => {
-    const { output } = await llmObject(DraftSchema, SYSTEM, storiesPrompt(job.resume));
+    const { output } = await llmObject(DraftSchema, { task: "stories" }, SYSTEM, storiesPrompt(job.resume));
     const { drafts, dropped } = buildDrafts(job.resume, output.stories);
     console.log(`[stories] ${id}: ${drafts.length} drafts, dropped ${dropped} ungrounded parts`);
     return { drafts: JSON.stringify(drafts) };

@@ -6,7 +6,7 @@ import { z } from "zod";
 import type { ModelMessage } from "ai";
 import { config } from "@/lib/config";
 import { q } from "@/lib/db";
-import { llmText } from "@/lib/llm";
+import { llmText, type LlmCall, type LlmTask } from "@/lib/llm";
 import { terms, lexicalMatch, isVisualTopic } from "@/lib/rag";
 import { parseScene } from "@/lib/scene";
 import { getBoss } from "@/lib/research/enqueue";
@@ -40,7 +40,7 @@ const SCENE_RULES =
 
 export const sceneBrief = (topic: string, objective: string, facts: string[]) =>
   `Topic: ${topic}\nObjective: ${objective}\nFacts:\n${facts.map((f) => `- ${f}`).join("\n")}`;
-export const scenePrompt = (brief: string) => `[[SCENE]]\n${brief}\n\n${SCENE_RULES}`;
+export const scenePrompt = (brief: string) => `${brief}\n\n${SCENE_RULES}`;
 
 /** animator/PROMPT.md → system prompt, few-shot turns and retry template (the animator agent owns its wording). */
 export function manimProtocol(md = readPrompt()): { system: string; fewShot: ModelMessage[]; retry: string } {
@@ -107,8 +107,8 @@ export async function createTopicAnimations(ctx: {
   goal: { id: string; title: string; level: string };
   topics: StoredTopic[];
   runId: string;
-  llm: <T>(schema: z.ZodType<T>, prompt: string) => Promise<T>;
-  llmText: (system: string, messages: ModelMessage[]) => Promise<string>;
+  llm: LlmCall;
+  llmText: (task: LlmTask, system: string, messages: ModelMessage[]) => Promise<string>;
   callsLeft: () => number;
   trace: ResearchTrace;
   report: (stage: ResearchProgress["stage"], message: string) => Promise<void>;
@@ -135,7 +135,7 @@ export async function createTopicAnimations(ctx: {
     const facts = material.flatMap((m) => [m.title, ...(m.key_points.length ? m.key_points : [m.summary])]).slice(0, 16);
     let scene: Scene | null = null;
     try {
-      scene = parseScene(await llm(SceneOutSchema, scenePrompt(sceneBrief(t.name, objective, facts))));
+      scene = parseScene(await llm(SceneOutSchema, { task: "scene" }, scenePrompt(sceneBrief(t.name, objective, facts))));
     } catch (e) {
       console.warn(`[research] scene for "${t.name}" failed:`, e);
     }
@@ -157,9 +157,9 @@ export async function createTopicAnimations(ctx: {
     if (!isVisualTopic(`${goal.title} ${a.t.name} ${(a.t.objectives ?? []).join(" ")}`)) continue;
     if (callsLeft() <= 2) break; // leave room for up to 2 render fixes (charged to this run)
     await report("summarizing", `Writing a Manim animation for ${a.t.name}`);
-    const request = `[[MANIM]]\nTopic: ${a.t.name}. Learner level: ${goal.level}.\nGoal: ${a.objective}.\nKey facts:\n${a.facts.slice(0, 8).map((f) => `- ${f}`).join("\n")}`;
+    const request = `Topic: ${a.t.name}. Learner level: ${goal.level}.\nGoal: ${a.objective}.\nKey facts:\n${a.facts.slice(0, 8).map((f) => `- ${f}`).join("\n")}`;
     try {
-      const raw = extractManim(await ctx.llmText(system, [...fewShot, { role: "user", content: request }]));
+      const raw = extractManim(await ctx.llmText({ task: "manim" }, system, [...fewShot, { role: "user", content: request }]));
       const code = raw && lintManim(raw);
       if (!code) continue;
       await q(`UPDATE animations SET manim_code = $2, manim_request = $3, render_status = 'queued', queued_at = now() WHERE id = $1`, [a.id, code, request]);
@@ -226,18 +226,19 @@ export async function writeAnimation(animationId: string): Promise<void> {
     q(`UPDATE animations SET render_status = 'failed', needs_fix = false, render_error = $2 WHERE id = $1`, [animationId, error.slice(-2000)]);
   if (!videosEnabled() || (!row.manim_code && !row.manim_request)) return void (await fail("animator not configured"));
   const { system, fewShot, retry } = manimProtocol();
-  const request = row.manim_request ?? `[[MANIM]]\nTopic: ${row.topic}.`;
+  // Requests stored before tasks replaced prompt markers start with a "[[MANIM]]" line: never send it to a model.
+  const request = row.manim_request?.replace(/^\[\[MANIM\]\]\n/, "") ?? `Topic: ${row.topic}.`;
   let code: string | null;
   try {
     if (row.needs_fix && row.manim_code) {
       if (!(await reserveLlmCall(row.run_id, !!row.item_id))) return void (await fail(`${row.render_error ?? ""}\n(LLM budget exhausted; stopped)`));
       const convo: ModelMessage[] = [...fewShot, { role: "user", content: request }, { role: "assistant", content: fence(row.manim_code) },
         { role: "user", content: retry.replace("<stderr_tail>", row.render_error ?? "") }];
-      const next = extractManim((await llmText(system, convo)).text);
+      const next = extractManim((await llmText({ task: "manim" }, system, convo)).text);
       if (!next) return void (await fail(`${row.render_error ?? ""}\n(retry returned no Explainer scene)`));
       code = lintManim(next);
     } else {
-      const raw = extractManim((await llmText(system, [...fewShot, { role: "user", content: request }])).text);
+      const raw = extractManim((await llmText({ task: "manim" }, system, [...fewShot, { role: "user", content: request }])).text);
       code = raw && lintManim(raw);
       if (!code) return void (await fail("code generation returned no Explainer scene"));
     }

@@ -21,7 +21,7 @@ describe("mock rubric per round", () => {
     expect(dimensionsOf("system_design")).toEqual(["requirements", "high-level design", "data & storage", "scale & trade-offs", "communication"]);
     for (const r of ["product", "case", "sales", "hr"] as const) expect(dimensionsOf(r)).toHaveLength(5);
     const p = scorePrompt({ roundType: "system_design", question: "Design a URL shortener like bit.ly.", answer: "x", background: "", allowFollowUp: true });
-    expect(p).toMatch(/dims=requirements,high_level_design,data_storage,scale_tradeoffs,communication/);
+    for (const k of ["requirements", "high_level_design", "data_storage", "scale_tradeoffs", "communication", "relevance"]) expect(p).toContain(k);
     expect(p).toMatch(/do NOT mark it down for not coming from the candidate's own work/);
     expect(scorePrompt({ roundType: "behavioral", question: "q", answer: "a", background: "", allowFollowUp: false })).not.toMatch(/do NOT mark it down/);
   });

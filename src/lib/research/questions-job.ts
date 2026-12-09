@@ -1,6 +1,6 @@
 import type { z } from "zod";
 import { q, pool } from "@/lib/db";
-import { llmObject } from "@/lib/llm";
+import { llmObject, type LlmCall } from "@/lib/llm";
 import { createInterviewQuestions } from "@/lib/interview";
 import { getBlueprint, inferProfile, prepTopics } from "@/lib/blueprints";
 import { getProfile } from "@/lib/profile";
@@ -38,9 +38,9 @@ export async function runInterviewQuestions(goalId: string): Promise<number> {
   const blueprint = getBlueprint(profile.roleFamily, profile.level, profile.region);
   const topics = goal.topics.length ? goal.topics : (blueprint ? prepTopics(blueprint, 5) : [goal.title]).map((name) => ({ name }));
   let calls = 0;
-  const llm = async <T>(schema: z.ZodType<T>, prompt: string): Promise<T> => {
+  const llm: LlmCall = async (schema, task, prompt) => {
     calls++;
-    return (await llmObject(schema, "You are an expert interviewer. Respond only with JSON matching the schema.", prompt)).output;
+    return (await llmObject(schema, task, "You are an expert interviewer. Respond only with JSON matching the schema.", prompt)).output;
   };
   return withQuestionLock(goal.id, () =>
     createInterviewQuestions({ goal, blueprint, userId: goal.user_id, topics, callsLeft: () => QUESTION_CALLS - calls, llm }));
