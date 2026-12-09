@@ -185,7 +185,7 @@ export default function SettingsPage() {
           <li>Mock interviews</li>
           <li>Tests</li>
           <li>Job searches and applications</li>
-          <li>Career profile</li>
+          <li>Career profile and platform profiles</li>
         </ul>
         <p>Cards and articles no one else uses go with them. Your account stays, so you can sign in and start again. Other people&apos;s data is not touched. This cannot be undone.</p>
         <form onSubmit={wipe} className="wipe-form">

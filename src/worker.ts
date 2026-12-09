@@ -59,7 +59,7 @@ if (role !== "render") {
   if (n === 0) console.log(`[worker] initial curated sync added ${await syncCurated()} items`);
 }
 console.log(`[worker] ready (role: ${role})`);
-// Capability heartbeat for the owner's AI settings page (provider in use, CLIs + logins, Ollama models); every minute.
+// Heartbeat every minute for the owner's AI settings page; capability probes (CLIs + logins, Ollama models) every 5 min or on request.
 const beat = () => publishHeartbeat(role).catch((e) => console.warn("[worker] heartbeat failed:", e instanceof Error ? e.message : e));
 void beat();
 setInterval(beat, 60_000);

@@ -14,3 +14,6 @@ export const techWords = (text: string): string => text.toLowerCase().replace(/[
 
 /** techWords padded with spaces, so `.includes(" term ")` is a whole-word match. */
 export const padded = (text: string): string => ` ${techWords(text)} `;
+
+/** "1 application", "3 applications", "2 mismatches": count + word, plural form given when it isn't word + "s". */
+export const plural = (n: number, word: string, many = `${word}s`): string => `${n} ${n === 1 ? word : many}`;

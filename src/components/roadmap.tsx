@@ -121,16 +121,31 @@ export function RoadmapCard({ goalId, wide }: { goalId?: string; wide?: boolean 
       .then((d) => { const r = readRoadmap(d, goalId); setRm(r); setOpen(r ? currentWeek(r) : null); }).catch(() => setRm(null));
   }, [goalId]);
   useEffect(() => { if (profile !== undefined) load(profile); }, [profile, load]);
+  // Learn items that name one of the goal's topics (with cards) open the feed filtered to it.
+  const [topics, setTopics] = useState<Map<string, string>>(new Map());
+  useEffect(() => {
+    if (!goalId) return;
+    fetch(`/api/goals/${goalId}`).then((r) => (r.ok ? r.json() : null)).then((d) => setTopics(new Map(
+      (Array.isArray(obj(d).topicStats) ? (obj(d).topicStats as unknown[]).map(obj) : []).filter((t) => s(t.name) && Number(t.items) > 0).map((t) => [s(t.name).toLowerCase(), s(t.name)]),
+    ))).catch(() => {});
+  }, [goalId]);
+  const learnLinks = (list: Item[]) => list.map((i) => {
+    const name = topics.get(i.label.toLowerCase());
+    return i.href || !name ? i : { ...i, href: `/goals/${goalId}/feed?topic=${encodeURIComponent(name)}` };
+  });
 
   const cls = `dash-card rm${wide ? " dash-wide" : ""}`;
   if (profile === undefined || rm === undefined) return <div className={`skeleton dash-skel${wide ? " dash-wide" : ""}`} aria-busy="true" />;
   const now = rm ? currentWeek(rm) : null;
   const hours = typeof profile?.weeklyHours === "number" ? profile.weeklyHours : null;
+  // The date the user picked; the plan's own end date only when they have not picked one. Plain dates are local days.
+  const target = s(profile?.targetDate) || rm?.targetDate || "";
+  const readyBy = when(/^\d{4}-\d{2}-\d{2}$/.test(target) ? `${target}T12:00` : target);
   return (
     <section className={cls} data-testid="roadmap" aria-labelledby="rm-h">
       <div className="bp-head">
         <h2 id="rm-h" className="dash-card-h"><CalendarCheck size={18} aria-hidden="true" />Your plan to get hired</h2>
-        {rm && <span className="meta">{[plural(rm.weeks.length, "week"), hours ? `${hours} h a week` : "", rm.targetDate && when(rm.targetDate) ? `ready by ${when(rm.targetDate)}` : ""].filter(Boolean).join(" · ")}</span>}
+        {rm && <span className="meta">{[plural(rm.weeks.length, "week"), hours ? `${hours} h a week` : "", readyBy ? `ready by ${readyBy}` : ""].filter(Boolean).join(" · ")}</span>}
       </div>
       {profile ? <Settings profile={profile} onSaved={setProfile} />
         : <p className="muted no-print">Set your target role first. <Link href="/settings#profile">Set your target role</Link></p>}
@@ -150,7 +165,7 @@ export function RoadmapCard({ goalId, wide }: { goalId?: string; wide?: boolean 
                     </button>
                     {w.milestone && <p className="rm-mile"><Flag size={14} aria-hidden="true" /> {w.milestone}</p>}
                     <div id={`rm-w${w.n}`} className="rm-detail" hidden={!expanded}>
-                      <Group title="Learn" list={w.learn} />
+                      <Group title="Learn" list={learnLinks(w.learn)} />
                       <Group title="Practice" list={w.practice} />
                       <Group title="Apply" list={w.apply} />
                     </div>

@@ -1,3 +1,4 @@
+import { execSync } from "node:child_process";
 import pg from "pg";
 
 // Tests get their own, freshly created database so a running app/worker (or real data) can never interfere with them.
@@ -13,4 +14,7 @@ export default async function setup() {
   await admin.query(`DROP DATABASE IF EXISTS "${db}" WITH (FORCE)`);
   await admin.query(`CREATE DATABASE "${db}"`);
   await admin.end();
+  // Migrate once for the whole run. Per-file migrations each spawned tsx and could exceed the 10 s hook timeout
+  // on a busy machine, failing a whole file at random.
+  execSync("npx tsx scripts/migrate.ts", { stdio: "ignore", env: { ...process.env, DATABASE_URL: TEST_DB_URL } });
 }

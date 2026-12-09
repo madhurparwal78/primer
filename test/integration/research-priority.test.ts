@@ -1,7 +1,6 @@
 process.env.LLM_PROVIDER = "mock";
 process.env.EMBED_MODE = "fake";
 
-import { execSync } from "node:child_process";
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { q, pool, LOCAL_USER } from "@/lib/db";
 import { getBoss, queueInfo, requestResearch, startResearch, stopBoss } from "@/lib/research/enqueue";
@@ -17,7 +16,6 @@ const goal = async (kind: "learn" | "job" | "interview", context: string | null 
 };
 
 beforeAll(async () => {
-  execSync("npx tsx scripts/migrate.ts", { stdio: "inherit" });
   await q(`DELETE FROM research_runs r USING goals g WHERE g.id = r.goal_id AND g.user_id = $1`, [LOCAL_USER]); // daily cap
 });
 afterAll(async () => {

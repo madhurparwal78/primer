@@ -1,5 +1,4 @@
 import { config } from "@/lib/config";
-import { execSync } from "node:child_process";
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { PgBoss } from "pg-boss";
 import { q, pool } from "@/lib/db";
@@ -59,7 +58,6 @@ let app = "";
 let bApp = "";
 
 beforeAll(async () => {
-  execSync("npx tsx scripts/migrate.ts", { stdio: "inherit" });
   A = await signUp(`a-${TAG}@example.com`);
   B = await signUp(`b-${TAG}@example.com`);
   await saveResume(A.id, RESUME);

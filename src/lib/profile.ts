@@ -19,11 +19,12 @@ export async function getProfile(userId: string): Promise<CareerProfile | null> 
   return row?.data ?? null;
 }
 
+/** Save; optional keys the caller omits (targetDate, weeklyHours) keep their stored value, an explicit null clears them. */
 export async function saveProfile(userId: string, profile: CareerProfile): Promise<CareerProfile> {
-  await q(
+  const [row] = await q<{ data: CareerProfile }>(
     `INSERT INTO career_profiles (user_id, data, updated_at) VALUES ($1, $2, now())
-     ON CONFLICT (user_id) DO UPDATE SET data = EXCLUDED.data, updated_at = now()`,
+     ON CONFLICT (user_id) DO UPDATE SET data = career_profiles.data || EXCLUDED.data, updated_at = now() RETURNING data`,
     [userId, JSON.stringify(profile)],
   );
-  return profile;
+  return row.data;
 }

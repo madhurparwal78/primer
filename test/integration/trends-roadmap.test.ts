@@ -1,7 +1,6 @@
 process.env.LLM_PROVIDER = "mock";
 process.env.EMBED_MODE = "fake";
 
-import { execSync } from "node:child_process";
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { q, pool, LOCAL_USER } from "@/lib/db";
 import { saveProfile } from "@/lib/profile";
@@ -31,7 +30,6 @@ async function listing(i: number, daysAgo: number, skills: string, location = "R
 }
 
 beforeAll(async () => {
-  execSync("npx tsx scripts/migrate.ts", { stdio: "inherit" });
   vi.stubGlobal("fetch", fetchMock);
   for (const t of ["career_profiles", "resumes"]) await q(`DELETE FROM ${t} WHERE user_id = $1`, [LOCAL_USER]);
   // current 30 days: 30 postings, kubernetes in 24 (80%); previous: 30 postings, kubernetes in 6 (20%), terraform in 30
@@ -54,26 +52,28 @@ describe("GET /api/trends", () => {
     expect((await json(trendsRoute(new Request("http://t/api/trends?roleFamily=other&region=global")))).body.code).toBe("no_title");
   });
 
-  it("shares and change from cached listings, region-filtered, with news and honest notes", async () => {
+  it("shares from cached listings, region-filtered; no 30-day snapshot = no change, no fetch on the request path", async () => {
+    fetchMock.mockClear();
     const { status, body } = await json(trendsRoute(new Request("http://t/api/trends?roleFamily=software&title=Platform%20Engineer&region=global")));
     expect(status).toBe(200);
     expect(body.sampleSize).toBe(31);
     const k8s = body.skills.find((s: { skill: string }) => s.skill === "kubernetes");
-    expect(k8s).toMatchObject({ postings: 25, share: 80.6 });
-    expect(k8s.change).toBeCloseTo(60.6, 1);
-    expect(body.rising).toContain("kubernetes");
-    expect(body.declining).toContain("terraform");
-    expect(body.notes.join(" ")).toMatch(/31 matching postings/);
-    expect(body.news.map((n: { source: string }) => n.source)).toContain("hn");
+    expect(k8s).toMatchObject({ postings: 25, share: 80.6, change: null });
+    expect(body.rising).toEqual([]);
+    expect(body.notes.join(" ")).toMatch(/31 matching postings.*No snapshot from 30 days ago/);
+    expect(body.news).toEqual([]);
+    expect(fetchMock).not.toHaveBeenCalled();
     const india = await json(trendsRoute(new Request("http://t/api/trends?roleFamily=software&title=Platform%20Engineer&region=india")));
     expect(india.body.sampleSize).toBe(30); // bare "Remote" with no restriction is open to India; Berlin on-site is not
   });
 
-  it("the previous window comes from a 30-day-old snapshot when one exists", async () => {
-    await q(`INSERT INTO role_skill_snapshots (role_key, day, sample_size, skills) VALUES ($1, current_date - 30, 50, '{"kubernetes": 40}')`, [roleKey(ROLE)]);
+  it("change vs the 30-day-old snapshot; rising/declining need 5+ postings in both windows and Bonferroni-corrected significance", async () => {
+    await q(`INSERT INTO role_skill_snapshots (role_key, day, sample_size, skills) VALUES ($1, current_date - 30, 30, '{"kubernetes": 6, "python": 30, "terraform": 4}')`, [roleKey(ROLE)]);
     const { body } = await json(trendsRoute(new Request("http://t/api/trends?roleFamily=software&title=Platform%20Engineer&region=global")));
-    expect(body.skills.find((s: { skill: string }) => s.skill === "kubernetes").change).toBeCloseTo(0.6, 1);
-    expect(body.notes.join(" ")).toMatch(/50 postings/);
+    expect(body.skills.find((s: { skill: string }) => s.skill === "kubernetes").change).toBeCloseTo(60.6, 1);
+    expect(body.rising).toEqual(["kubernetes"]);
+    expect(body.declining).toEqual([]); // python barely moved; terraform had 4 (< 5) postings
+    expect(body.notes.join(" ")).toMatch(/30 postings of 30 days ago/);
   });
 
   it("snapshotRole and the daily job store today's window for active profiles", async () => {
@@ -83,6 +83,21 @@ describe("GET /api/trends", () => {
     await dailyTrends(); // job sources are down: it still snapshots what the cache has
     const [row] = await q<{ sample_size: number }>(`SELECT sample_size FROM role_skill_snapshots WHERE role_key = $1 AND day = current_date`, [roleKey(ROLE)]);
     expect(row.sample_size).toBe(31);
+    // the daily job fetched and cached relevant news; requests now read it (and today's snapshot)
+    fetchMock.mockClear();
+    const { body } = await json(trendsRoute(new Request("http://t/api/trends?roleFamily=software&title=Platform%20Engineer&region=global")));
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(body.news.map((n: { source: string }) => n.source)).toContain("hn");
+    expect(body.news.every((n: { title: string; source: string }) => n.source === "github" || /platform|kubernetes|python/i.test(n.title))).toBe(true);
+  });
+});
+
+describe("PUT /api/profile", () => {
+  it("is a partial update: omitted targetDate/weeklyHours keep their stored value, null clears", async () => {
+    const base = { roleFamily: "software" as const, roleTitle: "Platform Engineer", level: "mid" as const, region: "global" as const, yearsExperience: 3, targetCompanies: [] };
+    await saveProfile(LOCAL_USER, { ...base, targetDate: "2027-03-15", weeklyHours: 12 });
+    expect(await saveProfile(LOCAL_USER, { ...base, roleTitle: "SRE" })).toMatchObject({ roleTitle: "SRE", targetDate: "2027-03-15", weeklyHours: 12 });
+    expect(await saveProfile(LOCAL_USER, { ...base, targetDate: null })).toMatchObject({ targetDate: null, weeklyHours: 12 });
   });
 });
 

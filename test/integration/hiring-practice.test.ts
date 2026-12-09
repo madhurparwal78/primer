@@ -1,7 +1,6 @@
 process.env.LLM_PROVIDER = "mock";
 process.env.EMBED_MODE = "fake";
 
-import { execSync } from "node:child_process";
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { q, pool, toVec, LOCAL_USER } from "@/lib/db";
 import { embed } from "@/lib/embed";
@@ -29,7 +28,6 @@ const research = async (goalId: string) => {
 };
 
 beforeAll(async () => {
-  execSync("npx tsx scripts/migrate.ts", { stdio: "inherit" });
   await q(`DELETE FROM career_profiles WHERE user_id = $1`, [LOCAL_USER]);
 });
 afterAll(async () => {

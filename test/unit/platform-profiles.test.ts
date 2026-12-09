@@ -237,15 +237,15 @@ describe("platform registry", () => {
   it("relevance: region mismatch is optional, ranking is core → useful → optional", () => {
     const order = { core: 0, useful: 1, optional: 2 };
     for (const fam of [...ROLE_FAMILIES, null]) for (const reg of [...REGIONS, null]) {
-      const ranked = rankPlatforms(fam, reg);
+      const ranked = rankPlatforms({ roleFamily: fam, region: reg });
       expect(ranked.map((p) => p.id).sort()).toEqual([...PLATFORM_IDS].sort());
       for (let k = 1; k < ranked.length; k++) expect(order[ranked[k - 1].relevance]).toBeLessThanOrEqual(order[ranked[k].relevance]);
       for (const p of ranked) if (reg && !PLATFORMS[p.id].regions.includes(reg)) expect(p.relevance).toBe("optional");
     }
-    expect(relevance(PLATFORMS.naukri, "software", "india")).toBe("core");
-    expect(relevance(PLATFORMS.naukri, "software", "global")).toBe("optional");
-    expect(relevance(PLATFORMS.github, "software", "global")).toBe("core");
-    expect(relevance(PLATFORMS.dribbble, "sales", "india")).toBe("optional");
-    expect(rankPlatforms("data", "india")[0].relevance).toBe("core");
+    expect(relevance(PLATFORMS.naukri, { roleFamily: "software", region: "india" })).toBe("core");
+    expect(relevance(PLATFORMS.naukri, { roleFamily: "software", region: "global" })).toBe("optional");
+    expect(relevance(PLATFORMS.github, { roleFamily: "software", region: "global" })).toBe("core");
+    expect(relevance(PLATFORMS.dribbble, { roleFamily: "sales", region: "india" })).toBe("optional");
+    expect(rankPlatforms({ roleFamily: "data", region: "india" })[0].relevance).toBe("core");
   });
 });

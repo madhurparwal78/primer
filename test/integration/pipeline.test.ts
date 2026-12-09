@@ -2,7 +2,6 @@ process.env.LLM_PROVIDER = "mock";
 process.env.EMBED_MODE = "fake";
 process.env.RESEARCH_DAILY_CAP = "1000";
 
-import { execSync } from "node:child_process";
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { PgBoss } from "pg-boss";
 import { q, pool, toVec, LOCAL_USER } from "@/lib/db";
@@ -76,7 +75,6 @@ let curatedId = "";
 let firstGoal = "";
 
 beforeAll(async () => {
-  execSync("npx tsx scripts/migrate.ts", { stdio: "inherit" });
   const [vec] = await embed([`${A} ${A} curated handbook`]);
   [{ id: curatedId }] = await q<{ id: string }>(
     `INSERT INTO content_items (type, canonical_url, title, summary, source, curated, quality, embedding)

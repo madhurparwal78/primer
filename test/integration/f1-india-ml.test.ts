@@ -1,4 +1,3 @@
-import { execSync } from "node:child_process";
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { PgBoss } from "pg-boss";
 import { q, pool } from "@/lib/db";
@@ -59,7 +58,6 @@ const JD = "Machine Learning Engineer\nNorthwind - Bengaluru, India\nAbout North
   "- Deploy with Docker, Kubernetes and MLflow\nRequirements: 3+ years of experience with Python and SQL.";
 
 beforeAll(async () => {
-  execSync("npx tsx scripts/migrate.ts", { stdio: "inherit" });
   await q(`DELETE FROM query_cache WHERE connector LIKE 'job:%'`);
   const { headers, response } = await getAuth().api.signUpEmail({ body: { name: "x", email: "a-zf1@example.com", password: "correct horse battery" }, returnHeaders: true });
   A = { cookie: headers.getSetCookie().map((c) => c.split(";")[0]).join("; "), id: response.user.id };

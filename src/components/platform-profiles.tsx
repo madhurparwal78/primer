@@ -15,9 +15,10 @@ import { useProfile } from "@/components/career-profile";
 export type Platform = string;
 type Relevance = "core" | "useful" | "optional";
 type Kind = "text" | "long" | "list" | "roles" | "bool";
-interface Field { key: string; label: string; kind: Kind; max?: number; help: string; required: boolean }
+interface Field { key: string; label: string; kind: Kind; max?: number; required: boolean }
 interface Rule { id: string; label: string; level: "fail" | "warn"; why: string; source: string }
-export interface PlatformInfo { id: string; name: string; url: string; category: string; why: string; relevance: Relevance; fields: Field[] | null; rules: Rule[]; steps: string[]; pdf: boolean }
+/** A /api/platforms entry; fields, rules and steps are only in the /api/platforms/[id] view (empty until loaded). */
+export interface PlatformInfo { id: string; name: string; url: string; category: string; why: string; relevance: Relevance; fields: Field[]; rules: Rule[]; steps: string[]; pdf: boolean }
 
 const obj = (v: unknown) => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 const s = (v: unknown) => (typeof v === "string" ? v : typeof v === "number" ? String(v) : "");
@@ -25,68 +26,37 @@ const strs = (v: unknown) => (Array.isArray(v) ? v.map((x) => s(x).trim()).filte
 const arr = (v: unknown) => (Array.isArray(v) ? v.map(obj) : []);
 const num = (v: unknown) => (typeof v === "number" && v > 0 ? v : undefined);
 const humanize = (k: string) => k.replace(/[-_]+/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/^./, (c) => c.toUpperCase());
-/** Scores may arrive as 0-1 or 0-100; always 0-100. */
-const score100 = (v: unknown) => { const n = typeof v === "number" && Number.isFinite(v) ? Math.max(0, v) : 0; return Math.round(Math.min(100, n > 0 && n <= 1 ? n * 100 : n)); };
 
 // Profile keys the backend stores at the top level; any other registry field lives in `extras`.
 const KIND_OF: Record<string, Kind> = { headline: "text", about: "long", location: "text", openToWork: "bool", experience: "roles", skills: "list" };
-const KINDS: Record<string, Kind> = { textarea: "long", long: "long", multiline: "long", list: "list", tags: "list", array: "list", experience: "roles", roles: "roles", boolean: "bool", bool: "bool", toggle: "bool" };
 
-function readField(v: unknown, limits: Record<string, unknown>): Field | null {
-  const o = obj(v);
-  const key = s(o.key) || s(o.id) || s(o.name);
+/** A registry FieldSpec {key, label, maxLen?, maxItems?, required?}. */
+function readField(v: unknown): Field | null {
+  const o = obj(v), key = s(o.key);
   if (!key) return null;
-  const items = num(o.maxItems);
-  const max = num(o.maxLen) ?? num(o.max) ?? num(o.maxLength) ?? items ?? num(limits[key]) ?? num(obj(limits[key]).max);
-  const kind = KIND_OF[key] ?? KINDS[s(o.kind) || s(o.type)] ?? (items ? "list" : max && max > 300 ? "long" : "text");
-  return { key, label: clean(s(o.label)) || humanize(key), kind, max: kind === "list" ? items ?? max : max, help: clean(s(o.help) || s(o.hint)), required: o.required === true };
+  const items = num(o.maxItems), len = num(o.maxLen);
+  const kind = KIND_OF[key] ?? (items ? "list" : len && len > 300 ? "long" : "text");
+  return { key, label: clean(s(o.label)) || humanize(key), kind, max: kind === "list" ? items : len, required: o.required === true };
 }
-const readFields = (v: unknown, limits: unknown) => {
-  const f = Array.isArray(v) ? v.map((x) => readField(x, obj(limits))).filter((x): x is Field => !!x) : [];
-  return f.length ? f : null;
-};
-/** Used when the registry gives no field list: the fields every profile has, with the registry's limits if any. */
-const defaultFields = (limits: unknown) => readFields(["headline", "about", "location", "openToWork", "experience", "skills"].map((key) => ({ key })), limits)!;
 
 const REL: Relevance[] = ["core", "useful", "optional"];
 const REL_LABEL: Record<Relevance, string> = { core: "Core for you", useful: "Useful", optional: "Optional" };
 
-// Import steps per import format (the registry says which formats a platform takes).
-const PDF_STEPS: Record<string, string[]> = {
-  "linkedin-pdf": ["Open your own profile on linkedin.com (desktop site).", "Click More under your name.", "Choose Save to PDF and wait for the download.", "Upload that PDF here."],
-};
-
 export function readPlatform(v: unknown): PlatformInfo | null {
-  const o = obj(v), imp = obj(o.import), formats = strs(o.importFormats ?? o.import);
-  const id = s(o.id);
+  const o = obj(v), id = s(o.id);
   if (!id) return null;
   const rel = s(o.relevance) as Relevance;
   return {
-    id, name: clean(s(o.name)) || humanize(id), category: humanize(clean(s(o.category))) || "Other", why: clean(s(o.whyItMatters) || s(o.why)),
+    id, name: clean(s(o.name)) || humanize(id), category: humanize(s(o.category)) || "Other", why: clean(s(o.whyItMatters)),
     url: /^https?:\/\//.test(s(o.url)) ? s(o.url) : "",
-    relevance: REL.includes(rel) ? rel : "optional", fields: readFields(o.fields, o.limits) ?? (o.limits ? defaultFields(o.limits) : null),
+    relevance: REL.includes(rel) ? rel : "optional",
+    fields: arr(o.fields).map(readField).filter((x): x is Field => !!x),
     rules: arr(o.rules).map((r) => ({ id: s(r.id), label: clean(s(r.label)), level: (s(r.level) === "fail" ? "fail" : "warn") as Rule["level"], why: clean(s(r.why)), source: s(r.source) })).filter((r) => r.label),
-    steps: strs(imp.steps ?? o.importSteps ?? o.steps).map(clean).concat(strs(imp.steps).length ? [] : formats.flatMap((f) => PDF_STEPS[f] ?? []).slice(0, 4)),
-    pdf: imp.pdf === true || formats.some((f) => /pdf/.test(f)),
+    // importSteps: [{format, steps}] in registry order; the first format is the one the upload box leads with.
+    steps: strs(arr(o.importSteps)[0]?.steps).map(clean),
+    pdf: strs(o.importFormats).some((f) => f.endsWith("pdf")),
   };
 }
-
-// ponytail: offline copy of the three original platforms, used only while the registry is unreachable.
-const FALLBACK: PlatformInfo[] = [
-  { id: "linkedin", name: "LinkedIn", url: "https://www.linkedin.com", rules: [], category: "Professional network", why: "Most recruiters outside India search LinkedIn first.", relevance: "core", pdf: true,
-    fields: defaultFields({ headline: 220, about: 2600 }),
-    steps: ["Open your own profile on linkedin.com (desktop site).", "Click More under your name.", "Choose Save to PDF and wait for the download.", "Upload that PDF here."] },
-  { id: "naukri", name: "Naukri", url: "https://www.naukri.com", rules: [], category: "Job board", why: "Indian recruiters search Naukri's resume database by keyword.", relevance: "core", pdf: false,
-    fields: defaultFields({ headline: 250, about: 1000 }), steps: ["Open your profile on naukri.com.", "Select everything from Resume headline down to Key skills and copy it.", "Paste it below."] },
-  { id: "indeed", name: "Indeed", url: "https://www.indeed.com", rules: [], category: "Job board", why: "Employers search Indeed resumes for open roles.", relevance: "useful", pdf: false,
-    fields: defaultFields({ headline: 150, about: 2000 }), steps: ["Open your profile on indeed.com.", "Copy the headline, summary, work experience and skills.", "Paste it below."] },
-];
-/** Names learned from the registry, so labels elsewhere (dashboard) show the real name. */
-const NAMES = new Map(FALLBACK.map((p) => [p.id, p.name]));
-export const PLATFORMS = FALLBACK.map((p) => ({ value: p.id, label: p.name }));
-export const platformLabel = (p: Platform) => NAMES.get(p) ?? humanize(p);
-/** Naukri first for India, LinkedIn first everywhere else. */
-export const platformOrder = (region?: string | null): Platform[] => (region === "india" ? ["naukri", "linkedin", "indeed"] : ["linkedin", "naukri", "indeed"]);
 
 interface Exp { title: string; company: string; dates: string; description: string }
 export interface PlatformProfile {
@@ -102,16 +72,13 @@ interface Checks {
 }
 interface Rewrite {
   headlines: string[]; about: string; experience: { index: number; before: string; after: string }[];
-  skills: { add: string[]; reorder: string[] }; fields: [string, string | string[]][];
+  skills: { add: string[]; reorder: string[] };
 }
 
 export function readPlatformProfile(v: unknown, platform: Platform): PlatformProfile {
   const o = obj(v);
   const extras: Record<string, string> = {};
-  for (const [k, x] of [...Object.entries(obj(o.fields)), ...Object.entries(obj(o.extras))]) {
-    const val = Array.isArray(x) ? strs(x).join(", ") : s(x);
-    if (val && !(k in KIND_OF)) extras[k] = val;
-  }
+  for (const [k, x] of Object.entries(obj(o.extras))) if (s(x) && !(k in KIND_OF)) extras[k] = s(x);
   return {
     platform, headline: s(o.headline), about: s(o.about), location: s(o.location), updatedAt: s(o.updatedAt),
     openToWork: typeof o.openToWork === "boolean" ? o.openToWork : null,
@@ -124,7 +91,7 @@ const hasContent = (p: PlatformProfile) => !!(p.headline || p.about || p.experie
 export function readChecks(v: unknown): Checks {
   const o = obj(v);
   return {
-    score: score100(o.score),
+    score: Math.round(Math.min(100, Math.max(0, Number(o.score) || 0))),
     items: arr(o.items).map((x, i) => {
       const st = s(x.status);
       return { id: s(x.id) || String(i), label: clean(s(x.label)), status: (st === "pass" || st === "fail" ? st : "warn") as Status, why: clean(s(x.why)), fix: clean(s(x.fix)) };
@@ -138,15 +105,12 @@ function readRewrite(v: unknown): Rewrite | null {
   const o = obj(v);
   if (!Object.keys(o).length) return null;
   const sk = obj(o.skills);
-  // Platform-specific fields: `fields` from the registry-driven rewrite, `naukri` from the older one.
-  const fields = Object.entries({ ...obj(o.naukri), ...obj(o.fields) })
-    .map(([k, x]): [string, string | string[]] => [k, Array.isArray(x) ? strs(x) : s(x).trim()]).filter(([, x]) => x.length);
   const r: Rewrite = {
     headlines: strs(o.headlines).slice(0, 3), about: s(o.about).trim(),
     experience: arr(o.experience).map((x, i) => ({ index: typeof x.index === "number" ? x.index : i, before: s(x.before), after: s(x.after) })).filter((x) => x.after),
-    skills: { add: strs(sk.add), reorder: strs(sk.reorder) }, fields,
+    skills: { add: strs(sk.add), reorder: strs(sk.reorder) },
   };
-  return r.headlines.length || r.about || r.experience.length || r.skills.add.length || r.skills.reorder.length || r.fields.length ? r : null;
+  return r.headlines.length || r.about || r.experience.length || r.skills.add.length || r.skills.reorder.length ? r : null;
 }
 
 const base = (p: Platform) => `/api/platform-profiles/${encodeURIComponent(p)}`;
@@ -155,33 +119,22 @@ const ADDED = "primer.platforms.added";
 const readAdded = (): string[] => { try { return strs(JSON.parse(localStorage.getItem(ADDED) ?? "[]")); } catch { return []; } };
 const remember = (id: string) => { try { const a = readAdded(); if (!a.includes(id)) localStorage.setItem(ADDED, JSON.stringify([...a, id])); } catch {} };
 
-/** Registry for the user's role family and region; falls back to the built-in three when the API is unavailable. */
-function usePlatforms() {
-  const [career] = useProfile();
-  const [list, setList] = useState<{ items: PlatformInfo[]; offline: boolean; personal: boolean } | null>(null);
-  useEffect(() => {
-    if (career === undefined) return;
-    const q = new URLSearchParams();
-    if (career?.roleFamily) q.set("roleFamily", career.roleFamily);
-    if (career?.region) q.set("region", career.region);
-    let stop = false;
-    fetch(`/api/platforms?${q}`).then((r) => (r.ok ? r.json() : Promise.reject(r.status))).then((d) => {
-      const items = (Array.isArray(d) ? d : obj(d).platforms as unknown[] ?? []).map(readPlatform).filter((x): x is PlatformInfo => !!x);
-      if (!items.length) throw new Error("empty");
-      return { items, offline: false, personal: !!career };
-    }).catch(() => ({ items: FALLBACK, offline: true, personal: false })).then((x) => {
-      if (stop) return;
-      x.items.forEach((p) => NAMES.set(p.id, p.name));
-      setList(x);
-    });
-    return () => { stop = true; };
-  }, [career]);
-  return list;
+/** The ranked registry (/api/platforms, for the caller's career profile); null while loading, "error" if unreachable. */
+export function usePlatforms() {
+  const [list, setList] = useState<PlatformInfo[] | null | "error">(null);
+  const load = useCallback(() => {
+    setList(null);
+    fetch("/api/platforms").then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
+      .then((d) => setList(arr(obj(d).platforms).map(readPlatform).filter((x): x is PlatformInfo => !!x)), () => setList("error"));
+  }, []);
+  useEffect(load, [load]);
+  return { list, reload: load };
 }
 
 /** `/profiles` is the hub; `/profiles?p=<id>` opens one platform. */
 export function PlatformProfiles() {
-  const list = usePlatforms();
+  const { list, reload } = usePlatforms();
+  const [career] = useProfile();
   const [sel, setSel] = useState<string | null | undefined>(undefined);
   useEffect(() => {
     const read = () => setSel(new URLSearchParams(location.search).get("p"));
@@ -191,25 +144,26 @@ export function PlatformProfiles() {
   }, []);
   const go = (id: string | null) => { history.pushState(null, "", id ? `/profiles?p=${encodeURIComponent(id)}` : "/profiles"); setSel(id); scrollTo(0, 0); };
 
-  if (sel === undefined || !list) return <div className="profiles-page" data-testid="profiles"><h1>Profiles</h1><div className="skeleton list-skel" aria-busy="true" /></div>;
+  if (list === "error") return (
+    <div className="profiles-page" data-testid="profiles"><h1>Profiles</h1>
+      <div className="error-box" role="alert"><p>Could not load the platforms.</p><button type="button" className="btn" onClick={reload}>Retry</button></div>
+    </div>
+  );
+  if (sel === undefined || !list || career === undefined) return <div className="profiles-page" data-testid="profiles"><h1>Profiles</h1><div className="skeleton list-skel" aria-busy="true" /></div>;
   if (sel) {
-    const info = list.items.find((p) => p.id === sel) ?? { id: sel, name: platformLabel(sel), url: "", category: "", why: "", relevance: "optional" as const, fields: null, rules: [], steps: [], pdf: false };
-    return <PlatformPage key={sel} info={info} onBack={() => go(null)} />;
+    const info = list.find((p) => p.id === sel);
+    return info ? <PlatformPage key={sel} info={info} onBack={() => go(null)} /> : (
+      <div className="profiles-page" data-testid="profiles"><h1>Profiles</h1><p className="error" role="alert">There is no platform called “{sel}”. <a href="/profiles" onClick={(e) => { e.preventDefault(); go(null); }}>See all platforms</a></p></div>
+    );
   }
-  return <Hub list={list.items} offline={list.offline} personal={list.personal} open={(id) => { remember(id); go(id); }} />;
+  return <Hub list={list} personal={!!career} open={(id) => { remember(id); go(id); }} />;
 }
 
-const rank = (p: PlatformInfo) => REL.indexOf(p.relevance);
-
-function Hub({ list, offline, personal, open }: { list: PlatformInfo[]; offline: boolean; personal: boolean; open: (id: string) => void }) {
+function Hub({ list, personal, open }: { list: PlatformInfo[]; personal: boolean; open: (id: string) => void }) {
   const [added, setAdded] = useState<string[]>([]);
   useEffect(() => setAdded(readAdded()), []);
   const mine = list.filter((p) => p.relevance !== "optional" || added.includes(p.id));
   const rest = list.filter((p) => !mine.includes(p));
-  // Categories ordered by their most relevant platform, platforms by relevance then name.
-  const byCat = new Map<string, PlatformInfo[]>();
-  for (const p of [...mine].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name))) byCat.set(p.category, [...(byCat.get(p.category) ?? []), p]);
-  const groups = [...byCat].sort(([, a], [, b]) => rank(a[0]) - rank(b[0]));
   const href = (id: string) => `/profiles?p=${encodeURIComponent(id)}`;
   const nav = (e: React.MouseEvent, id: string) => { if (e.metaKey || e.ctrlKey || e.shiftKey) return; e.preventDefault(); open(id); };
 
@@ -217,26 +171,21 @@ function Hub({ list, offline, personal, open }: { list: PlatformInfo[]; offline:
     <div className="profiles-page" data-testid="profiles">
       <h1>Profiles</h1>
       <p className="lede">Recruiters search these sites before they open a resume. Pick a platform to bring your profile in, see what a search finds and get wording you can paste back.</p>
-      {offline && <p className="notice" role="status">Showing the three main platforms. The full list could not be loaded right now.</p>}
-      {!offline && !personal && <p className="notice" data-testid="platforms-generic">These are all the platforms. <Link href="/settings#profile">Set your target role and region</Link> to see which ones matter for you.</p>}
-      {groups.map(([cat, ps]) => (
-        <section key={cat} className="pp-cat" aria-labelledby={`pp-cat-${cat}`}>
-          <h2 id={`pp-cat-${cat}`} className="eyebrow">{cat}</h2>
-          <ul className="pp-list">
-            {ps.map((p) => (
-              <li key={p.id}>
-                <a href={href(p.id)} onClick={(e) => nav(e, p.id)} className="pp-row" data-testid={`platform-${p.id}`}>
-                  <span className="pp-row-main">
-                    <span className="pp-row-h"><strong>{p.name}</strong>{personal && <span className="pill" data-rel={p.relevance}>{REL_LABEL[p.relevance]}</span>}</span>
-                    {p.why && <span className="pp-row-why">{p.why}</span>}
-                  </span>
-                  <ChevronRight size={18} aria-hidden="true" />
-                </a>
-              </li>
-            ))}
-          </ul>
-        </section>
-      ))}
+      {!personal && <p className="notice" data-testid="platforms-generic">These are all the platforms. <Link href="/settings#profile">Set your target role and region</Link> to see which ones matter for you.</p>}
+      {/* In the API's ranking order: most relevant for the user's role and region first. */}
+      <ul className="pp-list">
+        {mine.map((p) => (
+          <li key={p.id}>
+            <a href={href(p.id)} onClick={(e) => nav(e, p.id)} className="pp-row" data-testid={`platform-${p.id}`}>
+              <span className="pp-row-main">
+                <span className="pp-row-h"><strong>{p.name}</strong>{personal && <span className="pill" data-rel={p.relevance}>{REL_LABEL[p.relevance]}</span>}</span>
+                <span className="pp-row-why">{p.category}{p.why ? ` · ${p.why}` : ""}</span>
+              </span>
+              <ChevronRight size={18} aria-hidden="true" />
+            </a>
+          </li>
+        ))}
+      </ul>
       {rest.length > 0 && <AddPlatform rest={rest} open={open} />}
     </div>
   );
@@ -268,24 +217,23 @@ function AddPlatform({ rest, open }: { rest: PlatformInfo[]; open: (id: string) 
 }
 
 function PlatformPage({ info, onBack }: { info: PlatformInfo; onBack: () => void }) {
-  // The full entry (fields, limits, import steps) may only come from /api/platforms/[id]; the list entry is the fallback.
-  const [full, setFull] = useState<PlatformInfo | null>(null);
-  useEffect(() => {
-    let stop = false;
-    fetch(`/api/platforms/${encodeURIComponent(info.id)}`).then((r) => (r.ok ? r.json() : null)).then((d) => {
-      const p = d && readPlatform(obj(d).platform ?? d);
-      if (!stop) setFull(p ? { ...p, relevance: info.relevance } : FALLBACK.find((x) => x.id === info.id) ?? info);
-    }).catch(() => !stop && setFull(FALLBACK.find((x) => x.id === info.id) ?? info));
-    return () => { stop = true; };
-  }, [info]);
+  // Fields, rules and import steps come from the full registry view; relevance stays the ranked list's.
+  const [full, setFull] = useState<PlatformInfo | null | "error">(null);
+  const load = useCallback(() => {
+    setFull(null);
+    fetch(`/api/platforms/${encodeURIComponent(info.id)}`).then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
+      .then((d) => { const p = readPlatform(obj(d).platform); setFull(p ? { ...p, relevance: info.relevance } : "error"); }, () => setFull("error"));
+  }, [info.id, info.relevance]);
+  useEffect(load, [load]);
 
   return (
     <div className="profiles-page" data-testid="profiles">
       <a href="/profiles" className="btn ghost pp-back" onClick={(e) => { e.preventDefault(); onBack(); }} data-testid="platform-back"><ArrowLeft size={16} aria-hidden="true" /> All platforms</a>
       <h1>{info.name}</h1>
-      {(full ?? info).why && <p className="lede">{(full ?? info).why}{full?.url && <> <a href={full.url} target="_blank" rel="noreferrer">Open {full.name}</a></>}</p>}
-      {full ? <PlatformPanel info={full} /> : <div className="skeleton list-skel" aria-busy="true" />}
-      {full && full.rules.length > 0 && <RulesList info={full} />}
+      {info.why && <p className="lede">{info.why}{info.url && <> <a href={info.url} target="_blank" rel="noreferrer">Open {info.name}</a></>}</p>}
+      {full === "error" ? <div className="error-box" role="alert"><p>Could not load {info.name}.</p><button type="button" className="btn" onClick={load}>Retry</button></div>
+        : full ? <PlatformPanel info={full} /> : <div className="skeleton list-skel" aria-busy="true" />}
+      {full && full !== "error" && full.rules.length > 0 && <RulesList info={full} />}
     </div>
   );
 }
@@ -314,20 +262,16 @@ function PlatformPanel({ info }: { info: PlatformInfo }) {
   const [saved, setSaved] = useState<PlatformProfile | null>(null);
   const [edit, setEdit] = useState<{ p: PlatformProfile; draft: boolean; warnings: string[] } | null>(null);
   const [stamp, setStamp] = useState(0);
-  const [fields, setFields] = useState<Field[]>(info.fields ?? defaultFields(null));
+  const fields = info.fields;
 
   const load = useCallback(() => {
     setState("loading");
-    fetch(base(platform)).then(async (r) => {
-      if (r.status === 404) { setSaved(null); setState("ok"); return; }
-      if (!r.ok) throw r.status;
-      const d = obj(await r.json());
-      if (!info.fields) { const f = readFields(d.fields ?? obj(d.platform).fields, d.limits ?? obj(d.platform).limits); if (f) setFields(f); }
-      const p = readPlatformProfile(d.profile ?? d, platform);
-      setSaved(hasContent(p) ? p : null);
+    fetch(base(platform)).then((r) => (r.ok ? r.json() : Promise.reject(r.status))).then((d) => {
+      const p = obj(d).profile ? readPlatformProfile(obj(d).profile, platform) : null;
+      setSaved(p && hasContent(p) ? p : null);
       setState("ok");
     }).catch(() => setState("error"));
-  }, [platform, info.fields]);
+  }, [platform]);
   useEffect(load, [load]);
 
   if (state === "loading") return <div className="skeleton list-skel" aria-busy="true" />;
@@ -365,8 +309,8 @@ function PlatformPanel({ info }: { info: PlatformInfo }) {
       </section>
       {saved && !edit && (
         <>
-          <ChecksPanel platform={platform} stamp={stamp} />
-          <RewritePanel platform={platform} fields={fields} />
+          <ChecksPanel platform={platform} name={info.name} stamp={stamp} />
+          <RewritePanel platform={platform} name={info.name} fields={fields} />
         </>
       )}
     </div>
@@ -395,13 +339,12 @@ const PASTED = "pasted-profile.txt";
 function ImportBox({ info, onDraft }: { info: PlatformInfo; onDraft: (d: PlatformProfile, warnings: string[]) => void }) {
   const platform = info.id;
   const [st, setSt] = useState<{ s: "idle" | "uploading" | "error"; msg?: string } | { s: "parsing"; id: string }>({ s: "idle" });
-  const [paste, setPaste] = useState<string | null>(info.pdf ? null : "");
+  const [paste, setPaste] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
-  const steps = info.steps.length ? info.steps : [`Open your own profile on ${info.name}.`, "Select the whole profile and copy it.", "Paste it below."];
 
   async function upload(f: File | undefined) {
     if (!f) return;
-    if (!/\.(pdf|txt)$/i.test(f.name)) { setSt({ s: "error", msg: "Use the PDF export, or paste the text." }); return; }
+    if (!(info.pdf ? /\.(pdf|txt|md)$/i : /\.(txt|md)$/i).test(f.name)) { setSt({ s: "error", msg: info.pdf ? "Use the PDF export, or paste the text." : "Use a .txt file, or paste the text." }); return; }
     if (f.size > 5 * 1024 * 1024) { setSt({ s: "error", msg: "That file is over 5 MB. The limit is 5 MB." }); return; }
     setSt({ s: "uploading" });
     const body = new FormData();
@@ -442,12 +385,12 @@ function ImportBox({ info, onDraft }: { info: PlatformInfo; onDraft: (d: Platfor
   const busy = st.s === "uploading" || st.s === "parsing";
   return (
     <div className="import pp-import">
-      <ol className="pp-steps">{steps.map((t) => <li key={t}>{t}</li>)}</ol>
-      {info.pdf && (
+      {paste === null && info.steps.length > 0 && <ol className="pp-steps">{info.steps.map((t) => <li key={t}>{t}</li>)}</ol>}
+      {paste === null && (
         <label className="dropzone" data-busy={busy || undefined}>
-          <input ref={input} type="file" className="sr-only" accept=".pdf,.txt,application/pdf,text/plain" data-testid="profile-upload" disabled={busy} onChange={(e) => upload(e.target.files?.[0])} />
+          <input ref={input} type="file" className="sr-only" accept={info.pdf ? ".pdf,.txt,.md,application/pdf,text/plain" : ".txt,.md,text/plain"} data-testid="profile-upload" disabled={busy} onChange={(e) => upload(e.target.files?.[0])} />
           {busy ? <Loader2 size={22} className="spin" aria-hidden="true" /> : <FileUp size={22} aria-hidden="true" />}
-          <span className="dz-text"><strong>{busy ? "Reading your profile…" : `Upload the ${info.name} PDF`}</strong><small>PDF up to 5 MB. We read the text and don&apos;t keep the file.</small></span>
+          <span className="dz-text"><strong>{busy ? "Reading your profile…" : info.pdf ? `Upload the ${info.name} PDF` : "Upload your .txt file"}</strong><small>{info.pdf ? "PDF" : "Text file"} up to 5 MB. We read the text and don&apos;t keep the file.</small></span>
         </label>
       )}
       {paste === null ? (
@@ -465,7 +408,7 @@ function ImportBox({ info, onDraft }: { info: PlatformInfo; onDraft: (d: Platfor
           </label>
           <div className="row">
             <button type="submit" className="btn primary" disabled={busy || !paste.trim()} data-testid="profile-paste-submit">{busy ? "Reading…" : "Read my profile"}</button>
-            {info.pdf && <button type="button" className="btn ghost" disabled={busy} onClick={() => setPaste(null)}>Cancel</button>}
+            <button type="button" className="btn ghost" disabled={busy} onClick={() => setPaste(null)}>Cancel</button>
           </div>
         </form>
       )}
@@ -507,7 +450,6 @@ function ProfileForm({ info, fields, init, draft, warnings, onCancel, onSaved }:
   const input = (f: Field) => {
     const val = f.key === "skills" ? skills : f.key in KIND_OF ? s(p[f.key as keyof PlatformProfile]) : p.extras[f.key] ?? "";
     const label = <span>{f.label}{f.required && <small className="pp-req">Required</small>} <Count n={f.kind === "list" ? splitList(val).length : val.length} max={f.max} /></span>;
-    const help = f.help ? <small>{f.help}</small> : null;
     switch (f.key in KIND_OF ? f.key : "") {
       case "experience": return (
         <fieldset key={f.key} className="bullets">
@@ -530,13 +472,13 @@ function ProfileForm({ info, fields, init, draft, warnings, onCancel, onSaved }:
         <label key={f.key} className="field">{label}
           <select value={p.openToWork === null ? "" : String(p.openToWork)} onChange={(e) => set({ openToWork: e.target.value === "" ? null : e.target.value === "true" })}>
             <option value="">Not set</option><option value="true">Yes</option><option value="false">No</option>
-          </select>{help}
+          </select>
         </label>
       );
-      case "skills": return <label key={f.key} className="field">{label}<textarea rows={3} value={skills} onChange={(e) => setSkills(e.target.value)} placeholder="Separate with commas" />{help}</label>;
+      case "skills": return <label key={f.key} className="field">{label}<textarea rows={3} value={skills} onChange={(e) => setSkills(e.target.value)} placeholder="Separate with commas" /></label>;
       case "headline": case "about": case "location": {
         const k = f.key as "headline" | "about" | "location";
-        return <label key={k} className="field">{label}{f.kind === "long" ? <textarea rows={6} value={p[k]} onChange={(e) => set({ [k]: e.target.value })} /> : <input value={p[k]} onChange={(e) => set({ [k]: e.target.value })} data-testid={`profile-field-${k}`} />}{help}</label>;
+        return <label key={k} className="field">{label}{f.kind === "long" ? <textarea rows={6} value={p[k]} onChange={(e) => set({ [k]: e.target.value })} /> : <input value={p[k]} onChange={(e) => set({ [k]: e.target.value })} data-testid={`profile-field-${k}`} />}</label>;
       }
       default: {
         const v = p.extras[f.key] ?? "";
@@ -545,7 +487,6 @@ function ProfileForm({ info, fields, init, draft, warnings, onCancel, onSaved }:
             {f.kind === "long" || f.kind === "list" ? <textarea rows={f.kind === "list" ? 3 : 5} value={v} onChange={(e) => setExtra(f.key, e.target.value)} placeholder={f.kind === "list" ? "Separate with commas" : undefined} data-testid={`profile-field-${f.key}`} />
               : f.kind === "bool" ? <select value={v} onChange={(e) => setExtra(f.key, e.target.value)} data-testid={`profile-field-${f.key}`}><option value="">Not set</option><option value="yes">Yes</option><option value="no">No</option></select>
               : <input value={v} onChange={(e) => setExtra(f.key, e.target.value)} data-testid={`profile-field-${f.key}`} />}
-            {help}
           </label>
         );
       }
@@ -608,7 +549,7 @@ function GoalPick({ goals, value, onChange, testid }: { goals: { id: string; tit
   );
 }
 
-function ChecksPanel({ platform, stamp }: { platform: Platform; stamp: number }) {
+function ChecksPanel({ platform, name, stamp }: { platform: Platform; name: string; stamp: number }) {
   const goals = useJobGoals();
   const [goalId, setGoalId] = useState("");
   const [c, setC] = useState<{ s: "loading" | "error" } | { s: "done"; c: Checks }>({ s: "loading" });
@@ -620,7 +561,6 @@ function ChecksPanel({ platform, stamp }: { platform: Platform; stamp: number })
   useEffect(load, [load, stamp]);
 
   const x = c.s === "done" ? c.c : null;
-  const name = platformLabel(platform);
   return (
     <section className="panel pp-sec" data-testid="profile-checks" aria-labelledby={`pp-ck-${platform}`} aria-busy={c.s === "loading"}>
       <div className="panel-head">
@@ -712,22 +652,28 @@ function CopyBtn({ k, text, c, label = "Copy" }: { k: string; text: string; c: R
   );
 }
 
-function RewritePanel({ platform, fields }: { platform: Platform; fields: Field[] }) {
+function RewritePanel({ platform, name, fields }: { platform: Platform; name: string; fields: Field[] }) {
   const goals = useJobGoals();
   const [goalId, setGoalId] = useState("");
+  const [hasResume, setHasResume] = useState<boolean | null>(null);
   const [ph, setPh] = useState<{ s: "idle" | "running" } | { s: "failed"; msg: string } | { s: "done"; r: Rewrite }>({ s: "idle" });
   const url = `${base(platform)}/rewrite`;
 
-  // GET returns the latest run: running keeps polling, a result is shown, nothing means idle.
+  // Suggestions only use facts from the resume, so the button waits for one (GET /api/resume: {resume: Resume | null}).
+  useEffect(() => {
+    fetch("/api/resume").then((r) => (r.ok ? r.json() : Promise.reject(r.status))).then((d) => setHasResume(!!obj(d).resume), () => setHasResume(true));
+  }, []);
+
+  // GET returns the newest run, {status: null} when there is none. On first load a past failure is not shown.
   const poll = useCallback(async (initial: boolean) => {
     const r = await fetch(url).catch(() => null);
-    if (!r?.ok) return initial ? "idle" : "wait";
+    if (!r?.ok) return initial ? "done" : "wait";
     const d = obj(await r.json().catch(() => ({})));
-    const res = readRewrite(d.result);
-    if (res && d.status !== "running" && d.status !== "queued") { setPh({ s: "done", r: res }); return "done"; }
-    if (d.status === "failed") { if (!initial) setPh({ s: "failed", msg: friendlyError(d.error, "The suggestions stopped before they finished. Try again.") }); return "done"; }
-    if (d.status === "running" || d.status === "queued" || d.status === "pending") { setPh({ s: "running" }); return "wait"; }
-    return initial ? "idle" : "wait";
+    if (d.status === "queued" || d.status === "running") { setPh({ s: "running" }); return "wait"; }
+    const res = d.status === "ready" ? readRewrite(d.result) : null;
+    if (res) setPh({ s: "done", r: res });
+    else if (!initial) setPh({ s: "failed", msg: friendlyError(d.error, "The suggestions stopped before they finished. Try again.") });
+    return "done";
   }, [url]);
   useEffect(() => { poll(true); }, [poll]);
 
@@ -748,19 +694,21 @@ function RewritePanel({ platform, fields }: { platform: Platform; fields: Field[
   return (
     <section className="panel pp-sec" data-testid="profile-rewrite" aria-labelledby={`pp-rw-${platform}`}>
       <div className="panel-head"><h2 id={`pp-rw-${platform}`}>Improve</h2></div>
-      <p className="tailor-promise">Primer only uses facts from your resume and profile; copy the parts you like into {platformLabel(platform)} yourself.</p>
+      <p className="tailor-promise">Primer only uses facts from your resume and profile; copy the parts you like into {name} yourself.</p>
       {ph.s !== "running" && (
         <div className="pp-start">
           <GoalPick goals={goals} value={goalId} onChange={setGoalId} testid="profile-rewrite-goal" />
-          <button type="button" className={ph.s === "done" ? "btn" : "btn primary"} onClick={start} data-testid="profile-rewrite-start">
+          <button type="button" className={ph.s === "done" ? "btn" : "btn primary"} onClick={start} disabled={hasResume !== true}
+            aria-describedby={hasResume === false ? `pp-rw-need-${platform}` : undefined} data-testid="profile-rewrite-start">
             <Sparkles size={16} aria-hidden="true" /> {ph.s === "done" ? "Suggest again" : "Suggest improvements"}
           </button>
+          {hasResume === false && <p id={`pp-rw-need-${platform}`} className="meta" data-testid="profile-rewrite-need-resume">Add your resume first: suggestions only use facts from it. <Link href="/resume">Add your resume</Link></p>}
         </div>
       )}
       {ph.s === "failed" && <p className="error" role="alert">{ph.msg}</p>}
       {ph.s === "running" && (
         <div className="tailor-running" role="status" data-testid="profile-rewrite-running">
-          <p><Loader2 size={18} className="spin" aria-hidden="true" /> Reading your resume and {platformLabel(platform)} profile, then writing suggestions.</p>
+          <p><Loader2 size={18} className="spin" aria-hidden="true" /> Reading your resume and {name} profile, then writing suggestions.</p>
           <div className="bar indeterminate" aria-hidden="true"><i /></div>
           <p className="meta">On a local model this can take a few minutes; you can leave this page.</p>
         </div>
@@ -818,39 +766,26 @@ function RewriteView({ platform, fields, r }: { platform: Platform; fields: Fiel
           {r.skills.reorder.length > 0 && <><p className="meta">Put these first, in this order.</p><ol className="pp-order">{r.skills.reorder.map((k) => <li key={k}>{k}</li>)}</ol></>}
         </div>
       )}
-      {r.fields.length > 0 && (
-        <div className="pp-block" data-testid="profile-fields">
-          <h3>{platformLabel(platform)} fields</h3>
-          {r.fields.map(([k, v]) => {
-            const label = fields.find((f) => f.key === k)?.label ?? humanize(k);
-            const text = Array.isArray(v) ? v.join(", ") : v;
-            return (
-              <div key={k} className="pp-field"><p className="pp-field-h"><strong>{label}</strong>{!Array.isArray(v) && <Count n={v.length} max={max(k)} />}</p>
-                {Array.isArray(v) ? <ul className="kw">{v.map((x) => <li key={x}>{x}</li>)}</ul> : <p>{v}</p>}
-                <CopyBtn k={`f-${k}`} text={text} c={c} /></div>
-            );
-          })}
-        </div>
-      )}
       <p className="meta">Nothing here is posted anywhere. <Link href="/resume">Your resume</Link> stays as it is.</p>
     </div>
   );
 }
 
-/** Per-platform score for the dashboard: null while loading; score null = profile saved but checks unavailable. */
-export function usePlatformScores() {
+/** Score per platform id, in the given order: null while loading; score null = profile saved but checks unavailable. */
+export function usePlatformScores(ids: string[] | null) {
   const [rows, setRows] = useState<{ platform: Platform; has: boolean; score: number | null }[] | null>(null);
+  const key = ids?.join(",");
   useEffect(() => {
+    if (key === undefined) return;
     let stop = false;
-    Promise.all(PLATFORMS.map(async ({ value: p }) => {
-      const r = await fetch(base(p)).catch(() => null);
-      if (!r?.ok) return { platform: p, has: false, score: null };
-      const d = obj(await r.json().catch(() => ({})));
-      if (!hasContent(readPlatformProfile(d.profile ?? d, p))) return { platform: p, has: false, score: null };
+    Promise.all((key ? key.split(",") : []).map(async (p) => {
+      const d = await fetch(base(p)).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+      const prof = obj(d).profile;
+      if (!prof || !hasContent(readPlatformProfile(prof, p))) return { platform: p, has: false, score: null };
       const c = await fetch(`${base(p)}/checks`).then((x) => (x.ok ? x.json() : null)).catch(() => null);
       return { platform: p, has: true, score: c ? readChecks(c).score : null };
     })).then((x) => { if (!stop) setRows(x); });
     return () => { stop = true; };
-  }, []);
+  }, [key]);
   return rows;
 }

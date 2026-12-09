@@ -25,6 +25,7 @@ export const PRESETS = [
   { label: "Groq", baseUrl: "https://api.groq.com/openai/v1" },
   { label: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1" },
 ];
+const USES_BASE_URL = new Set<string>(["ollama", "anthropic", "openai-compatible"]);
 const KEYLESS = new Set<string>(["ollama", "claude-cli", "codex-cli"]);
 const isCli = (p: string) => p === "claude-cli" || p === "codex-cli";
 
@@ -55,13 +56,29 @@ export function encrypt(plain: string): string {
 export function decrypt(blob: string): string {
   if (!blob.startsWith("v1:")) throw new Error("unknown key format");
   const b = Buffer.from(blob.slice(3), "base64");
-  const d = createDecipheriv("aes-256-gcm", secretKey(), b.subarray(0, 12));
+  if (b.length < 28) throw new Error("key blob too short"); // 12-byte IV + 16-byte tag
+  const d = createDecipheriv("aes-256-gcm", secretKey(), b.subarray(0, 12), { authTagLength: 16 });
   d.setAuthTag(b.subarray(12, 28));
   return Buffer.concat([d.update(b.subarray(28)), d.final()]).toString("utf8");
 }
 const tryDecrypt = (blob: string) => {
   try { return decrypt(blob); } catch { console.warn("[ai] stored API key can't be decrypted (BETTER_AUTH_SECRET changed?); re-enter it"); return undefined; }
 };
+
+// --- base URL policy: a key only travels over https; never to link-local/metadata addresses ---
+// ponytail: checks the literal host (URL() normalises decimal/hex IPv4 forms); a DNS name pointing at these isn't resolved
+// here. Owner-only setting, so that ceiling is accepted; resolve + pin the address if non-owners can ever set URLs.
+const BLOCKED_HOST = /^(?:169\.254\.\d+\.\d+|0\.0\.0\.0|\[::\]|\[::ffff:[^\]]*\]|\[fe[89ab][0-9a-f]?:[^\]]*\]|\[fd00:ec2:[^\]]*\]|metadata|metadata\.google\.internal)$/i;
+const LOOPBACK = /^(?:localhost|127\.\d+\.\d+\.\d+|\[::1\])$/i;
+/** Why a base URL can't be used for this provider, or null. Pure; also guards the Ollama probe. */
+export function baseUrlProblem(provider: Provider, url: string): "base_url_unused" | "base_url_insecure" | "base_url_blocked" | null {
+  if (!USES_BASE_URL.has(provider)) return "base_url_unused";
+  let u: URL;
+  try { u = new URL(url); } catch { return "base_url_blocked"; }
+  if (!/^https?:$/.test(u.protocol) || BLOCKED_HOST.test(u.hostname)) return "base_url_blocked";
+  if (u.protocol === "http:" && provider !== "ollama" && !(provider === "openai-compatible" && LOOPBACK.test(u.hostname))) return "base_url_insecure";
+  return null;
+}
 
 // --- resolution ---
 const envBaseUrl = (p: string) =>
@@ -98,9 +115,11 @@ export async function currentAi(): Promise<Ai> {
 }
 
 /** Save the owner's choice. Returns an error code when the result couldn't make a call. */
-export async function saveAi(input: z.infer<typeof AiInput>): Promise<"ok" | "model_required" | "base_url_required" | "secret_missing"> {
-  const old = await loadStored();
+export async function saveAi(input: z.infer<typeof AiInput>): Promise<"ok" | "model_required" | "base_url_required" | "secret_missing" | NonNullable<ReturnType<typeof baseUrlProblem>>> {
   const baseUrl = input.baseUrl || undefined;
+  const bad = baseUrl && baseUrlProblem(input.provider, baseUrl);
+  if (bad) return bad;
+  const old = await loadStored();
   if (input.apiKey && !config.BETTER_AUTH_SECRET) return "secret_missing";
   const sameEndpoint = old && old.provider === input.provider && old.baseUrl === baseUrl;
   const apiKey = KEYLESS.has(input.provider) ? undefined : input.apiKey ? encrypt(input.apiKey) : sameEndpoint ? old.apiKey : undefined;
@@ -144,7 +163,8 @@ export async function capabilities(): Promise<Caps> {
   const ollamaUrl = (ai.provider === "ollama" ? ai.baseUrl : undefined) ?? config.OLLAMA_BASE_URL;
   const [cv, xv, cs, xs, tags] = await Promise.all([
     sh("claude", ["--version"]), sh("codex", ["--version"]), sh("claude", ["auth", "status", "--json"]), sh("codex", ["login", "status"]),
-    fetch(`${ollamaUrl.replace(/\/$/, "")}/tags`, { signal: AbortSignal.timeout(3000) }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+    baseUrlProblem("ollama", ollamaUrl) ? null
+      : fetch(`${ollamaUrl.replace(/\/$/, "")}/tags`, { signal: AbortSignal.timeout(3000) }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
   ]);
   let claudeIn = false;
   try { claudeIn = cs.ok && (JSON.parse(cs.out) as { loggedIn?: unknown }).loggedIn === true; } catch {}
@@ -157,9 +177,23 @@ export async function capabilities(): Promise<Caps> {
   };
 }
 
+// Probes (CLI spawns + an Ollama request) run at most every PROBE_MS, or sooner when the owner opens the AI page (requestProbe).
+const PROBE_MS = 5 * 60_000;
+let probe: { at: number; caps: Promise<Caps> } | undefined;
+/** Owner opened GET /api/ai: ask workers to re-probe on their next beat. One statement, at most once a minute. */
+export const requestProbe = () => q(`INSERT INTO app_settings (key, value) VALUES ('ai_probe', '{}') ON CONFLICT (key) DO UPDATE
+  SET value = EXCLUDED.value, updated_at = now() WHERE app_settings.updated_at < now() - interval '1 minute'`);
+
+/** Heartbeat every minute; render-only workers run no LLM, so they publish their role without probing. */
 export async function publishHeartbeat(role: string): Promise<void> {
+  let info: Caps | Record<string, never> = {};
+  if (role !== "render") {
+    const [asked] = await q<{ at: Date }>(`SELECT updated_at AS at FROM app_settings WHERE key = 'ai_probe'`);
+    if (!probe || Date.now() - probe.at > PROBE_MS || (asked && asked.at.getTime() > probe.at)) probe = { at: Date.now(), caps: capabilities() };
+    info = await probe.caps;
+  }
   await q(`INSERT INTO worker_heartbeats (id, role, info) VALUES ($1, $2, $3)
-    ON CONFLICT (id) DO UPDATE SET role = EXCLUDED.role, info = EXCLUDED.info, seen_at = now()`, [`${os.hostname()}:${process.pid}`, role, JSON.stringify(await capabilities())]);
+    ON CONFLICT (id) DO UPDATE SET role = EXCLUDED.role, info = EXCLUDED.info, seen_at = now()`, [`${os.hostname()}:${process.pid}`, role, JSON.stringify(info)]);
   await q(`DELETE FROM worker_heartbeats WHERE seen_at < now() - interval '1 day'`);
 }
 
@@ -167,9 +201,9 @@ export async function publishHeartbeat(role: string): Promise<void> {
 export async function aiStatus() {
   const stored = await loadStored();
   const current = resolveAi(stored);
-  const workers = await q<{ id: string; role: string; info: Caps; seen_at: Date }>(
+  const workers = await q<{ id: string; role: string; info: Caps | Record<string, never>; seen_at: Date }>(
     `SELECT id, role, info, seen_at FROM worker_heartbeats WHERE seen_at > now() - interval '3 minutes' ORDER BY seen_at DESC`);
-  const llm = workers.filter((w) => w.role !== "render").map((w) => w.info);
+  const llm = workers.filter((w) => w.role !== "render").map((w) => w.info as Caps);
   const check = (p: Provider): [boolean, string] => {
     if (!llm.length) return [false, "No AI worker is running (start it with npm run worker)."];
     if (p === "ollama") return llm.some((c) => c.ollama.reachable) ? [true, "A worker reaches Ollama."] : [false, "No worker can reach Ollama."];

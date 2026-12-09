@@ -1,5 +1,6 @@
-import { authed, notFound, readJson } from "@/lib/http";
-import { getPlatformProfile, isPlatform, PlatformProfileInput, savePlatformProfile } from "@/lib/platform-profiles";
+import { apiError, authed, notFound, readJson } from "@/lib/http";
+import { getPlatformProfile, isPlatform, overLimits, PlatformProfileInput, savePlatformProfile } from "@/lib/platform-profiles";
+import { PLATFORMS } from "@/lib/platforms";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -13,7 +14,7 @@ export const GET = authed(async (user, _req, { params }: Ctx) => {
   return Response.json({ profile: await getPlatformProfile(user.id, platform) });
 });
 
-/** Replace the profile (one per user per platform). `updatedAt` is set by the server. */
+/** Replace the profile (one per user per platform). `updatedAt` is set by the server. 400 too_long names fields over the platform's limits. */
 export const PUT = authed(async (user, req, { params }: Ctx) => {
   const { platform } = await params;
   if (!isPlatform(platform)) return notFound();
@@ -27,5 +28,7 @@ export const PUT = authed(async (user, req, { params }: Ctx) => {
     extras: "Add up to 20 extra fields, each up to 1,000 characters.",
   });
   if ("response" in body) return body.response;
+  const over = overLimits(platform, body.data);
+  if (over.length) return apiError("too_long", 400, `Over ${PLATFORMS[platform].name}'s limits: ${over.map((o) => `${o.label} (max ${o.max} ${o.unit}${o.key === "experience" ? " per role" : ""})`).join(", ")}.`);
   return Response.json({ profile: await savePlatformProfile(user.id, platform, body.data) });
 });

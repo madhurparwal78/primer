@@ -1,4 +1,3 @@
-import { execSync } from "node:child_process";
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { q, pool, LOCAL_USER } from "@/lib/db";
 import { createGoalFromJob } from "@/lib/goals";
@@ -16,7 +15,6 @@ const match = (goalId: string) => matchRoute(new Request(`http://t/api/resume/ma
 let goalId = "";
 
 beforeAll(async () => {
-  execSync("npx tsx scripts/migrate.ts", { stdio: "inherit" });
   await q(`DELETE FROM resumes WHERE user_id = $1`, [LOCAL_USER]);
   goalId = await createGoalFromJob(LOCAL_USER, {
     jobText: "Data Engineer (resumetest)\nWe use Python, SQL and Kafka every day. Machine learning experience a plus; machine learning pipelines in Python. Rust is nice to have.",

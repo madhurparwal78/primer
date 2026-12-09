@@ -10,6 +10,12 @@ const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "
 const PRESENT = /^(present|current|now|today|ongoing|till date|to date)$/i;
 const monthIndex = (d: Date) => d.getFullYear() * 12 + d.getMonth();
 
+/** "Jan 2020 – Present", "2019 — 2021", "Mar 2020 to current", "2018 till now" → [start, end] (end "" if none). Keeps "2020-03". */
+export function splitRange(d: string): [string, string] {
+  const [start = "", end = ""] = d.replace(/\(.*?\)/g, "").split(/\s+[-–—]\s+|\s*[–—]\s*|\s*-\s*(?=[A-Za-z]|\d{4})|\s+(?:to|till|until)\s+/i).map((x) => x.trim());
+  return [start, end];
+}
+
 /** "Jan 2020" / "January 2020" / "2020-01" / "01/2020" / "2020" / "Present" → months since year 0; null if unreadable. */
 export function parseMonth(s: string, now = new Date()): number | null {
   const t = s.trim();

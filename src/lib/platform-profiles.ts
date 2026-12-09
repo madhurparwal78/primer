@@ -8,9 +8,10 @@ import { defineJob } from "@/lib/jobs";
 import { llmObject } from "@/lib/llm";
 import { getProfile } from "@/lib/profile";
 import { getResume, resumeAllText } from "@/lib/resume";
-import { parseMonth } from "@/lib/resume-checks";
+import { parseMonth, splitRange } from "@/lib/resume-checks";
 import { strongestResult } from "@/lib/jobsearch/prep";
 import { canonSkill, termPattern } from "@/lib/skills";
+import { plural } from "@/lib/text";
 import { jobTerms, rankKeywords } from "@/lib/tailor";
 import type { Platform, PlatformChecks, PlatformProfile, PlatformRewrite, Resume } from "@/lib/types";
 import { groundText, isGrounded, PLACEHOLDER } from "@/lib/grounding";
@@ -25,7 +26,7 @@ export function limits(id: Platform) {
 }
 
 const str = (max: number) => z.string().trim().max(max);
-/** PUT body. Over-limit text is accepted (up to ~2x) so checks can say so instead of the save failing. */
+/** PUT body: hard caps here; the platform's own field limits are enforced on save by overLimits (400 naming the fields). */
 export const PlatformProfileInput = z.object({
   headline: str(500),
   about: str(6000),
@@ -36,6 +37,17 @@ export const PlatformProfileInput = z.object({
   extras: z.record(z.string().trim().min(1).max(40), str(1000)).refine((r) => Object.keys(r).length <= 20, "at most 20 extras"),
 });
 export type PlatformProfileInput = z.infer<typeof PlatformProfileInput>;
+
+/** Fields over the platform's declared limits: maxLen characters (experience: each role's description), maxItems list size. Pure. */
+type Over = { key: string; label: string; max: number; unit: "characters" | "items" };
+export function overLimits(platform: Platform, p: PlatformProfileInput): Over[] {
+  return PLATFORMS[platform].fields.flatMap((f): Over[] => {
+    const v = CORE.has(f.key) ? p[f.key as keyof PlatformProfileInput] : p.extras[f.key];
+    if (Array.isArray(v) && f.key !== "experience") return f.maxItems !== undefined && v.length > f.maxItems ? [{ key: f.key, label: f.label, max: f.maxItems, unit: "items" }] : [];
+    const long = f.key === "experience" ? p.experience.some((e) => e.description.length > f.maxLen!) : typeof v === "string" && v.length > f.maxLen!;
+    return f.maxLen !== undefined && long ? [{ key: f.key, label: f.label, max: f.maxLen, unit: "characters" }] : [];
+  });
+}
 
 export const emptyProfile = (platform: Platform): PlatformProfile =>
   ({ platform, headline: "", about: "", experience: [], skills: [], location: "", openToWork: null, extras: {}, updatedAt: new Date(0).toISOString() });
@@ -58,7 +70,7 @@ export async function savePlatformProfile(userId: string, platform: Platform, in
 // Import: deterministic first (LinkedIn "Save to PDF" headings, "Label: value" pasted text), model only for leftovers.
 
 const MONTH = "(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)";
-const DATE_LINE = new RegExp(`^(?:${MONTH}\\s+)?(?:19|20)\\d{2}\\s*[-–]\\s*(?:(?:${MONTH}\\s+)?(?:19|20)\\d{2}|Present)(?:\\s*\\(.*\\))?$`, "i");
+const DATE_LINE = new RegExp(`^(?:${MONTH}\\s+)?(?:19|20)\\d{2}\\s*(?:[-–—]|\\s(?:to|till|until)\\s)\\s*(?:(?:${MONTH}\\s+)?(?:19|20)\\d{2}|Present|Current|Now)(?:\\s*\\(.*\\))?$`, "i");
 const DURATION = /^(?:\d+\s+years?(?:\s+\d+\s+months?)?|\d+\s+months?)$/i;
 const PAGE = /^Page \d+ of \d+$/i;
 const SIDEBAR = ["Contact", "Top Skills", "Languages", "Certifications", "Honors-Awards", "Publications", "Patents"];
@@ -186,16 +198,23 @@ const LABELS: [RegExp, (p: PlatformProfile, v: string) => void][] = [
   [/^(current company|current organi[sz]ation)$/i, (p, v) => { p.extras.currentCompany = v; }],
 ];
 
-/** Extras the platform declares are read by their label ("Pinned repositories: ..."). */
+/** Every field the platform declares is read by its own label ("Bio: ..." on GitHub, "Pinned repositories: ..."). */
 const fieldLabels = (platform: Platform): typeof LABELS =>
-  PLATFORMS[platform].fields.filter((f) => !CORE.has(f.key)).map((f) => [new RegExp(`^${f.label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i"), (p, v) => { p.extras[f.key] ||= v.slice(0, 1000); }]);
+  PLATFORMS[platform].fields.filter((f) => f.key !== "experience" && f.key !== "openToWork").map((f) => [new RegExp(`^${f.label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i"),
+    f.key === "skills" ? LABELS[2][1] : (p, v) => {
+      if (f.key === "headline" || f.key === "about" || f.key === "location") p[f.key] ||= v;
+      else p.extras[f.key] ||= v.slice(0, 1000);
+    }]);
 
 /** Pasted text (any platform's fields): "Label: value" lines and "Label" headings; LinkedIn's export layout if declared. Pure. */
 export function parsePastedProfile(text: string, platform: Platform, nameHint?: string): Parsed {
-  const lines = text.split("\n").map((l) => l.trim()).filter(Boolean);
-  if (PLATFORMS[platform].import.includes("linkedin-pdf") && isLinkedInExport(lines)) return parseLinkedInExport(text, nameHint, platform);
+  const raw = text.split("\n").map((l) => l.trim()).filter(Boolean);
+  if (PLATFORMS[platform].import.includes("linkedin-pdf") && isLinkedInExport(raw)) return parseLinkedInExport(text, nameHint, platform);
   const p = emptyProfile(platform);
   const labels = [...LABELS, ...fieldLabels(platform)];
+  const known = (seg: string) => { const m = seg.match(/^([^:]{2,40}):\s*(.+)$/); return !!m && labels.some(([re]) => re.test(m[1].trim())); };
+  // "Label: value | Label: value" on one line: split only when every part is a known label (a headline may contain "|").
+  const lines = raw.flatMap((l) => { const parts = l.split(/\s*\|\s*/); return parts.length > 1 && parts.every(known) ? parts : [l]; });
   const leftovers: string[] = [];
   let heading: ((p: PlatformProfile, v: string) => void) | null = null;
   let buf: string[] = [];
@@ -311,7 +330,6 @@ export function targetTerms(resume: Resume | null, jobText: string | null, roleT
 
 const normCompany = (c: string) => c.toLowerCase().replace(/\b(pvt|private|ltd|limited|inc|llc|llp|corp(oration)?|technologies|technology|solutions|india|co)\b\.?/g, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 const normTitle = (t: string) => t.toLowerCase().replace(/\bsr\b\.?/g, "senior").replace(/\bjr\b\.?/g, "junior").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
-const splitDates = (d: string) => d.replace(/\(.*\)/, "").split(/\s+[-–]\s+|\s*[-–]\s*(?=[A-Za-z]|\d{4})/).map((x) => x.trim());
 
 /** Titles, companies and dates on the profile vs the saved resume. Pure. */
 export function consistency(p: PlatformProfile, r: Resume, now = new Date()): PlatformChecks["consistency"] {
@@ -325,7 +343,7 @@ export function consistency(p: PlatformProfile, r: Resume, now = new Date()): Pl
     const { x, i } = same ?? cands[0];
     matched.add(i);
     if (!same) out.push({ field: "title", resume: x.title, profile: e.title, issue: `Your title at ${e.company} differs: recruiters and background checks compare them.` });
-    const [ps, pe] = splitDates(e.dates);
+    const [ps, pe] = splitRange(e.dates);
     const diff = (a?: string, b?: string) => { const ma = a ? parseMonth(a, now) : null; const mb = b ? parseMonth(b, now) : null; return ma !== null && mb !== null && Math.abs(ma - mb) > 1; };
     if (diff(ps, x.start) || diff(pe, x.end || "Present")) {
       out.push({ field: "dates", resume: `${x.start} - ${x.end || "Present"}`, profile: e.dates, issue: `Dates at ${e.company} differ by more than a month.` });
@@ -412,7 +430,8 @@ function runCheck(c: Check, keys: string[], x: Ctx): Outcome {
   }
 }
 
-const fill = (t: string, vars: Record<string, string | number>) => t.replace(/\{(\w+)\}/g, (m, k: string) => (k in vars ? String(vars[k]) : m));
+const fill = (t: string, vars: Record<string, string | number>) => t.replace(/\{(\w+)(?:\|(\w+)(?:\|(\w+))?)?\}/g, (m, k: string, one?: string, many?: string) =>
+  !(k in vars) ? m : one ? plural(Number(vars[k]), one, many) : String(vars[k]));
 
 /** Deterministic profile checks for any registry platform: its rules, grouped into items. Pure (pass `now` for tests). */
 export function platformChecks(p: PlatformProfile, opts: { resume: Resume | null; jobText?: string | null; roleTitle?: string | null; now?: Date }): PlatformChecks {

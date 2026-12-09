@@ -1,7 +1,6 @@
 process.env.LLM_PROVIDER = "mock";
 process.env.EMBED_MODE = "fake";
 
-import { execSync } from "node:child_process";
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { q, pool, LOCAL_USER } from "@/lib/db";
 import { runResearch } from "@/lib/research/pipeline";
@@ -43,7 +42,6 @@ const interact = (itemId: string, kind: string) =>
   q(`INSERT INTO interactions (user_id, goal_id, item_id, kind) VALUES ($1, $2, $3, $4)`, [LOCAL_USER, goalId, itemId, kind]);
 
 beforeAll(async () => {
-  execSync("npx tsx scripts/migrate.ts", { stdio: "inherit" });
   [{ id: goalId }] = await q<{ id: string }>(
     `INSERT INTO goals (user_id, title, level) VALUES ($1, $2, 'intermediate') RETURNING id`,
     [LOCAL_USER, TOPICS.join(" ")],

@@ -1,4 +1,3 @@
-import { execSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -46,7 +45,6 @@ async function animation(goalId: string | null, itemId: string | null) {
 }
 
 beforeAll(() => {
-  execSync("npx tsx scripts/migrate.ts", { stdio: "inherit" });
   process.env.MEDIA_DIR = mkdtempSync(path.join(tmpdir(), "primer-media-"));
   mkdirSync(path.join(process.env.MEDIA_DIR, "anim"));
 });
