@@ -1,12 +1,18 @@
 // The platform registry: every job/profile platform Primer checks, as typed data. Checks, rewrites, imports and the
 // /api/platforms ranking all run from these entries (src/lib/platform-profiles.ts); nothing branches on a platform id.
 // Rules and sources: docs/PLATFORM-PROFILES.md.
-import type { Region, RoleFamily } from "@/lib/types";
+import type { CareerLevel, Region, RoleFamily } from "@/lib/types";
 
 export type Category = "network" | "job_board" | "startup" | "campus" | "proof_of_skill" | "portfolio" | "freelance";
 export type Relevance = "core" | "useful" | "optional";
 /** "text": pasted "Label: value" text (.txt/.md). "linkedin-pdf": LinkedIn's "Save to PDF" layout. */
 export type ImportFormat = "text" | "linkedin-pdf";
+/** How the user gets each import file, per format (the platform's name/fields fill the text steps). */
+const IMPORT_STEPS: Record<ImportFormat, (d: PlatformDef) => string[]> = {
+  "linkedin-pdf": () => ["Open your LinkedIn profile (Me → View profile).", "Click More (or Resources) → Save to PDF.", "Upload that PDF here."],
+  text: (d) => [`Open your ${d.name} profile and copy each section.`,
+    `Paste it into a .txt file as "Label: value" lines using these labels: ${d.fields.map((f) => f.label).join(", ")}.`, "Upload the .txt file here."],
+};
 
 /**
  * A profile field. Keys headline, about, experience, skills, location and openToWork are PlatformProfile columns;
@@ -33,7 +39,7 @@ export type Check =
 /**
  * One rule. Rules sharing `item` (default: the field key) form one check item; the first failing rule sets its status.
  * `when` gates a rule (the item is left out if no rule applies). why/fix may use {n} {len} {count} {over} {role}
- * {terms} {missing} {first}.
+ * {terms} {missing} {first}; {count|role} / {count|mismatch|mismatches} print the number with the noun pluralized.
  */
 export interface Rule {
   id: string; item?: string; label?: string; field?: string | string[]; when?: Check; check: Check;
@@ -72,11 +78,11 @@ const fewSkills = (id: string, min: number, advice: string, source: string): Rul
   ({ id, field: "skills", check: { type: "count", min }, level: "warn", why: `{len} skills; ${advice} specific ones match more searches.`, source, fix: "Add more specific skills you can be interviewed on." });
 const rolesComplete = (id: string, source: string): Rule[] => [
   present(id, "experience", "job titles feed recruiters' title filter.", source, "Add your roles with title, company and dates."),
-  { id, field: "experience", check: { type: "present", keys: ["title", "company", "dates"] }, level: "fail", why: "{count} role(s) miss a title, company or dates.", source, fix: "Fill in title, company and dates for every role." },
+  { id, field: "experience", check: { type: "present", keys: ["title", "company", "dates"] }, level: "fail", why: "{count|role} without a title, company or dates.", source, fix: "Fill in title, company and dates for every role." },
   { id, field: "experience", check: { type: "maxLen", key: "description" }, level: "fail", why: "role descriptions are limited to {n} characters.", source, fix: "Shorten the long descriptions." },
 ];
 const consistent: Rule = { id: "X-CONSISTENT", item: "consistency", label: "Matches your resume", check: { type: "consistent" }, level: "warn",
-  why: "titles, companies and dates must match your resume.", source: POLICY, fix: "Fix {count} mismatch(es), starting with: {first}" };
+  why: "titles, companies and dates must match your resume.", source: POLICY, fix: "Fix {count|mismatch|mismatches}, starting with: {first}" };
 const yes = "^(yes|true|on)$";
 
 const LI_FILTERS = "https://www.linkedin.com/help/linkedin/answer/a149683";
@@ -109,7 +115,7 @@ const REGISTRY = {
       keywordsEarly("LI-ABOUT", "about", 300, LI_FILTERS),
       proof("LI-ABOUT", "about", LI_FILTERS),
       ...rolesComplete("LI-EXPERIENCE", LI_FILTERS),
-      { id: "LI-EXPERIENCE", field: "experience", check: { type: "present", keys: ["description"] }, level: "warn", why: "descriptions are searched and highlighted; {count} role(s) have none.", source: LI_FILTERS, fix: "Add 2-4 lines per role with the skills you used and a result." },
+      { id: "LI-EXPERIENCE", field: "experience", check: { type: "present", keys: ["description"] }, level: "warn", why: "descriptions are searched and highlighted; {count|role} without one.", source: LI_FILTERS, fix: "Add 2-4 lines per role with the skills you used and a result." },
       present("LI-SKILLS", "skills", "recruiters filter on named skills.", "https://www.linkedin.com/help/linkedin/answer/a549047/add-and-remove-skills-on-your-profile", "Add the tools and skills from your resume."),
       skillCap("LI-SKILLS", "https://www.linkedin.com/help/linkedin/answer/a549047/add-and-remove-skills-on-your-profile"),
       evidenced("LI-SKILLS", LI_FILTERS),
@@ -172,16 +178,16 @@ const REGISTRY = {
       present("IN-TITLE", "headline", "recruiters see it first in search results.", IN_FIND, "Write a job title with your target title and 2-3 key skills."),
       maxLen("IN-TITLE", "headline", IN_FIND),
       roleIn("IN-TITLE", "headline", IN_FIND),
-      { ...present("IN-TITLE", "about", "it's searched for keywords and read when an employer opens your profile.", IN_FIND, "Write 3-4 lines: what you do, a real result with a number, your top skills."), level: "warn" },
-      maxLen("IN-TITLE", "about", IN_FIND),
-      keywordsEarly("IN-TITLE", "about", 300, IN_FIND),
-      proof("IN-TITLE", "about", IN_FIND),
-      ...rolesComplete("IN-TITLE", IN_FIND),
-      present("IN-TITLE", "skills", "employers filter on named skills.", IN_FIND, "Add the tools and skills from your resume."),
-      skillCap("IN-TITLE", IN_FIND),
-      evidenced("IN-TITLE", IN_FIND),
-      fewSkills("IN-TITLE", 5, "5 or more", IN_FIND),
-      specific("IN-TITLE", IN_FIND),
+      { ...present("IN-SUMMARY", "about", "it's searched for keywords and read when an employer opens your profile.", IN_FIND, "Write 3-4 lines: what you do, a real result with a number, your top skills."), level: "warn" },
+      maxLen("IN-SUMMARY", "about", IN_FIND),
+      keywordsEarly("IN-SUMMARY", "about", 300, IN_FIND),
+      proof("IN-SUMMARY", "about", IN_FIND),
+      ...rolesComplete("IN-EXPERIENCE", IN_FIND),
+      present("IN-SKILLS", "skills", "employers filter on named skills.", IN_FIND, "Add the tools and skills from your resume."),
+      skillCap("IN-SKILLS", IN_FIND),
+      evidenced("IN-SKILLS", IN_FIND),
+      fewSkills("IN-SKILLS", 5, "5 or more", IN_FIND),
+      specific("IN-SKILLS", IN_FIND),
       present("IN-LOCATION", "location", "location is one of the first employer filters.", IN_FIND, "Set your city."),
       { id: "IN-SEARCHABLE", field: "searchable", check: { type: "matches", pattern: "^(no|false|off)$", not: true }, level: "fail", why: "employers can only find you, or filter on Ready to work, when your resume is searchable.", source: IN_READY, fix: "Set your Indeed resume/profile to searchable (\"Employers can find you\")." },
       { id: "IN-SEARCHABLE", field: "searchable", check: { type: "matches", pattern: yes }, level: "warn", why: "employers can only find you, or filter on Ready to work, when your resume is searchable.", source: IN_READY, fix: "Set your Indeed resume/profile to searchable (\"Employers can find you\")." },
@@ -226,7 +232,7 @@ const REGISTRY = {
       roleIn("WF-HEADLINE", "headline", "https://underdog.io/blog/your-profile-gets-6-seconds-before-your-cv-what-to-put-in-it"),
       present("WF-COMPLETE", "about", "a complete profile is matched to more startups.", "https://help.wellfound.com/article/760-how-can-i-make-my-profile-stand-out", "Add a short bio: what you've built and for whom.", "warn"),
       proof("WF-COMPLETE", "about", "https://wellfound.com/blog/how-to-make-your-wellfound-profile-stand-out-to-recruiters"),
-      ...rolesComplete("WF-COMPLETE", "https://help.wellfound.com/article/760-how-can-i-make-my-profile-stand-out"),
+      ...rolesComplete("WF-EXPERIENCE", "https://help.wellfound.com/article/760-how-can-i-make-my-profile-stand-out"),
       present("WF-SKILLS", "skills", "matching uses your skills.", "https://help.wellfound.com/article/760-how-can-i-make-my-profile-stand-out", "Add the tools and skills from your resume.", "warn"),
       evidenced("WF-SKILLS", "https://help.wellfound.com/article/760-how-can-i-make-my-profile-stand-out"),
       consistent,
@@ -474,10 +480,10 @@ const REGISTRY = {
       present("UP-TITLE", "headline", "it's the line beside your name in client searches.", "https://gigrank.io/upwork-profile-title", "Write the service you offer, e.g. \"React Native developer for fintech apps\"."),
       maxLen("UP-TITLE", "headline", UP),
       roleIn("UP-TITLE", "headline", "https://gigrank.io/upwork-profile-title"),
-      { id: "UP-NO-URL", item: "headline", field: "headline", check: { type: "matches", pattern: "https?://|www\\.|\\b[\\w-]+\\.(com|io|in|dev|net|org)\\b", not: true }, level: "fail", why: "titles and overviews can't contain URLs.", source: "https://gigrank.io/upwork-profile-title", fix: "Remove the link; use the Portfolio section." },
+      { id: "UP-TITLE-URL", item: "headline", field: "headline", check: { type: "matches", pattern: "https?://|www\\.|\\b[\\w-]+\\.(com|io|in|dev|net|org)\\b", not: true }, level: "fail", why: "titles and overviews can't contain URLs.", source: "https://gigrank.io/upwork-profile-title", fix: "Remove the link; use the Portfolio section." },
       present("UP-OVERVIEW", "about", "clients read it before inviting you.", UP, "Write who you help, with what, and one real result."),
       maxLen("UP-OVERVIEW", "about", UP),
-      { id: "UP-NO-URL", item: "about", field: "about", check: { type: "matches", pattern: "https?://|www\\.|\\b[\\w-]+\\.(com|io|in|dev|net|org)\\b", not: true }, level: "fail", why: "titles and overviews can't contain URLs.", source: "https://gigrank.io/upwork-profile-title", fix: "Remove the link; use the Portfolio section." },
+      { id: "UP-OVERVIEW-URL", item: "about", field: "about", check: { type: "matches", pattern: "https?://|www\\.|\\b[\\w-]+\\.(com|io|in|dev|net|org)\\b", not: true }, level: "fail", why: "titles and overviews can't contain URLs.", source: "https://gigrank.io/upwork-profile-title", fix: "Remove the link; use the Portfolio section." },
       keywordsEarly("UP-OVERVIEW", "about", 250, UP),
       proof("UP-OVERVIEW", "about", "https://tryvibeworker.com/blog/upwork-profile-optimization"),
       present("UP-SKILLS", "skills", "clients search by skill.", UP, "Add the skills from Upwork's list that your resume shows."),
@@ -496,18 +502,27 @@ export const isPlatform = (id: string): id is PlatformId => Object.hasOwn(REGIST
 export const fieldSpec = (id: PlatformId, key: string) => PLATFORMS[id].fields.find((f) => f.key === key);
 
 const RANK: Record<Relevance, number> = { core: 0, useful: 1, optional: 2 };
+/** Tie-break within a relevance level: where recruiters look first. */
+export const CATEGORY_ORDER: Category[] = ["network", "job_board", "startup", "proof_of_skill", "portfolio", "campus", "freelance"];
+/** Who a category is for; a known profile outside it makes the platform optional (unknown = no downgrade). */
+export type Seeker = { roleFamily?: RoleFamily | null; region?: Region | null; level?: CareerLevel | null; roleTitle?: string | null };
+const CATEGORY_GATE: Partial<Record<Category, (s: Seeker) => boolean | null>> = {
+  campus: (s) => (s.level ? s.level === "fresher" : null),
+  freelance: (s) => (s.roleTitle == null ? null : /\b(freelanc\w*|contract\w*)\b/i.test(s.roleTitle)),
+};
 
-/** How much a platform matters for a role family and region (either unknown = the best case). Pure. */
-export function relevance(d: PlatformDef, roleFamily?: RoleFamily | null, region?: Region | null): Relevance {
-  if (region && !d.regions.includes(region)) return "optional";
-  if (roleFamily) return d.roleFamilies[roleFamily] ?? "optional";
+/** How much a platform matters for a seeker (anything unknown = the best case). Pure. */
+export function relevance(d: PlatformDef, s: Seeker = {}): Relevance {
+  if (s.region && !d.regions.includes(s.region)) return "optional";
+  if (CATEGORY_GATE[d.category]?.(s) === false) return "optional";
+  if (s.roleFamily) return d.roleFamilies[s.roleFamily] ?? "optional";
   return Object.values(d.roleFamilies).includes("core") ? "core" : Object.keys(d.roleFamilies).length ? "useful" : "optional";
 }
 
-/** Every platform, core first, registry order within a level. Pure. */
-export const rankPlatforms = (roleFamily?: RoleFamily | null, region?: Region | null) =>
-  PLATFORM_IDS.map((id) => ({ id, name: PLATFORMS[id].name, url: PLATFORMS[id].url, category: PLATFORMS[id].category, whyItMatters: PLATFORMS[id].whyItMatters, relevance: relevance(PLATFORMS[id], roleFamily, region) }))
-    .sort((a, b) => RANK[a.relevance] - RANK[b.relevance]);
+/** Every platform: core first, then by category (CATEGORY_ORDER), registry order within. Pure. */
+export const rankPlatforms = (s: Seeker = {}) =>
+  PLATFORM_IDS.map((id) => ({ id, name: PLATFORMS[id].name, url: PLATFORMS[id].url, category: PLATFORMS[id].category, whyItMatters: PLATFORMS[id].whyItMatters, relevance: relevance(PLATFORMS[id], s) }))
+    .sort((a, b) => RANK[a.relevance] - RANK[b.relevance] || CATEGORY_ORDER.indexOf(a.category) - CATEGORY_ORDER.indexOf(b.category));
 
 /** The entry as the UI renders it: fields, one summary per rule id (its first rule's why, no check params). Pure. */
 export function platformView(id: PlatformId) {
@@ -519,5 +534,5 @@ export function platformView(id: PlatformId) {
     rules.set(r.id, { id: r.id, label: r.label ?? d.fields.find((f) => f.key === field)?.label ?? r.item ?? r.id, level: r.level, why: r.why, source: r.source });
   }
   return { id, name: d.name, url: d.url, category: d.category, regions: d.regions, roleFamilies: d.roleFamilies, whyItMatters: d.whyItMatters,
-    importFormats: d.import, fields: d.fields, rules: [...rules.values()] };
+    importFormats: d.import, importSteps: d.import.map((format) => ({ format, steps: IMPORT_STEPS[format](d) })), fields: d.fields, rules: [...rules.values()] };
 }

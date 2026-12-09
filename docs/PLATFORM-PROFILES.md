@@ -75,7 +75,7 @@ Primer never scrapes any site. Profiles come from the user's own typing, LinkedI
 |---|---|---|
 | IN-SEARCHABLE | Only a **searchable** resume can be found by employers or filtered by "Ready to work"; you can switch it any time. | [O] |
 | IN-READY | "Ready to work" tells employers you can start now; turn it off instead of writing #readytowork in the summary. Visible to anyone searching (incl. your employer). | [O]; employer-visibility warning [W] |
-| IN-TITLE | Desired/most recent job title and skills are what employers search on. | [O] how employers find your application |
+| IN-TITLE, IN-SUMMARY, IN-EXPERIENCE, IN-SKILLS | Desired/most recent job title and skills are what employers search on. | [O] how employers find your application |
 | IN-LOCATION | Location used for matching. | [O] |
 
 ## Cross-platform
@@ -94,7 +94,7 @@ Primer never scrapes any site. Profiles come from the user's own typing, LinkedI
 | GD-TITLE, GD-EXPERIENCE, GD-SKILLS, GD-LOCATION | Title, experience, skills and location are what employers search; limits are ours. | [O] Glassdoor Recruiter; limits [W] |
 | WF-LOOKING | Wellfound: the "Looking for" line is the first thing a recruiter sees on your candidate card. | [O] [Wellfound Support](https://help.wellfound.com/article/760-how-can-i-make-my-profile-stand-out) |
 | WF-HEADLINE | Role, specialty, one proof point. | [P] [underdog.io](https://underdog.io/blog/your-profile-gets-6-seconds-before-your-cv-what-to-put-in-it) |
-| WF-COMPLETE, WF-SKILLS | A complete profile (bio with numbers, roles, skills) maximises discoverability in matching. | [O] Wellfound Support, [blog](https://wellfound.com/blog/how-to-make-your-wellfound-profile-stand-out-to-recruiters) |
+| WF-COMPLETE, WF-EXPERIENCE, WF-SKILLS | A complete profile (bio with numbers, roles, skills) maximises discoverability in matching. | [O] Wellfound Support, [blog](https://wellfound.com/blog/how-to-make-your-wellfound-profile-stand-out-to-recruiters) |
 | YC-ONELINER, YC-PROJECTS, YC-NEXT, YC-ABOUT, YC-EXPERIENCE | Work at a Startup: one profile seen by every hiring YC company; one concrete line, two best projects with links, what you want next. | [O] [workatastartup.com](https://www.workatastartup.com/); [P] [applygoat](https://applygoat.com/blogs/y-combinator-work-at-a-startup-review-how-to-actually-get-seen-in-2026) |
 | FI-TITLE, FI-SKILLS | foundit (Monster India) recruiters can search only key skills, title + key skills, or resume title; a "primary skill" filter exists. | [O] [Monster India recruiter manual](https://media.foundit.in/v2/recruiter/2.1/MI_User_Manual.pdf), [headline advice](https://www.foundit.in/career-advice/profile-headline/) |
 | FI-SUMMARY, FI-SALARY, FI-LOCATION, FI-EXPERIENCE | Result cards show title, key skills, education, companies, salary, experience; quantify achievements. | [O] manual, [summary tips](https://www.foundit.in/career-advice/professional-resume-summary-examples-writing-tips/) |
@@ -122,7 +122,7 @@ Primer never scrapes any site. Profiles come from the user's own typing, LinkedI
 | BE-PROJECTS, BE-ABOUT | Keep recent relevant work up; fill the profile before applying. | [O] [find clients](https://www.behance.net/blog/find-clients-on-behance), [applying for jobs](https://help.behance.net/hc/en-us/articles/360034476413-Guide-Applying-For-Jobs-On-Behance) |
 | UP-TITLE | Upwork title ~**70 characters** (sources say 50-80), service first. | [P] [gigrank](https://gigrank.io/upwork-profile-title), [snipework](https://snipework.com/blog/upwork-character-limits-2026) |
 | UP-OVERVIEW | Overview up to **5,000 characters**; ~250 show before "more". | [P] snipework, [vibeworker](https://tryvibeworker.com/blog/upwork-profile-optimization) |
-| UP-NO-URL | No URLs in title or overview. | [P] gigrank |
+| UP-TITLE-URL, UP-OVERVIEW-URL | No URLs in title or overview. | [P] gigrank |
 | UP-SKILLS | Up to 15 skills (one 2026 source says 20: over-limit only warns). | [P]/[W] snipework, vibeworker |
 | UP-RATE, UP-PORTFOLIO | Rate and portfolio items are what clients filter on and open. | [P] [freelancerank](https://freelancerank.com/blog/upwork-profile-optimization-guide) |
 

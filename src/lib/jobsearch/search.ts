@@ -24,12 +24,13 @@ const REMOTEISH = /\b(remote|anywhere|worldwide|distributed)\b/i;
  * Role families whose titles vary more than word overlap catches: a query naming one accepts any title in the family.
  * ML/DS: ML Engineer, MLE, Data Scientist, Applied/Research Scientist, AI Engineer, NLP/CV engineer, MLOps.
  */
-const ROLE_GROUPS: { query: RegExp; title: RegExp; noun: RegExp; not?: RegExp }[] = [
+const ROLE_GROUPS: { query: RegExp; title: RegExp; noun: RegExp; not?: RegExp; like: string[] }[] = [
   { query: /\b(machine learning|ml|mle|ai|data scien\w*|applied scien\w*|deep learning|nlp|computer vision|mlops|llm)\b/i,
     title: /\b(machine[- ]learning|ml|mle|mlops|ai|a\.i\.|artificial intelligence|data scien\w*|applied scien\w*|research scien\w*|deep learning|nlp|computer vision|llm|gen ?ai|generative ai)\b/i,
     noun: /\b(engineers?|scientists?|developer|researcher|architect|specialist|mle|lead|modell?er)\b/i,
-    not: /\b(security|annotat\w*|label(l)?ing|labell?er|trainer|tutor|rater|evaluator|sales|account (executive|manager)|recruiter|marketing)\b/i },
-  { query: /\b(data|business|product|bi|analytics) analyst\b/i, title: /\b(analyst|analytics)\b/i, noun: /./, not: /\b(security|soc|threat|financial|credit)\b/i },
+    not: /\b(security|annotat\w*|label(l)?ing|labell?er|trainer|tutor|rater|evaluator|sales|account (executive|manager)|recruiter|marketing)\b/i,
+    like: ["machinelearning", "ml", "ai", "artificialintelligence", "datascien", "appliedscien", "researchscien", "deeplearning", "nlp", "computervision", "llm"] },
+  { query: /\b(data|business|product|bi|analytics) analyst\b/i, title: /\b(analyst|analytics)\b/i, noun: /./, not: /\b(security|soc|threat|financial|credit)\b/i, like: ["analy"] },
 ];
 
 // Region eligibility of remote listings: restrictions named in the location field or the description.
@@ -68,6 +69,17 @@ export function titleRelevant(l: Pick<ListingIn, "title" | "description">, query
   const all = normWords(`${l.title} ${l.description}`);
   const has = (hay: string, w: string) => variants(w).some((v) => hay.includes(` ${v} `));
   return !words.length || (words.every((w) => has(all, w)) && words.some((w) => has(title, w)));
+}
+
+/**
+ * SQL prefilter for titleRelevant: substrings one of which the title, lowercased with every non-letter/digit removed,
+ * must contain. A superset of titleRelevant (it stays the authority); [] = no prefilter.
+ */
+export function titlePrefilter(query: string): string[] {
+  const strip = (x: string) => x.toLowerCase().replace(/[^\p{L}\p{N}+#]+/gu, "");
+  const group = ROLE_GROUPS.find((g) => g.query.test(query));
+  if (group) return group.like;
+  return normWords(query).trim().split(" ").filter((w) => w && !QUERY_STOP.has(w)).flatMap(variants).map(strip).filter(Boolean);
 }
 
 /** Title relevance, then remote/location, then region eligibility (region: the user's, "india" | "global" | null). */

@@ -1,6 +1,5 @@
 process.env.RESEARCH_DAILY_CAP = "1000";
 
-import { execSync } from "node:child_process";
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { PgBoss } from "pg-boss";
 import { q, pool, LOCAL_USER } from "@/lib/db";
@@ -54,7 +53,6 @@ const view = (goalId: string, itemId: string, kind = "view") => interact(new Req
 
 let goalId = "";
 beforeAll(async () => {
-  execSync("npx tsx scripts/migrate.ts", { stdio: "inherit" });
   goalId = await goal(`${TAG}a ${TAG}b`);
   await research(goalId, {
     arxiv: fixture((topic) => [{ type: "article", source: "fixture", url: `https://brainly.in/question/${topic}`, title: `${topic} homework`, text: `${topic} ${topic} answer` }]),

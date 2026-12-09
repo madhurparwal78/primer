@@ -1,9 +1,10 @@
 import { q } from "@/lib/db";
-import { cached } from "@/lib/cache";
+import { cached, peekCached } from "@/lib/cache";
 import { config } from "@/lib/config";
 import { blueprintVariant } from "@/lib/blueprints";
-import { listingSkills } from "@/lib/skills";
-import { dedupe, matchesSearch, upsertListings } from "@/lib/jobsearch/search";
+import { listingSkills, termPattern } from "@/lib/skills";
+import { plural } from "@/lib/text";
+import { dedupe, matchesSearch, titlePrefilter, upsertListings } from "@/lib/jobsearch/search";
 import { INDIA_COMPANIES, SOURCES, usable, type ListingIn, type SearchInput } from "@/lib/jobsearch/sources";
 import { fetchHn } from "@/lib/connectors/hn";
 import { fetchArxiv } from "@/lib/connectors/arxiv";
@@ -15,11 +16,16 @@ import type { CareerProfile, Region, RoleFamily } from "@/lib/types";
  * Thresholds (honest, not tuned):
  * - MIN_SAMPLE: a window with fewer matching postings gets a "small sample" note and no change figures.
  * - MIN_POSTINGS: a skill named by fewer postings is not listed (one-off mentions are noise).
- * - rising/declining: |change| >= MIN_CHANGE_PP and a two-proportion z-test |z| >= 1.96 (~95%).
+ * - Change compares only with the snapshot taken ~30 days ago (no snapshot = no change figures).
+ * - rising/declining: a skill named by >= MIN_TESTED postings in BOTH windows, |change| >= MIN_CHANGE_PP and a two-proportion
+ *   z-test at 95% Bonferroni-corrected over the m skills tested (|z| >= zCrit(0.05 / m)).
+ * The request path only reads (today's snapshot, cached listings, cached news); the daily job fetches.
  */
 export const MIN_SAMPLE = 20;
 export const MIN_POSTINGS = 3;
+export const MIN_TESTED = 5;
 export const MIN_CHANGE_PP = 5;
+const ALPHA = 0.05;
 const WINDOW_DAYS = 30;
 const MAX_SKILLS = 25;
 const MAX_ROLES_PER_DAY = 20; // ponytail: daily refresh ceiling; group roles or shard by day if active roles outgrow it
@@ -54,13 +60,24 @@ export function skillWindow(postings: Pick<ListingIn, "title" | "company" | "des
 
 const pct = (n: number, d: number) => (d ? (100 * n) / d : 0);
 const round1 = (x: number) => Math.round(x * 10) / 10;
+// Abramowitz-Stegun 7.1.26 (|error| < 1.5e-7).
+const erf = (x: number) => {
+  const t = 1 / (1 + 0.3275911 * Math.abs(x));
+  return Math.sign(x) * (1 - ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-x * x));
+};
+/** Two-sided critical z: P(|Z| > z) = alpha (bisection). */
+export function zCrit(alpha: number): number {
+  let lo = 0, hi = 10;
+  for (let i = 0; i < 60; i++) { const mid = (lo + hi) / 2; if (1 - erf(mid / Math.SQRT2) > alpha) lo = mid; else hi = mid; }
+  return (lo + hi) / 2;
+}
 function zScore(c1: number, n1: number, c2: number, n2: number): number {
   const p = (c1 + c2) / (n1 + n2);
   const se = Math.sqrt(p * (1 - p) * (1 / n1 + 1 / n2));
   return se ? (c1 / n1 - c2 / n2) / se : 0;
 }
 
-/** Shares now, change in percentage points vs the previous window (null when either window is below MIN_SAMPLE). */
+/** Shares now, change in percentage points vs the ~30-day-old snapshot (null without one, or when either window is below MIN_SAMPLE). */
 export function compareWindows(cur: SkillWindow, prev: SkillWindow | null): Pick<Trends, "sampleSize" | "skills" | "rising" | "declining" | "notes"> {
   const comparable = !!prev && cur.sampleSize >= MIN_SAMPLE && prev.sampleSize >= MIN_SAMPLE;
   const rows = Object.entries(cur.skills).filter(([, n]) => n >= MIN_POSTINGS)
@@ -69,52 +86,50 @@ export function compareWindows(cur: SkillWindow, prev: SkillWindow | null): Pick
     skill, postings, share: round1(pct(postings, cur.sampleSize)),
     change: comparable ? round1(pct(postings, cur.sampleSize) - pct(prev!.skills[skill] ?? 0, prev!.sampleSize)) : null,
   }));
-  const moved = (sign: 1 | -1) => !comparable ? [] : Object.keys({ ...cur.skills, ...prev!.skills })
-    .map((s) => ({ s, c1: cur.skills[s] ?? 0, c2: prev!.skills[s] ?? 0 }))
-    .filter((x) => Math.max(x.c1, x.c2) >= MIN_POSTINGS)
-    .map((x) => ({ ...x, d: pct(x.c1, cur.sampleSize) - pct(x.c2, prev!.sampleSize), z: zScore(x.c1, cur.sampleSize, x.c2, prev!.sampleSize) }))
-    .filter((x) => sign * x.d >= MIN_CHANGE_PP && sign * x.z >= 1.96)
+  const tested = !comparable ? [] : Object.keys(cur.skills).filter((s) => cur.skills[s] >= MIN_TESTED && (prev!.skills[s] ?? 0) >= MIN_TESTED)
+    .map((s) => ({ s, d: pct(cur.skills[s], cur.sampleSize) - pct(prev!.skills[s], prev!.sampleSize), z: zScore(cur.skills[s], cur.sampleSize, prev!.skills[s], prev!.sampleSize) }));
+  const z = tested.length ? zCrit(ALPHA / tested.length) : Infinity;
+  const moved = (sign: 1 | -1) => tested.filter((x) => sign * x.d >= MIN_CHANGE_PP && sign * x.z >= z)
     .sort((a, b) => sign * (b.d - a.d) || a.s.localeCompare(b.s)).map((x) => x.s);
   const notes = [
-    `Based on ${cur.sampleSize} matching posting${cur.sampleSize === 1 ? "" : "s"} from the last ${WINDOW_DAYS} days in Primer's job cache (the job sources Primer searches, not the whole market).`,
+    `Based on ${plural(cur.sampleSize, "matching posting")} from the last ${WINDOW_DAYS} days in Primer's job cache (the job sources Primer searches, not the whole market).`,
     ...(cur.sampleSize < MIN_SAMPLE ? [`Small sample (fewer than ${MIN_SAMPLE} postings): treat these shares as rough.`] : []),
-    ...(!prev ? ["No earlier data for this role yet, so there is no change figure."]
-      : !comparable ? [`The previous ${WINDOW_DAYS} days had ${prev.sampleSize} matching postings: too few to compare.`]
-      : [`Change compares with ${prev.sampleSize} postings from the ${WINDOW_DAYS} days before; rising/declining needs ${MIN_CHANGE_PP}+ points and 95% confidence.`]),
+    ...(!prev ? [`No snapshot from ${WINDOW_DAYS} days ago for this role yet, so there is no change figure.`]
+      : !comparable ? [`The snapshot from ${WINDOW_DAYS} days ago had ${plural(prev.sampleSize, "matching posting")}: too few to compare.`]
+      : [`Change compares with the ${plural(prev.sampleSize, "posting")} of ${WINDOW_DAYS} days ago; rising/declining needs ${MIN_CHANGE_PP}+ points, ${MIN_TESTED}+ postings in both windows and 95% confidence corrected for the ${plural(tested.length, "skill")} tested.`]),
   ];
   return { sampleSize: cur.sampleSize, skills, rising: moved(1), declining: moved(-1), notes };
 }
 
-/** Matching, deduped postings whose post date (or first sighting) falls in [now - toDays, now - fromDays). */
-async function postings(r: Role, fromDays: number, toDays: number): Promise<ListingIn[]> {
+/** Matching, deduped postings whose post date (or first sighting) is within the last WINDOW_DAYS, prefiltered in SQL by title. */
+async function postings(r: Role): Promise<ListingIn[]> {
+  const like = titlePrefilter(r.query).map((w) => `%${w.replace(/[\\%_]/g, "\\$&")}%`);
   const rows = await q<ListingIn>(
     `SELECT DISTINCT ON (dedupe_key) title, company, description, location, remote, source, external_id AS "externalId", url, salary,
             posted_at AS "postedAt"
        FROM job_listings
-      WHERE coalesce(posted_at, created_at) >= now() - make_interval(days => $2) AND coalesce(posted_at, created_at) < now() - make_interval(days => $1)
-      ORDER BY dedupe_key, created_at`, [fromDays, toDays]);
+      WHERE coalesce(posted_at, created_at) >= now() - make_interval(days => $1)
+        AND (cardinality($2::text[]) = 0 OR regexp_replace(lower(title), '[^[:alnum:]+#]+', '', 'g') LIKE ANY($2::text[]))
+      ORDER BY dedupe_key, created_at`, [WINDOW_DAYS, like]);
   const s = search(r);
   return rows.filter((l) => matchesSearch(l, s, r.region));
 }
 
-/** The previous window: the snapshot taken ~30 days ago (±3), else the cache's postings from 30-60 days ago. */
-async function previousWindow(r: Role): Promise<SkillWindow | null> {
-  const [snap] = await q<{ sampleSize: number; skills: Record<string, number> }>(
-    `SELECT sample_size AS "sampleSize", skills FROM role_skill_snapshots
-      WHERE role_key = $1 AND day BETWEEN current_date - ${WINDOW_DAYS + 3} AND current_date - ${WINDOW_DAYS - 3}
-      ORDER BY abs(day - (current_date - ${WINDOW_DAYS})) LIMIT 1`, [roleKey(r)]);
-  if (snap) return snap;
-  const w = skillWindow(await postings(r, WINDOW_DAYS, 2 * WINDOW_DAYS));
-  return w.sampleSize ? w : null;
-}
+const snapshot = async (r: Role, sql: string): Promise<SkillWindow | null> =>
+  (await q<SkillWindow>(`SELECT sample_size AS "sampleSize", skills FROM role_skill_snapshots WHERE role_key = $1 AND ${sql} LIMIT 1`, [roleKey(r)]))[0] ?? null;
+/** The snapshot taken ~30 days ago (±3), closest first; there is no fallback window. */
+const previousWindow = (r: Role) => snapshot(r, `day BETWEEN current_date - ${WINDOW_DAYS + 3} AND current_date - ${WINDOW_DAYS - 3} ORDER BY abs(day - (current_date - ${WINDOW_DAYS}))`);
+/** Today's snapshot (the daily job's), else the cached listings. */
+const currentWindow = async (r: Role) => (await snapshot(r, "day = current_date")) ?? skillWindow(await postings(r));
 
 export async function roleTrends(r: Role): Promise<Trends> {
-  const [cur, prev, news] = await Promise.all([postings(r, 0, WINDOW_DAYS).then(skillWindow), previousWindow(r), roleNews(r)]);
+  const [cur, prev, news] = await Promise.all([currentWindow(r), previousWindow(r), cachedNews(r)]);
   const t = compareWindows(cur, prev);
-  return { asOf: new Date().toISOString(), ...t, news: news.items, notes: [...t.notes, ...news.notes] };
+  return { asOf: new Date().toISOString(), ...t, news, notes: [...t.notes, ...(news.length ? [] : ["News refreshes daily for active roles; none is cached for this role yet."])] };
 }
 
-// ---- news: newest items for the role and its top skills, cached for a day ----
+// ---- news: fetched by the daily job only (newest items for the role and its top skills), read from the cache on requests ----
+const NEWS_KEY = "trends:news", NEWS_TTL_DAYS = 2, MAX_NEWS = 12;
 const GH_TOPIC = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 async function githubTrending(topic: string): Promise<NewsItem[]> {
   const since = new Date(Date.now() - WINDOW_DAYS * 86_400_000).toISOString().slice(0, 10);
@@ -128,22 +143,28 @@ async function githubTrending(topic: string): Promise<NewsItem[]> {
   return (body.items ?? []).map((x) => ({ title: x.description ? `${x.full_name}: ${x.description}`.slice(0, 200) : x.full_name, url: x.html_url, source: "github", date: x.pushed_at ?? null, topic }));
 }
 
-/** Topics: the role query plus its 3 most-asked skills (from the latest snapshot); arXiv only for research-leaning (ML/DS) roles. */
-async function roleNews(r: Role): Promise<{ items: NewsItem[]; notes: string[] }> {
-  const [snap] = await q<{ skills: Record<string, number> }>(`SELECT skills FROM role_skill_snapshots WHERE role_key = $1 ORDER BY day DESC LIMIT 1`, [roleKey(r)]);
-  const top = Object.entries(snap?.skills ?? {}).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 3).map(([s]) => s);
-  const academic = !!blueprintVariant(r.query);
-  const failed: string[] = [];
-  const safe = (label: string, f: () => Promise<NewsItem[]>) => cached<NewsItem>(`trends:${label}`, roleKey(r) + "|" + top.join(","), f, 1).catch(() => { failed.push(label); return [] as NewsItem[]; });
+// Words that say nothing about the topic ("machine learning engineer" -> machine, learning).
+const GENERIC = new Set("a an and or the of in for at to with engineer engineers developer manager analyst specialist associate consultant senior junior sr jr lead staff principal head intern".split(" "));
+const TOPIC_TAGGED = new Set(["github"]); // found by the repo's topic tag, not by text search
+/** Keep items whose title names every distinctive word of their topic (drops off-domain arXiv papers and generic news). Pure. */
+export const relevantNews = (items: NewsItem[]): NewsItem[] => items.filter((x) => TOPIC_TAGGED.has(x.source) ||
+  x.topic.toLowerCase().split(/[^\p{L}\p{N}+#.]+/u).filter((w) => w && !GENERIC.has(w)).every((w) => termPattern(w).test(x.title)));
+
+/** Daily job: HN for the role and its 3 most-asked skills, GitHub topics for the skills, arXiv for research-leaning roles; cached per role. */
+async function refreshNews(r: Role, top: string[]): Promise<number> {
+  const safe = (label: string, f: () => Promise<NewsItem[]>) => f().catch((e) => { console.warn(`[trends] news ${label}:`, e instanceof Error ? e.message : e); return [] as NewsItem[]; });
   const lists = await Promise.all([
     safe("hn", async () => (await Promise.all([r.query, ...top].map(async (t) => (await fetchHn(t, 5, { fresh: true })).map((x) => ({ title: x.title, url: x.url, source: "hn", date: x.publishedAt ?? null, topic: t }))))).flat()),
     safe("github", async () => (await Promise.all(top.map(githubTrending))).flat()),
-    ...(academic ? [safe("arxiv", async () => (await fetchArxiv(r.query, 5, { fresh: true })).map((x) => ({ title: x.title, url: x.url, source: "arxiv", date: x.publishedAt ?? null, topic: r.query })))] : []),
+    ...(blueprintVariant(r.query) ? [safe("arxiv", async () => (await fetchArxiv(r.query, 10, { fresh: true })).map((x) => ({ title: x.title, url: x.url, source: "arxiv", date: x.publishedAt ?? null, topic: r.query })))] : []),
   ]);
   const seen = new Set<string>();
-  const items = lists.flat().filter((x) => !seen.has(x.url) && !!seen.add(x.url)).sort((a, b) => (b.date ?? "").localeCompare(a.date ?? "")).slice(0, 12);
-  return { items, notes: failed.length ? [`News from ${failed.join(", ")} is unavailable right now.`] : [] };
+  const items = relevantNews(lists.flat()).filter((x) => !seen.has(x.url) && !!seen.add(x.url)).sort((a, b) => (b.date ?? "").localeCompare(a.date ?? "")).slice(0, MAX_NEWS);
+  return (await cached<NewsItem>(NEWS_KEY, roleKey(r), async () => items, 0)).length;
 }
+
+/** Request path: the daily job's news for the role, never a fetch. */
+const cachedNews = async (r: Role) => relevantNews((await peekCached<NewsItem>(NEWS_KEY, roleKey(r), NEWS_TTL_DAYS)) ?? []);
 
 // ---- daily job: refresh listings for every active profile's role, snapshot its skills, warm the news cache ----
 /** Roles of profiles whose user was active in the last 30 days (signed in, interacted, or edited the profile). */
@@ -172,7 +193,7 @@ async function refreshListings(r: Role): Promise<number> {
 }
 
 export async function snapshotRole(r: Role): Promise<SkillWindow> {
-  const w = skillWindow(await postings(r, 0, WINDOW_DAYS));
+  const w = skillWindow(await postings(r));
   await q(`INSERT INTO role_skill_snapshots (role_key, day, sample_size, skills) VALUES ($1, current_date, $2, $3)
            ON CONFLICT (role_key, day) DO UPDATE SET sample_size = EXCLUDED.sample_size, skills = EXCLUDED.skills`,
   [roleKey(r), w.sampleSize, JSON.stringify(w.skills)]);
@@ -185,8 +206,9 @@ export async function dailyTrends(): Promise<void> {
     try {
       const fetched = await refreshListings(r);
       const w = await snapshotRole(r);
-      await roleNews(r);
-      console.log(`[trends] ${roleKey(r)}: ${fetched} fetched, ${w.sampleSize} in window`);
+      const top = Object.entries(w.skills).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 3).map(([k]) => k);
+      const news = await refreshNews(r, top);
+      console.log(`[trends] ${roleKey(r)}: ${fetched} fetched, ${w.sampleSize} in window, ${news} news items`);
     } catch (e) {
       console.warn(`[trends] ${roleKey(r)}:`, e);
     }

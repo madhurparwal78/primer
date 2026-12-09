@@ -1,6 +1,5 @@
 process.env.RESEARCH_DAILY_CAP = "1000";
 
-import { execSync } from "node:child_process";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -59,7 +58,6 @@ const ctx = (id: string) => ({ params: Promise.resolve({ id }) });
 const json = (body: unknown = {}) => ({ method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 
 beforeAll(() => {
-  execSync("npx tsx scripts/migrate.ts", { stdio: "inherit" });
 });
 afterEach(() => {
   vi.unstubAllGlobals();

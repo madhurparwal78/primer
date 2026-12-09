@@ -1,7 +1,6 @@
 process.env.APPLY_PREP_DAILY_CAP = "2";
 process.env.JOB_SEARCH_DAILY_CAP = "3";
 
-import { execSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
@@ -61,7 +60,6 @@ let matches: JobMatch[] = [];
 let applicationId = "";
 
 beforeAll(async () => {
-  execSync("npx tsx scripts/migrate.ts", { stdio: "inherit" });
   await q(`DELETE FROM query_cache WHERE connector LIKE 'job:%'`);
   A = await signUp("a-zjobs@example.com");
   B = await signUp("b-zjobs@example.com");

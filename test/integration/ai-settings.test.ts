@@ -1,4 +1,3 @@
-import { execSync } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
@@ -27,7 +26,6 @@ const KEY = "sk-test-0123456789abcdefSECRET";
 
 let O: U, B: U;
 beforeAll(async () => {
-  execSync("npx tsx scripts/migrate.ts", { stdio: "inherit" });
   O = await signUp("owner-ai@example.com");
   B = await signUp("user-ai@example.com");
   await q(`UPDATE users SET role = 'owner' WHERE id = $1`, [O.id]);

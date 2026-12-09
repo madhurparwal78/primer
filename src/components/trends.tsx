@@ -111,7 +111,7 @@ function Chips({ label, items, dir }: { label: string; items: string[]; dir: "up
 }
 
 function Empty({ t, profile }: { t: Trends | null; profile: CareerProfile | null | undefined }) {
-  if (!t) return <p className="muted">Skill trends are not available right now. Try again later.</p>;
+  if (!t) return <p className="muted">{profile === null ? "Set your target role and region to see skill trends." : "Skill trends are not available right now. Try again later."}</p>;
   return <p className="muted">{`Not enough postings${profile?.roleTitle ? ` for ${profile.roleTitle}` : ""} in the last 30 days to show trends (${plural(t.sampleSize, "posting")}).`}</p>;
 }
 
@@ -151,7 +151,6 @@ export function TrendsView() {
             <h2 id="tr-top-h" className="section-title">Top skills by share of postings</h2>
             <SkillBars t={t} have={have} limit={12} />
             <p className="meta" data-testid="trends-sample">{sampleLine(t)}{have && " ✓ marks skills on your resume."}</p>
-            {t.sampleSize < 30 && <p className="meta">Small sample: treat these shares as rough.</p>}
             {t.notes.length > 0 && <ul className="bp-notes">{t.notes.map((n) => <li key={n}>{n}</li>)}</ul>}
           </section>
           {(t.rising.length > 0 || t.declining.length > 0) && (

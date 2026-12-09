@@ -1,4 +1,3 @@
-import { execSync } from "node:child_process";
 import { describe, it, expect, beforeAll, afterAll, afterEach } from "vitest";
 import { q, pool, LOCAL_USER } from "@/lib/db";
 import { getAuth, onUserCreated } from "@/lib/auth";
@@ -47,7 +46,6 @@ let goalA = "";
 let itemId = "";
 
 beforeAll(async () => {
-  execSync("npx tsx scripts/migrate.ts", { stdio: "inherit" });
   A = await signUp(`a-${TAG}@example.com`);
   B = await signUp(`b-${TAG}@example.com`);
   const res = await postGoal(post(A.cookie, { title: `${TAG} A's private goal`, level: "beginner", minutesPerDay: 20, formats: [], autoResearch: false }));

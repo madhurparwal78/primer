@@ -1,7 +1,6 @@
 process.env.LLM_PROVIDER = "mock";
 process.env.EMBED_MODE = "fake";
 
-import { execSync } from "node:child_process";
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { q, pool, LOCAL_USER } from "@/lib/db";
 import { createGoalFromJob } from "@/lib/goals";
@@ -29,7 +28,6 @@ const json = async (r: Response | Promise<Response>) => (await r).json();
 const goals: string[] = [];
 
 beforeAll(async () => {
-  execSync("npx tsx scripts/migrate.ts", { stdio: "inherit" });
   await q(`DELETE FROM career_profiles WHERE user_id = $1`, [LOCAL_USER]);
   await q(`DELETE FROM resumes WHERE user_id = $1`, [LOCAL_USER]);
 });

@@ -1674,3 +1674,6 @@ li[data-status="pass"] .pp-item-h svg { color: var(--accent); }
 .pp-rules a { display: inline-flex; align-items: center; min-height: 32px; }
 .ai-reset { display: grid; gap: 0.6rem; }
 .ai-reset .btn { min-height: 44px; }
+
+/* --- FX --- */
+.pp-rules a { min-height: 44px; }
