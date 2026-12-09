@@ -469,6 +469,8 @@ export interface CareerProfile {
   region: Region;
   yearsExperience: number | null;
   targetCompanies: string[];
+  targetDate?: string | null;         // YYYY-MM-DD: when the user wants to be interview-ready (roadmap)
+  weeklyHours?: number | null;        // hours a week the user can put in (roadmap)
 }
 
 export interface BlueprintRound {
@@ -505,7 +507,8 @@ export interface ResumeChecks {
 
 // --- P1: platform profiles ---
 
-export type Platform = "linkedin" | "indeed" | "naukri";
+/** A platform registry id (src/lib/platforms.ts). */
+export type Platform = import("@/lib/platforms").PlatformId;
 
 /** platform_profiles.data: the user's own profile on a job platform (typed, imported from LinkedIn's PDF, or pasted). PRIVATE. */
 export interface PlatformProfile {
@@ -516,7 +519,7 @@ export interface PlatformProfile {
   skills: string[];              // display order
   location: string;
   openToWork: boolean | null;    // LinkedIn Open to Work / Indeed Ready to work; null = not set
-  extras: Record<string, string>; // naukri: currentCtc, expectedCtc, noticePeriod, preferredLocations; linkedin: customUrl, featured, photo; indeed: searchable
+  extras: Record<string, string>; // the registry entry's non-core fields (e.g. noticePeriod, customUrl, searchable, pinned)
   updatedAt: string;             // ISO
 }
 
@@ -530,9 +533,8 @@ export interface PlatformChecks {
 
 /** Worker result: grounded rewrite suggestions; never adds a skill, number or name the resume/profile doesn't have. */
 export interface PlatformRewrite {
-  headlines: string[];           // 3 variants within the platform limit
-  about: string;
+  headlines: string[];           // 3 variants within the platform's headline limits
+  about: string;                 // "" when the platform has no about field
   experience: { index: number; before: string; after: string }[];
   skills: { add: string[]; reorder: string[] };
-  naukri?: { resumeHeadline: string; keySkills: string[]; profileSummary: string };
 }

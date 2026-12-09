@@ -14,6 +14,8 @@ export const PUT = authed(async (user, req) => {
     region: "Pick India or global.",
     yearsExperience: "Years of experience must be a number from 0 to 60.",
     targetCompanies: "List up to 30 companies, each up to 120 characters.",
+    targetDate: "Pick a target date (YYYY-MM-DD).",
+    weeklyHours: "Weekly hours must be a number from 1 to 80.",
   });
   if ("response" in body) return body.response;
   return Response.json({ profile: await saveProfile(user.id, body.data) });

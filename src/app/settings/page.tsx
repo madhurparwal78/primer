@@ -7,6 +7,7 @@ import { applyTheme } from "@/components/theme-switcher";
 import { bytes, friendlyError, plural } from "@/components/format";
 import { getMe, type Me } from "@/components/account-menu";
 import { ProfileForm, useProfile } from "@/components/career-profile";
+import { AiEngine } from "@/components/ai-engine";
 
 interface Storage { goals?: unknown; items?: unknown; curatedItems?: unknown; deepdives?: unknown; animations?: unknown; mediaBytes?: unknown; dbBytes?: unknown }
 interface Freed { items?: unknown; deepdives?: unknown; animations?: unknown; cacheRows?: unknown; runs?: unknown; bytes?: unknown }
@@ -128,6 +129,8 @@ export default function SettingsPage() {
         <p className="muted">Your target role, level and region decide which interview rounds Primer prepares you for.</p>
         {profile === undefined ? <div className="skeleton list-skel" aria-busy="true" /> : <ProfileForm key={profile ? "has" : "none"} initial={profile} flat onSaved={setProfile} />}
       </section>
+
+      {me && <AiEngine owner={owner} />}
 
       {owner && <section className="panel" aria-labelledby="storage-h" data-testid="storage-panel">
         <div className="panel-head">

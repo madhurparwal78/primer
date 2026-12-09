@@ -1,0 +1,194 @@
+import { q } from "@/lib/db";
+import { cached } from "@/lib/cache";
+import { config } from "@/lib/config";
+import { blueprintVariant } from "@/lib/blueprints";
+import { listingSkills } from "@/lib/skills";
+import { dedupe, matchesSearch, upsertListings } from "@/lib/jobsearch/search";
+import { INDIA_COMPANIES, SOURCES, usable, type ListingIn, type SearchInput } from "@/lib/jobsearch/sources";
+import { fetchHn } from "@/lib/connectors/hn";
+import { fetchArxiv } from "@/lib/connectors/arxiv";
+import type { CareerProfile, Region, RoleFamily } from "@/lib/types";
+
+/**
+ * Skill demand for a role from the cached job listings (no LLM). A posting matches when its title is relevant to the role
+ * query (the job search's titleRelevant) and someone in the region can take it; one job posted on two sources counts once.
+ * Thresholds (honest, not tuned):
+ * - MIN_SAMPLE: a window with fewer matching postings gets a "small sample" note and no change figures.
+ * - MIN_POSTINGS: a skill named by fewer postings is not listed (one-off mentions are noise).
+ * - rising/declining: |change| >= MIN_CHANGE_PP and a two-proportion z-test |z| >= 1.96 (~95%).
+ */
+export const MIN_SAMPLE = 20;
+export const MIN_POSTINGS = 3;
+export const MIN_CHANGE_PP = 5;
+const WINDOW_DAYS = 30;
+const MAX_SKILLS = 25;
+const MAX_ROLES_PER_DAY = 20; // ponytail: daily refresh ceiling; group roles or shard by day if active roles outgrow it
+
+/** Default title query per family when the user hasn't named a target title (domain data, one per family). */
+export const FAMILY_QUERY: Record<RoleFamily, string | null> = {
+  software: "software engineer", data: "data analyst", product: "product manager", design: "product designer",
+  sales: "account executive", marketing: "marketing manager", operations: "operations manager", other: null,
+};
+
+export type Role = { query: string; region: Region };
+export type SkillWindow = { sampleSize: number; skills: Record<string, number> };
+export type TrendSkill = { skill: string; share: number; change: number | null; postings: number };
+export type NewsItem = { title: string; url: string; source: string; date: string | null; topic: string };
+export type Trends = { asOf: string; sampleSize: number; skills: TrendSkill[]; rising: string[]; declining: string[]; news: NewsItem[]; notes: string[] };
+
+export const roleKey = (r: Role) => `${r.query.toLowerCase().replace(/\s+/g, " ").trim()}|${r.region}`;
+/** The role a profile aims at, or null when neither a title nor a family default names one. */
+export const profileRole = (p: Pick<CareerProfile, "roleFamily" | "roleTitle" | "region">): Role | null => {
+  const query = p.roleTitle?.trim() || FAMILY_QUERY[p.roleFamily];
+  return query ? { query, region: p.region } : null;
+};
+// India: listings located in India, or remote ones open to India (the job search's own rule); global: everything.
+const search = (r: Role): Pick<SearchInput, "query" | "location" | "remote"> => ({ query: r.query, location: r.region === "india" ? "India" : null, remote: false });
+
+/** Postings per skill (lexicon skills only, the company's own name ignored) over matching postings. */
+export function skillWindow(postings: Pick<ListingIn, "title" | "company" | "description">[]): SkillWindow {
+  const skills: Record<string, number> = {};
+  for (const p of postings) for (const t of listingSkills(`${p.title}\n${p.description}`, p.company)) if (t.lexicon) skills[t.term] = (skills[t.term] ?? 0) + 1;
+  return { sampleSize: postings.length, skills };
+}
+
+const pct = (n: number, d: number) => (d ? (100 * n) / d : 0);
+const round1 = (x: number) => Math.round(x * 10) / 10;
+function zScore(c1: number, n1: number, c2: number, n2: number): number {
+  const p = (c1 + c2) / (n1 + n2);
+  const se = Math.sqrt(p * (1 - p) * (1 / n1 + 1 / n2));
+  return se ? (c1 / n1 - c2 / n2) / se : 0;
+}
+
+/** Shares now, change in percentage points vs the previous window (null when either window is below MIN_SAMPLE). */
+export function compareWindows(cur: SkillWindow, prev: SkillWindow | null): Pick<Trends, "sampleSize" | "skills" | "rising" | "declining" | "notes"> {
+  const comparable = !!prev && cur.sampleSize >= MIN_SAMPLE && prev.sampleSize >= MIN_SAMPLE;
+  const rows = Object.entries(cur.skills).filter(([, n]) => n >= MIN_POSTINGS)
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, MAX_SKILLS);
+  const skills = rows.map(([skill, postings]) => ({
+    skill, postings, share: round1(pct(postings, cur.sampleSize)),
+    change: comparable ? round1(pct(postings, cur.sampleSize) - pct(prev!.skills[skill] ?? 0, prev!.sampleSize)) : null,
+  }));
+  const moved = (sign: 1 | -1) => !comparable ? [] : Object.keys({ ...cur.skills, ...prev!.skills })
+    .map((s) => ({ s, c1: cur.skills[s] ?? 0, c2: prev!.skills[s] ?? 0 }))
+    .filter((x) => Math.max(x.c1, x.c2) >= MIN_POSTINGS)
+    .map((x) => ({ ...x, d: pct(x.c1, cur.sampleSize) - pct(x.c2, prev!.sampleSize), z: zScore(x.c1, cur.sampleSize, x.c2, prev!.sampleSize) }))
+    .filter((x) => sign * x.d >= MIN_CHANGE_PP && sign * x.z >= 1.96)
+    .sort((a, b) => sign * (b.d - a.d) || a.s.localeCompare(b.s)).map((x) => x.s);
+  const notes = [
+    `Based on ${cur.sampleSize} matching posting${cur.sampleSize === 1 ? "" : "s"} from the last ${WINDOW_DAYS} days in Primer's job cache (the job sources Primer searches, not the whole market).`,
+    ...(cur.sampleSize < MIN_SAMPLE ? [`Small sample (fewer than ${MIN_SAMPLE} postings): treat these shares as rough.`] : []),
+    ...(!prev ? ["No earlier data for this role yet, so there is no change figure."]
+      : !comparable ? [`The previous ${WINDOW_DAYS} days had ${prev.sampleSize} matching postings: too few to compare.`]
+      : [`Change compares with ${prev.sampleSize} postings from the ${WINDOW_DAYS} days before; rising/declining needs ${MIN_CHANGE_PP}+ points and 95% confidence.`]),
+  ];
+  return { sampleSize: cur.sampleSize, skills, rising: moved(1), declining: moved(-1), notes };
+}
+
+/** Matching, deduped postings whose post date (or first sighting) falls in [now - toDays, now - fromDays). */
+async function postings(r: Role, fromDays: number, toDays: number): Promise<ListingIn[]> {
+  const rows = await q<ListingIn>(
+    `SELECT DISTINCT ON (dedupe_key) title, company, description, location, remote, source, external_id AS "externalId", url, salary,
+            posted_at AS "postedAt"
+       FROM job_listings
+      WHERE coalesce(posted_at, created_at) >= now() - make_interval(days => $2) AND coalesce(posted_at, created_at) < now() - make_interval(days => $1)
+      ORDER BY dedupe_key, created_at`, [fromDays, toDays]);
+  const s = search(r);
+  return rows.filter((l) => matchesSearch(l, s, r.region));
+}
+
+/** The previous window: the snapshot taken ~30 days ago (±3), else the cache's postings from 30-60 days ago. */
+async function previousWindow(r: Role): Promise<SkillWindow | null> {
+  const [snap] = await q<{ sampleSize: number; skills: Record<string, number> }>(
+    `SELECT sample_size AS "sampleSize", skills FROM role_skill_snapshots
+      WHERE role_key = $1 AND day BETWEEN current_date - ${WINDOW_DAYS + 3} AND current_date - ${WINDOW_DAYS - 3}
+      ORDER BY abs(day - (current_date - ${WINDOW_DAYS})) LIMIT 1`, [roleKey(r)]);
+  if (snap) return snap;
+  const w = skillWindow(await postings(r, WINDOW_DAYS, 2 * WINDOW_DAYS));
+  return w.sampleSize ? w : null;
+}
+
+export async function roleTrends(r: Role): Promise<Trends> {
+  const [cur, prev, news] = await Promise.all([postings(r, 0, WINDOW_DAYS).then(skillWindow), previousWindow(r), roleNews(r)]);
+  const t = compareWindows(cur, prev);
+  return { asOf: new Date().toISOString(), ...t, news: news.items, notes: [...t.notes, ...news.notes] };
+}
+
+// ---- news: newest items for the role and its top skills, cached for a day ----
+const GH_TOPIC = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+async function githubTrending(topic: string): Promise<NewsItem[]> {
+  const since = new Date(Date.now() - WINDOW_DAYS * 86_400_000).toISOString().slice(0, 10);
+  const params = new URLSearchParams({ q: `topic:${GH_TOPIC(topic)} pushed:>${since}`, sort: "stars", order: "desc", per_page: "5" });
+  const res = await fetch(`https://api.github.com/search/repositories?${params}`, {
+    headers: { accept: "application/vnd.github+json", "user-agent": "primer/0.1", ...(config.GITHUB_TOKEN ? { authorization: `Bearer ${config.GITHUB_TOKEN}` } : {}) },
+    signal: AbortSignal.timeout(20_000),
+  });
+  if (!res.ok) throw new Error(`GitHub ${res.status}`);
+  const body = (await res.json()) as { items?: { full_name: string; html_url: string; description: string | null; pushed_at?: string }[] };
+  return (body.items ?? []).map((x) => ({ title: x.description ? `${x.full_name}: ${x.description}`.slice(0, 200) : x.full_name, url: x.html_url, source: "github", date: x.pushed_at ?? null, topic }));
+}
+
+/** Topics: the role query plus its 3 most-asked skills (from the latest snapshot); arXiv only for research-leaning (ML/DS) roles. */
+async function roleNews(r: Role): Promise<{ items: NewsItem[]; notes: string[] }> {
+  const [snap] = await q<{ skills: Record<string, number> }>(`SELECT skills FROM role_skill_snapshots WHERE role_key = $1 ORDER BY day DESC LIMIT 1`, [roleKey(r)]);
+  const top = Object.entries(snap?.skills ?? {}).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 3).map(([s]) => s);
+  const academic = !!blueprintVariant(r.query);
+  const failed: string[] = [];
+  const safe = (label: string, f: () => Promise<NewsItem[]>) => cached<NewsItem>(`trends:${label}`, roleKey(r) + "|" + top.join(","), f, 1).catch(() => { failed.push(label); return [] as NewsItem[]; });
+  const lists = await Promise.all([
+    safe("hn", async () => (await Promise.all([r.query, ...top].map(async (t) => (await fetchHn(t, 5, { fresh: true })).map((x) => ({ title: x.title, url: x.url, source: "hn", date: x.publishedAt ?? null, topic: t }))))).flat()),
+    safe("github", async () => (await Promise.all(top.map(githubTrending))).flat()),
+    ...(academic ? [safe("arxiv", async () => (await fetchArxiv(r.query, 5, { fresh: true })).map((x) => ({ title: x.title, url: x.url, source: "arxiv", date: x.publishedAt ?? null, topic: r.query })))] : []),
+  ]);
+  const seen = new Set<string>();
+  const items = lists.flat().filter((x) => !seen.has(x.url) && !!seen.add(x.url)).sort((a, b) => (b.date ?? "").localeCompare(a.date ?? "")).slice(0, 12);
+  return { items, notes: failed.length ? [`News from ${failed.join(", ")} is unavailable right now.`] : [] };
+}
+
+// ---- daily job: refresh listings for every active profile's role, snapshot its skills, warm the news cache ----
+/** Roles of profiles whose user was active in the last 30 days (signed in, interacted, or edited the profile). */
+export async function activeRoles(): Promise<Role[]> {
+  const rows = await q<{ data: CareerProfile }>(
+    `SELECT cp.data FROM career_profiles cp
+      WHERE cp.updated_at > now() - interval '30 days'
+         OR EXISTS (SELECT 1 FROM interactions i WHERE i.user_id = cp.user_id AND i.created_at > now() - interval '30 days')
+         OR EXISTS (SELECT 1 FROM "session" s WHERE s."userId" = cp.user_id AND s."updatedAt" > now() - interval '30 days')
+      ORDER BY cp.updated_at DESC`);
+  const byKey = new Map<string, Role>();
+  for (const r of rows.map((x) => profileRole(x.data))) if (r && !byKey.has(roleKey(r))) byKey.set(roleKey(r), r);
+  return [...byKey.values()];
+}
+
+/** Fetch the role through the job search's public sources (their own caches and per-host pacing apply), cache matches. */
+async function refreshListings(r: Role): Promise<number> {
+  const input: SearchInput = { ...search(r), companies: r.region === "india" ? INDIA_COMPANIES : [] };
+  const fetched = await Promise.all(SOURCES.filter((s) => usable(s, false)).map((s) => s.fetch(input, r.region).catch((e) => {
+    console.warn(`[trends] ${s.id}:`, e instanceof Error ? e.message : e);
+    return [];
+  })));
+  const ls = dedupe(fetched.flat().filter((l) => matchesSearch(l, input, r.region)));
+  await upsertListings(ls);
+  return ls.length;
+}
+
+export async function snapshotRole(r: Role): Promise<SkillWindow> {
+  const w = skillWindow(await postings(r, 0, WINDOW_DAYS));
+  await q(`INSERT INTO role_skill_snapshots (role_key, day, sample_size, skills) VALUES ($1, current_date, $2, $3)
+           ON CONFLICT (role_key, day) DO UPDATE SET sample_size = EXCLUDED.sample_size, skills = EXCLUDED.skills`,
+  [roleKey(r), w.sampleSize, JSON.stringify(w.skills)]);
+  return w;
+}
+
+export async function dailyTrends(): Promise<void> {
+  const roles = (await activeRoles()).slice(0, MAX_ROLES_PER_DAY);
+  for (const r of roles) {
+    try {
+      const fetched = await refreshListings(r);
+      const w = await snapshotRole(r);
+      await roleNews(r);
+      console.log(`[trends] ${roleKey(r)}: ${fetched} fetched, ${w.sampleSize} in window`);
+    } catch (e) {
+      console.warn(`[trends] ${roleKey(r)}:`, e);
+    }
+  }
+}

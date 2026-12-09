@@ -1,0 +1,230 @@
+import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
+import { execFile } from "node:child_process";
+import os from "node:os";
+import { z } from "zod";
+import { config } from "@/lib/config";
+import { q } from "@/lib/db";
+import { llmObject } from "@/lib/llm";
+import { getBoss } from "@/lib/research/enqueue";
+
+/**
+ * The AI engine, chosen by the owner in the app (app_settings 'ai') or else by .env. Resolution: DB setting > .env, per
+ * field (a DB setting without a model/base URL/key falls back to that provider's .env value). API keys are stored
+ * AES-256-GCM encrypted with a key derived from BETTER_AUTH_SECRET and never leave the server (views say set/not set).
+ * A key only goes to the endpoint it was entered for: changing provider or base URL drops a stored key, and the .env key
+ * is used only with the .env base URL.
+ */
+export const PROVIDERS = ["ollama", "claude-cli", "codex-cli", "anthropic", "google", "openai-compatible"] as const;
+export type Provider = (typeof PROVIDERS)[number];
+const LABELS: Record<Provider, string> = {
+  ollama: "Ollama (local)", "claude-cli": "Claude Code (subscription CLI)", "codex-cli": "Codex (subscription CLI)",
+  anthropic: "Anthropic API", google: "Google Gemini API", "openai-compatible": "OpenAI-compatible API",
+};
+export const PRESETS = [
+  { label: "xAI", baseUrl: "https://api.x.ai/v1" },
+  { label: "Groq", baseUrl: "https://api.groq.com/openai/v1" },
+  { label: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1" },
+];
+const KEYLESS = new Set<string>(["ollama", "claude-cli", "codex-cli"]);
+const isCli = (p: string) => p === "claude-cli" || p === "codex-cli";
+
+/** The resolved engine. apiKey is plaintext: server-side only, never logged or returned. */
+export type Ai = { provider: Provider | "mock"; model: string; baseUrl?: string; apiKey?: string; source: "app" | "env" };
+const Stored = z.object({ provider: z.enum(PROVIDERS), model: z.string().optional(), baseUrl: z.string().optional(), apiKey: z.string().optional() });
+type Stored = z.infer<typeof Stored>;
+
+const httpUrl = z.url({ protocol: /^https?$/ }).max(500);
+export const AiInput = z.object({
+  provider: z.enum(PROVIDERS),
+  model: z.string().trim().max(200).optional(),
+  baseUrl: z.union([z.literal(""), httpUrl]).optional(),
+  apiKey: z.string().trim().min(1).max(1000).optional(),
+}).strict();
+
+// --- encryption at rest ---
+const secretKey = () => {
+  if (!config.BETTER_AUTH_SECRET) throw new Error("BETTER_AUTH_SECRET is not set");
+  return Buffer.from(hkdfSync("sha256", config.BETTER_AUTH_SECRET, "primer", "ai-settings-v1", 32));
+};
+export function encrypt(plain: string): string {
+  const iv = randomBytes(12);
+  const c = createCipheriv("aes-256-gcm", secretKey(), iv);
+  const ct = Buffer.concat([c.update(plain, "utf8"), c.final()]);
+  return `v1:${Buffer.concat([iv, c.getAuthTag(), ct]).toString("base64")}`;
+}
+export function decrypt(blob: string): string {
+  if (!blob.startsWith("v1:")) throw new Error("unknown key format");
+  const b = Buffer.from(blob.slice(3), "base64");
+  const d = createDecipheriv("aes-256-gcm", secretKey(), b.subarray(0, 12));
+  d.setAuthTag(b.subarray(12, 28));
+  return Buffer.concat([d.update(b.subarray(28)), d.final()]).toString("utf8");
+}
+const tryDecrypt = (blob: string) => {
+  try { return decrypt(blob); } catch { console.warn("[ai] stored API key can't be decrypted (BETTER_AUTH_SECRET changed?); re-enter it"); return undefined; }
+};
+
+// --- resolution ---
+const envBaseUrl = (p: string) =>
+  p === "ollama" ? config.OLLAMA_BASE_URL : p === "anthropic" ? config.ANTHROPIC_BASE_URL : p === "openai-compatible" ? config.OPENAI_COMPATIBLE_BASE_URL : undefined;
+const envKey = (p: string) =>
+  p === "anthropic" ? config.ANTHROPIC_API_KEY : p === "google" ? config.GOOGLE_GENERATIVE_AI_API_KEY : p === "openai-compatible" ? config.OPENAI_COMPATIBLE_API_KEY : undefined;
+const envModel = (p: string) => (isCli(p) ? config.CLI_MODEL ?? "" : p === config.LLM_PROVIDER ? config.LLM_MODEL : "");
+
+export function resolveAi(s: Stored | null): Ai {
+  const provider = s?.provider ?? config.LLM_PROVIDER;
+  const baseUrl = s?.baseUrl || envBaseUrl(provider);
+  const apiKey = KEYLESS.has(provider) ? undefined : s?.apiKey ? tryDecrypt(s.apiKey) : baseUrl === envBaseUrl(provider) ? envKey(provider) : undefined;
+  return { provider, model: s?.model || envModel(provider), baseUrl, apiKey, source: s ? "app" : "env" };
+}
+
+async function loadStored(): Promise<Stored | null> {
+  try {
+    const [r] = await q<{ value: unknown }>(`SELECT value FROM app_settings WHERE key = 'ai'`);
+    return r ? Stored.parse(r.value) : null;
+  } catch (e) {
+    console.warn("[ai] app settings unavailable, using .env:", e instanceof Error ? e.message : e);
+    return null;
+  }
+}
+
+// Workers re-read the owner's choice every TTL; the app process forgets it on save.
+const TTL_MS = 10_000;
+let cache: { at: number; row: Promise<Stored | null> } | undefined;
+export const forgetAi = () => { cache = undefined; };
+/** The engine LLM calls use now (DB setting > .env), re-read from the DB at most every 10 s. */
+export async function currentAi(): Promise<Ai> {
+  if (!cache || Date.now() - cache.at > TTL_MS) cache = { at: Date.now(), row: loadStored() };
+  return resolveAi(await cache.row);
+}
+
+/** Save the owner's choice. Returns an error code when the result couldn't make a call. */
+export async function saveAi(input: z.infer<typeof AiInput>): Promise<"ok" | "model_required" | "base_url_required" | "secret_missing"> {
+  const old = await loadStored();
+  const baseUrl = input.baseUrl || undefined;
+  if (input.apiKey && !config.BETTER_AUTH_SECRET) return "secret_missing";
+  const sameEndpoint = old && old.provider === input.provider && old.baseUrl === baseUrl;
+  const apiKey = KEYLESS.has(input.provider) ? undefined : input.apiKey ? encrypt(input.apiKey) : sameEndpoint ? old.apiKey : undefined;
+  const next: Stored = { provider: input.provider, model: input.model || undefined, baseUrl, apiKey };
+  const ai = resolveAi(next);
+  if (!isCli(ai.provider) && !ai.model) return "model_required";
+  if (ai.provider === "openai-compatible" && !ai.baseUrl) return "base_url_required";
+  await q(`INSERT INTO app_settings (key, value) VALUES ('ai', $1) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`, [JSON.stringify(next)]);
+  forgetAi();
+  return "ok";
+}
+
+/** Back to .env: forget the owner's choice (and its stored key). */
+export async function resetAi(): Promise<void> {
+  await q(`DELETE FROM app_settings WHERE key = 'ai'`);
+  forgetAi();
+}
+
+/** What the client may see: never the key. */
+export const aiView = (ai: Ai) => ({ provider: ai.provider, model: ai.model || null, baseUrl: ai.baseUrl ?? null, apiKey: ai.apiKey ? "set" : "not set", source: ai.source });
+
+/** Strip secrets from a provider error before it is stored, logged or shown. */
+export const redact = (msg: string, ...secrets: (string | undefined)[]) =>
+  secrets.filter((s): s is string => !!s && s.length >= 6).reduce((m, s) => m.replaceAll(s, "[redacted]"), msg)
+    .replace(/\b(?:sk|xai|gsk|AIza)[-_A-Za-z0-9]{12,}/g, "[redacted]").replace(/(Bearer|x-api-key:?|key=)\s*\S+/gi, "$1 [redacted]").slice(0, 500);
+
+// --- worker heartbeat ---
+type Caps = {
+  provider: string; model: string | null;
+  claude: { installed: boolean; version: string | null; loggedIn: boolean };
+  codex: { installed: boolean; version: string | null; loggedIn: boolean };
+  ollama: { reachable: boolean; models: string[] };
+};
+const sh = (cmd: string, args: string[]) => new Promise<{ ok: boolean; out: string }>((resolve) =>
+  execFile(cmd, args, { timeout: 15_000, maxBuffer: 1 << 20 }, (e, out) => resolve({ ok: !e, out: String(out) })));
+const firstLine = (s: string) => s.trim().split("\n")[0].slice(0, 80) || null;
+
+/** What this worker can run. Status commands are the CLIs' official ones; only booleans/versions are kept (no emails, no tokens). */
+export async function capabilities(): Promise<Caps> {
+  const ai = await currentAi();
+  const ollamaUrl = (ai.provider === "ollama" ? ai.baseUrl : undefined) ?? config.OLLAMA_BASE_URL;
+  const [cv, xv, cs, xs, tags] = await Promise.all([
+    sh("claude", ["--version"]), sh("codex", ["--version"]), sh("claude", ["auth", "status", "--json"]), sh("codex", ["login", "status"]),
+    fetch(`${ollamaUrl.replace(/\/$/, "")}/tags`, { signal: AbortSignal.timeout(3000) }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+  ]);
+  let claudeIn = false;
+  try { claudeIn = cs.ok && (JSON.parse(cs.out) as { loggedIn?: unknown }).loggedIn === true; } catch {}
+  const models = (tags as { models?: { name?: unknown }[] } | null)?.models;
+  return {
+    provider: ai.provider, model: ai.model || null,
+    claude: { installed: cv.ok, version: cv.ok ? firstLine(cv.out) : null, loggedIn: cv.ok && claudeIn },
+    codex: { installed: xv.ok, version: xv.ok ? firstLine(xv.out) : null, loggedIn: xv.ok && xs.ok },
+    ollama: { reachable: !!models, models: (models ?? []).map((m) => String(m.name)).slice(0, 50) },
+  };
+}
+
+export async function publishHeartbeat(role: string): Promise<void> {
+  await q(`INSERT INTO worker_heartbeats (id, role, info) VALUES ($1, $2, $3)
+    ON CONFLICT (id) DO UPDATE SET role = EXCLUDED.role, info = EXCLUDED.info, seen_at = now()`, [`${os.hostname()}:${process.pid}`, role, JSON.stringify(await capabilities())]);
+  await q(`DELETE FROM worker_heartbeats WHERE seen_at < now() - interval '1 day'`);
+}
+
+/** GET /api/ai: the current engine, which providers could work now (and why not), and live workers. */
+export async function aiStatus() {
+  const stored = await loadStored();
+  const current = resolveAi(stored);
+  const workers = await q<{ id: string; role: string; info: Caps; seen_at: Date }>(
+    `SELECT id, role, info, seen_at FROM worker_heartbeats WHERE seen_at > now() - interval '3 minutes' ORDER BY seen_at DESC`);
+  const llm = workers.filter((w) => w.role !== "render").map((w) => w.info);
+  const check = (p: Provider): [boolean, string] => {
+    if (!llm.length) return [false, "No AI worker is running (start it with npm run worker)."];
+    if (p === "ollama") return llm.some((c) => c.ollama.reachable) ? [true, "A worker reaches Ollama."] : [false, "No worker can reach Ollama."];
+    if (isCli(p)) {
+      const k = p === "claude-cli" ? "claude" : "codex";
+      if (!llm.some((c) => c[k].installed)) return [false, `The ${k} CLI isn't installed where the worker runs (run the worker on the host).`];
+      return llm.some((c) => c[k].loggedIn) ? [true, `${k} is installed and logged in.`] : [false, `${k} is installed but not logged in: run "${k} login" on the worker host.`];
+    }
+    // API providers: the key/base URL this provider would use (the stored one only if it's the stored provider).
+    const ai = resolveAi(stored?.provider === p ? stored : { provider: p });
+    if (p === "openai-compatible" && !ai.baseUrl) return [false, "Set a base URL."];
+    if (p !== "openai-compatible" && !ai.apiKey) return [false, "Add an API key."];
+    return [true, "Configured."];
+  };
+  return {
+    current: aiView(current),
+    available: PROVIDERS.map((id) => { const [ready, reason] = check(id); return { id, label: LABELS[id], ready, reason }; }),
+    presets: PRESETS,
+    workers: workers.map((w) => ({ id: w.id, role: w.role, seenAt: w.seen_at, ...w.info })),
+  };
+}
+
+// --- "Test connection": one tiny structured call on a worker ---
+const TESTS_PER_HOUR = 20;
+const REAP_TESTS = `UPDATE ai_tests SET status = 'failed', error = 'worker lost', updated_at = now() WHERE status IN ('queued', 'running') AND updated_at < now() - interval '15 minutes'`;
+
+export async function requestAiTest(): Promise<{ id: string } | "rate_limited"> {
+  await q(REAP_TESTS);
+  // ponytail: count-then-insert without a lock; owner-only, so a race costs one extra tiny call.
+  const [{ n }] = await q<{ n: number }>(`SELECT count(*)::int AS n FROM ai_tests WHERE created_at > now() - interval '1 hour'`);
+  if (n >= TESTS_PER_HOUR) return "rate_limited";
+  const ai = resolveAi(await loadStored());
+  const [{ id }] = await q<{ id: string }>(`INSERT INTO ai_tests (provider, model) VALUES ($1, $2) RETURNING id`, [ai.provider, ai.model || null]);
+  try {
+    await (await getBoss()).send("ai-test", { id }, { retryLimit: 0, expireInSeconds: 600 });
+  } catch (e) {
+    await q(`UPDATE ai_tests SET status = 'failed', error = 'Could not queue the test.', updated_at = now() WHERE id = $1`, [id]);
+    throw e;
+  }
+  return { id };
+}
+
+/** Worker: run the test with the freshly read settings; store latency or a redacted error. */
+export async function runAiTest(id: string): Promise<void> {
+  const [row] = await q(`UPDATE ai_tests SET status = 'running', updated_at = now() WHERE id = $1 AND status = 'queued' RETURNING id`, [id]);
+  if (!row) return;
+  forgetAi();
+  const ai = await currentAi();
+  const t0 = performance.now();
+  try {
+    await llmObject(z.object({ ok: z.boolean() }), { task: "ping" }, "You are a connection test. Answer with JSON only.", 'Return {"ok": true}.');
+    await q(`UPDATE ai_tests SET status = 'ready', latency_ms = $2, updated_at = now() WHERE id = $1`, [id, Math.round(performance.now() - t0)]);
+  } catch (e) {
+    const error = redact(e instanceof Error ? e.message : String(e), ai.apiKey);
+    console.error(`[ai-test] ${id} failed (${ai.provider}): ${error}`);
+    await q(`UPDATE ai_tests SET status = 'failed', latency_ms = $2, error = $3, updated_at = now() WHERE id = $1`, [id, Math.round(performance.now() - t0), error]);
+  }
+}

@@ -23,9 +23,9 @@ export const REAP_STALE_DEEPDIVES_SQL = `UPDATE deepdives SET status = 'failed',
  * concurrency and their LLM calls jump ahead of background ones (llm.ts lanes). test/unit/queues.test.ts checks that
  * every queue name used in src is listed here.
  */
-export const INTERACTIVE_QUEUES = ["interview-questions", "mock-score", "story-draft", "company-brief", "apply-prep", "tailor", "question-gen", "resume-import", "platform-import", "profile-rewrite"] as const;
+export const INTERACTIVE_QUEUES = ["interview-questions", "mock-score", "story-draft", "company-brief", "apply-prep", "tailor", "question-gen", "resume-import", "platform-import", "profile-rewrite", "ai-test"] as const;
 export const BACKGROUND_QUEUES = [
-  "research", "deepdive", "animate", "render", "media-gc", "job-search", "job-search-daily", "curated-sync", "youtube-purge",
+  "research", "deepdive", "animate", "render", "media-gc", "job-search", "job-search-daily", "curated-sync", "youtube-purge", "trends-daily",
 ] as const;
 export const QUEUES: readonly string[] = [...INTERACTIVE_QUEUES, ...BACKGROUND_QUEUES];
 

@@ -18,6 +18,7 @@ import { readAttempt, type Attempt } from "@/components/tests";
 import { when } from "@/components/dashboard";
 import { mockHref } from "@/components/mock-interview";
 import { BlueprintCard } from "@/components/blueprint";
+import { RoadmapCard } from "@/components/roadmap";
 
 interface Progress {
   stage: string; message?: string; done?: number; total?: number;
@@ -488,7 +489,7 @@ export default function GoalPage() {
 
       {(() => {
         const k = goalKind({ kind: goal.kind ?? data.kind, isJob: goal.isJob ?? data.isJob });
-        return k !== "learn" ? <><InterviewPanel goalId={id} interview={k === "interview"} busy={busy} /><BlueprintCard goalId={id} topics={topics} /></> : null;
+        return k !== "learn" ? <><InterviewPanel goalId={id} interview={k === "interview"} busy={busy} /><BlueprintCard goalId={id} topics={topics} /><RoadmapCard goalId={id} /></> : null;
       })()}
 
       <TestHistory goalId={id} />

@@ -12,6 +12,8 @@ import { plural } from "@/components/format";
 import { mockHref } from "@/components/mock-interview";
 import { ProfileSetup, useProfile } from "@/components/career-profile";
 import { BlueprintCard } from "@/components/blueprint";
+import { RoadmapCard } from "@/components/roadmap";
+import { TrendsCard } from "@/components/trends";
 import { platformLabel, platformOrder, usePlatformScores, type Platform } from "@/components/platform-profiles";
 
 const SKIP_KEY = "primer:profile-skip";
@@ -162,6 +164,8 @@ export function Dashboard() {
     <div className="dash-grid" data-testid="dashboard">
       {prof[0] !== undefined && scores !== null && <NextAction act={nextAction(d, !prof[0] && !skipped, scores, platformOrder(prof[0]?.region)[0])} />}
       <CareerStart goalId={d.interview[0]?.goalId} p={prof} skipped={skipped} setSkipped={skip} />
+      {prof[0] && <RoadmapCard goalId={d.interview[0]?.goalId} wide />}
+      {prof[0] && <TrendsCard />}
       <Card id="dash-learning" icon={<BookOpen size={18} aria-hidden="true" />} title="Continue learning">
         {d.learning.length ? (
           <ul className="dash-list">

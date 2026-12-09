@@ -12,6 +12,8 @@ import { embed } from "@/lib/embed";
 import { rerankScores } from "@/lib/rerank";
 import { dailyJobSearches } from "@/lib/jobsearch/search";
 import { USER_JOBS } from "@/lib/user-jobs";
+import { dailyTrends } from "@/lib/trends";
+import { publishHeartbeat, runAiTest } from "@/lib/ai-settings";
 
 const boss = await getBoss();
 // WORKER_ROLE: render = only the sidecar queue (no LLM, no research; e.g. in Docker next to the animator); llm = everything
@@ -37,6 +39,7 @@ if (role !== "render") {
     if ((INTERACTIVE_QUEUES as readonly string[]).includes(j.queue)) await interactive<{ id: string }>(j.queue as (typeof INTERACTIVE_QUEUES)[number], (d) => j.process(d.id));
     else await boss.work<{ id: string }>(j.queue, async ([job]) => j.process(job.data.id));
   }
+  await interactive<{ id: string }>("ai-test", (d) => runAiTest(d.id)); // owner's "Test connection"
   await boss.work("job-search-daily", async () => dailyJobSearches()); // reruns daily searches, purges 45-day-old listings
   await boss.work("curated-sync", async () => syncCurated());
   await boss.work("media-gc", async () => { await sweepMedia(); }); // the app's media mount is read-only
@@ -49,10 +52,16 @@ if (role !== "render") {
   await boss.schedule("curated-sync", "0 3 * * 1");
   await boss.schedule("youtube-purge", "0 4 * * *");
   await boss.schedule("job-search-daily", "0 6 * * *");
+  await boss.work("trends-daily", async () => dailyTrends()); // refreshes listings per active role, snapshots skills, warms news
+  await boss.schedule("trends-daily", "0 7 * * *");
 
   const [{ n }] = await q<{ n: number }>(`SELECT count(*)::int AS n FROM content_items WHERE curated`);
   if (n === 0) console.log(`[worker] initial curated sync added ${await syncCurated()} items`);
 }
 console.log(`[worker] ready (role: ${role})`);
+// Capability heartbeat for the owner's AI settings page (provider in use, CLIs + logins, Ollama models); every minute.
+const beat = () => publishHeartbeat(role).catch((e) => console.warn("[worker] heartbeat failed:", e instanceof Error ? e.message : e));
+void beat();
+setInterval(beat, 60_000);
 // Load the embedding + rerank models now, not on the first research run / "Go deeper" click (no-ops with fake embeddings).
 if (role !== "render") embed(["warm up"]).then(() => rerankScores("warm up", ["warm up"])).catch((e) => console.warn("[worker] model warm-up failed:", e));

@@ -5,6 +5,7 @@ import path from "node:path";
 import { z } from "zod";
 import type { ModelMessage } from "ai";
 import { config } from "@/lib/config";
+import type { Ai } from "@/lib/ai-settings";
 import type { LlmUsage } from "@/lib/types";
 
 /**
@@ -55,14 +56,14 @@ const dropNulls = (v: unknown): unknown =>
 const flatten = (messages: ModelMessage[]) =>
   messages.map((m) => `${m.role === "assistant" ? "Assistant" : "User"}:\n${typeof m.content === "string" ? m.content : JSON.stringify(m.content)}`).join("\n\n");
 
-async function call(system: string, prompt: string, jsonSchema?: unknown): Promise<{ text: string; json?: unknown; usage: LlmUsage }> {
-  const provider = config.LLM_PROVIDER as CliProvider;
+async function call(ai: Ai, system: string, prompt: string, jsonSchema?: unknown): Promise<{ text: string; json?: unknown; usage: LlmUsage }> {
+  const provider = ai.provider as CliProvider;
   const dir = await mkdtemp(path.join(tmpdir(), "primer-cli-"));
   try {
     if (provider === "claude-cli") {
       const args = ["-p", "--output-format", "json", "--no-session-persistence", "--system-prompt", system, "--tools", ""];
       if (jsonSchema) args.push("--json-schema", JSON.stringify(jsonSchema));
-      if (config.CLI_MODEL) args.push("--model", config.CLI_MODEL);
+      if (ai.model) args.push("--model", ai.model);
       const out = JSON.parse(await run("claude", args, prompt, dir)) as {
         is_error?: boolean; result?: string; structured_output?: unknown; usage?: { input_tokens?: number; output_tokens?: number };
       };
@@ -75,7 +76,7 @@ async function call(system: string, prompt: string, jsonSchema?: unknown): Promi
       await writeFile(path.join(dir, "schema.json"), JSON.stringify(strictSchema(jsonSchema)));
       args.push("--output-schema", path.join(dir, "schema.json"));
     }
-    if (config.CLI_MODEL) args.push("-m", config.CLI_MODEL);
+    if (ai.model) args.push("-m", ai.model);
     await run("codex", args, `${system}\n\n${prompt}`, dir);
     return { text: (await readFile(outFile, "utf8")).trim(), usage: { calls: 1, inputTokens: 0, outputTokens: 0 } };
   } finally {
@@ -84,13 +85,13 @@ async function call(system: string, prompt: string, jsonSchema?: unknown): Promi
 }
 
 /** Structured output via a CLI, validated with the same zod schema; one retry with the validation error. */
-export async function cliObject<T>(schema: z.ZodType<T>, system: string, prompt: string): Promise<{ output: T; usage: LlmUsage }> {
+export async function cliObject<T>(schema: z.ZodType<T>, system: string, prompt: string, ai: Ai): Promise<{ output: T; usage: LlmUsage }> {
   // claude's validator rejects zod's "$schema": draft/2020-12 key; neither CLI needs it.
   const { $schema: _drop, ...jsonSchema } = z.toJSONSchema(schema) as Record<string, unknown>;
   let p = prompt;
   const usage: LlmUsage = { calls: 0, inputTokens: 0, outputTokens: 0 };
   for (let attempt = 0; ; attempt++) {
-    const r = await call(system, p, jsonSchema);
+    const r = await call(ai, system, p, jsonSchema);
     usage.calls++;
     usage.inputTokens += r.usage.inputTokens;
     usage.outputTokens += r.usage.outputTokens;
@@ -103,13 +104,13 @@ export async function cliObject<T>(schema: z.ZodType<T>, system: string, prompt:
     const parsed = schema.safeParse(raw);
     const retry = parsed.success ? parsed : schema.safeParse(dropNulls(raw));
     if (retry.success) return { output: retry.data, usage };
-    if (attempt >= 1) throw new Error(`${config.LLM_PROVIDER}: output failed validation: ${retry.error.message.slice(0, 500)}`);
+    if (attempt >= 1) throw new Error(`${ai.provider}: output failed validation: ${retry.error.message.slice(0, 500)}`);
     p = `${prompt}\n\nYour previous answer was not valid JSON for the schema: ${retry.error.issues.slice(0, 5).map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}. Return corrected JSON only.`;
   }
 }
 
 /** Plain-text multi-turn call via a CLI (conversation flattened into one prompt). */
-export async function cliText(system: string, messages: ModelMessage[]): Promise<{ text: string; usage: LlmUsage }> {
-  const r = await call(system, flatten(messages));
+export async function cliText(system: string, messages: ModelMessage[], ai: Ai): Promise<{ text: string; usage: LlmUsage }> {
+  const r = await call(ai, system, flatten(messages));
   return { text: r.text, usage: r.usage };
 }
