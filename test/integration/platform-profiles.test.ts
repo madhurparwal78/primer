@@ -13,6 +13,10 @@ import { GET as importGet } from "@/app/api/platform-profiles/[platform]/import/
 import { GET as checksGet } from "@/app/api/platform-profiles/[platform]/checks/route";
 import { GET as rewriteGet, POST as rewritePost } from "@/app/api/platform-profiles/[platform]/rewrite/route";
 import { PUT as putResume } from "@/app/api/resume/route";
+import { GET as platformsGet } from "@/app/api/platforms/route";
+import { GET as platformGet } from "@/app/api/platforms/[id]/route";
+import { PUT as putCareer } from "@/app/api/profile/route";
+import { PLATFORM_IDS } from "@/lib/platforms";
 
 vi.spyOn(PgBoss.prototype, "send").mockResolvedValue("job");
 
@@ -135,10 +139,57 @@ describe("platform profiles", () => {
       const over = await rewritePost(json(A, "POST", {}), ctx("naukri"));
       expect([over.status, (await over.json()).code]).toEqual([429, "daily_limit"]);
       const n = await (await rewriteGet(get(A), ctx("naukri"))).json();
-      expect(n.result.naukri.resumeHeadline.length).toBeLessThanOrEqual(250);
-      expect(n.result.naukri.keySkills).not.toContain("Kubernetes");
+      for (const h of n.result.headlines) expect(h.length).toBeGreaterThanOrEqual(50);
+      for (const h of n.result.headlines) expect(h.length).toBeLessThanOrEqual(250);
+      expect(JSON.stringify(n.result)).not.toMatch(/Kubernetes|Communication/);
     } finally {
       delete process.env.PROFILE_REWRITE_DAILY_CAP;
     }
+  });
+
+  it("any registry platform: round trip, checks, rewrite; text-only platforms refuse PDFs", async () => {
+    const gh = { ...PROFILE, headline: "Senior Backend Engineer | Go", experience: [], extras: { pinned: "parcel-api, kafka-tools" } };
+    expect((await putProfile(json(A, "PUT", gh), ctx("github"))).status).toBe(200);
+    expect((await (await getProfile(get(A), ctx("github"))).json()).profile).toMatchObject({ platform: "github", extras: { pinned: "parcel-api, kafka-tools" } });
+    const c = await (await checksGet(get(A, "http://x/checks"), ctx("github"))).json();
+    expect(c.items.map((i: { why: string }) => i.why.slice(0, 3))).toEqual(expect.arrayContaining(["GH-"]));
+    expect(c.items.find((i: { id: string }) => i.id === "pinned").status).toBe("pass");
+    const { id } = await (await rewritePost(json(A, "POST", {}), ctx("github"))).json();
+    await rewriteJob.process(id);
+    const r = (await (await rewriteGet(get(A, `http://x?id=${id}`), ctx("github"))).json()).result;
+    for (const h of r.headlines) expect(h.length).toBeLessThanOrEqual(160);
+    expect((await upload(A, "github", "%PDF-1.4 fake", "profile.pdf")).status).toBe(415);
+    for (const bad of ["myspace", "constructor", "__proto__"]) expect((await checksGet(get(A, "http://x/checks"), ctx(bad))).status).toBe(404);
+  });
+
+  it("GET /api/platforms: every platform, ranked for the career profile, query overrides", async () => {
+    expect((await platformsGet(new Request("http://x"), ctx(""))).status).toBe(401);
+    const all = await (await platformsGet(get(B), ctx(""))).json();
+    expect(all.platforms.map((p: { id: string }) => p.id).sort()).toEqual([...PLATFORM_IDS].sort());
+    expect(Object.keys(all.platforms[0]).sort()).toEqual(["category", "id", "name", "relevance", "url", "whyItMatters"]);
+    await putCareer(json(B, "PUT", { roleFamily: "design", roleTitle: "Product Designer", level: "mid", region: "global", yearsExperience: 3, targetCompanies: [] }));
+    const mine = (await (await platformsGet(get(B), ctx(""))).json()).platforms as { id: string; relevance: string }[];
+    const rel = (ps: typeof mine, id: string) => ps.find((p) => p.id === id)!.relevance;
+    expect([rel(mine, "dribbble"), rel(mine, "naukri"), rel(mine, "kaggle")]).toEqual(["core", "optional", "optional"]);
+    const india = (await (await platformsGet(get(B, "http://x?roleFamily=software&region=india"), ctx(""))).json()).platforms;
+    expect([rel(india, "naukri"), rel(india, "github"), rel(india, "dribbble")]).toEqual(["core", "core", "optional"]);
+    expect((await platformsGet(get(B, "http://x?roleFamily=astronaut"), ctx(""))).status).toBe(400);
+  });
+
+  it("GET /api/platforms/[id]: the entry for rendering, 404 for unknown and prototype keys", async () => {
+    const one = (id: string, u?: U) => platformGet(u ? get(u) : new Request("http://x"), { params: Promise.resolve({ id }) });
+    expect((await one("github")).status).toBe(401);
+    for (const bad of ["myspace", "constructor", "__proto__", "toString"]) expect((await one(bad, A)).status).toBe(404);
+    for (const id of PLATFORM_IDS) {
+      const { platform: p } = await (await one(id, A)).json();
+      expect(p).toMatchObject({ id, name: expect.any(String), url: expect.stringMatching(/^https:\/\//), whyItMatters: expect.any(String), importFormats: expect.arrayContaining(["text"]) });
+      expect(p.fields.find((f: { key: string }) => f.key === "headline")).toMatchObject({ label: expect.any(String), maxLen: expect.any(Number) });
+      expect(new Set(p.rules.map((r: { id: string }) => r.id)).size).toBe(p.rules.length);
+      for (const r of p.rules) {
+        expect(Object.keys(r).sort()).toEqual(["id", "label", "level", "source", "why"]);
+        expect(r.why).not.toMatch(/\{\w+\}/);
+      }
+    }
+    expect((await (await one("linkedin", A)).json()).platform.importFormats).toEqual(["linkedin-pdf", "text"]);
   });
 });

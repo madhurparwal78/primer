@@ -3,19 +3,23 @@ import { config } from "@/lib/config";
 import { getResume } from "@/lib/resume";
 import { extractText, MAX_FILE_BYTES, sniff } from "@/lib/resume-import";
 import { isPlatform, requestPlatformImport } from "@/lib/platform-profiles";
+import { PLATFORMS } from "@/lib/platforms";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const BAD_FILE = "Upload LinkedIn's \"Save to PDF\" export, or your profile text as a .txt file, up to 5 MB.";
+const PDF_OR_TEXT = "Upload LinkedIn's \"Save to PDF\" export, or your profile text as a .txt file, up to 5 MB.";
+const TEXT_ONLY = "Paste your profile text into a .txt file and upload it (up to 5 MB).";
 
 /**
- * multipart field "file": a PDF (LinkedIn "Save to PDF") or .txt/.md (pasted profile text). Parsed deterministically
+ * multipart field "file": .txt/.md (pasted profile text), or a PDF where the platform declares an export layout. Parsed deterministically
  * here; only leftover text goes to the worker's model. The file is never stored. 202 {id}; poll GET …/import/[id].
  */
 export const POST = authed(async (user, req, { params }: { params: Promise<{ platform: string }> }) => {
   const { platform } = await params;
   if (!isPlatform(platform)) return notFound();
+  const pdf = PLATFORMS[platform].import.includes("linkedin-pdf");
+  const BAD_FILE = pdf ? PDF_OR_TEXT : TEXT_ONLY;
   if (!req.headers.get("content-type")?.startsWith("multipart/form-data")) return apiError("multipart_required", 415, BAD_FILE);
   if (Number(req.headers.get("content-length") ?? 0) > MAX_FILE_BYTES + 64 * 1024) return apiError("file_too_large", 413, BAD_FILE);
   const form = await req.formData().catch(() => null);
@@ -24,7 +28,7 @@ export const POST = authed(async (user, req, { params }: { params: Promise<{ pla
   if (file.size > MAX_FILE_BYTES) return apiError("file_too_large", 413, BAD_FILE);
   const buf = Buffer.from(await file.arrayBuffer());
   const kind = sniff(buf, file.name);
-  if (kind !== "pdf" && kind !== "text") return apiError("unsupported_file", 415, BAD_FILE);
+  if (!(kind === "text" || (kind === "pdf" && pdf))) return apiError("unsupported_file", 415, BAD_FILE);
   let text: string;
   try {
     text = await extractText(buf, kind);

@@ -6,7 +6,7 @@ import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { createOllama } from "ollama-ai-provider-v2";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { z } from "zod";
-import { config } from "./config";
+import { currentAi, type Ai } from "./ai-settings";
 import { cliObject, cliText, isCliProvider } from "./cli-llm";
 import type { LlmUsage } from "./types";
 
@@ -19,9 +19,10 @@ export type LlmTask =
   | { task: "scene" } | { task: "manim" } | { task: "deepdive" } | { task: "interview"; kind: "tech" | "story"; n: number }
   | { task: "questions"; n: number } | { task: "tailor" } | { task: "apply-prep" } | { task: "import" } | { task: "stories" }
   | { task: "mock-score"; followUp: boolean; dims: string[] } | { task: "brief" } | { task: "platform-import" }
-  | { task: "profile-rewrite"; platform: string };
+  | { task: "profile-rewrite"; platform: string } | { task: "ping" };
 
 function mockJson(t: LlmTask, prompt: string): unknown {
+  if (t.task === "ping") return { ok: true };
   // curated: blocks "#i title\nsection" → about/learn echoing the title (grounded).
   if (t.task === "curated") {
     return {
@@ -290,18 +291,18 @@ function mockModel(task: LlmTask) {
   });
 }
 
-export function getModel(task: LlmTask): LanguageModel {
-  const id = config.LLM_MODEL;
-  switch (config.LLM_PROVIDER) {
-    case "ollama": return createOllama({ baseURL: config.OLLAMA_BASE_URL })(id);
-    case "anthropic": return createAnthropic({ apiKey: config.ANTHROPIC_API_KEY, baseURL: config.ANTHROPIC_BASE_URL })(id);
-    case "google": return createGoogleGenerativeAI({ apiKey: config.GOOGLE_GENERATIVE_AI_API_KEY })(id);
-    case "openai-compatible":
-      return createOpenAICompatible({ name: "byok", baseURL: config.OPENAI_COMPATIBLE_BASE_URL ?? "", apiKey: config.OPENAI_COMPATIBLE_API_KEY })(id);
+/** An AI SDK model for the resolved engine (ai-settings: owner's app setting > .env). */
+export function getModel(task: LlmTask, ai: Ai): LanguageModel {
+  const id = ai.model;
+  switch (ai.provider) {
+    case "ollama": return createOllama({ baseURL: ai.baseUrl })(id);
+    case "anthropic": return createAnthropic({ apiKey: ai.apiKey, baseURL: ai.baseUrl })(id);
+    case "google": return createGoogleGenerativeAI({ apiKey: ai.apiKey })(id);
+    case "openai-compatible": return createOpenAICompatible({ name: "byok", baseURL: ai.baseUrl ?? "", apiKey: ai.apiKey })(id);
     case "mock": return mockModel(task);
     case "claude-cli":
     case "codex-cli":
-      throw new Error(`${config.LLM_PROVIDER} runs through its CLI (llmObject/llmText), not an AI SDK model`);
+      throw new Error(`${ai.provider} runs through its CLI (llmObject/llmText), not an AI SDK model`);
   }
 }
 
@@ -313,7 +314,6 @@ export function getModel(task: LlmTask): LanguageModel {
 // free slot ahead of queued background calls (research, deep dives, animations); the call in flight is never preempted.
 export type LlmLane = "interactive" | "background";
 export const llmLane = new AsyncLocalStorage<LlmLane>();
-const local = () => config.LLM_PROVIDER === "ollama";
 const waiting: Record<LlmLane, (() => void)[]> = { interactive: [], background: [] };
 let busy = false;
 /** One call at a time per process, interactive lane first. Exported for tests; Ollama and subscription CLIs use it. */
@@ -329,20 +329,21 @@ export async function llmGate<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 // Subscription CLIs are also run one at a time (plan rate limits; one process per call).
-const oneAtATime = <T>(fn: () => Promise<T>): Promise<T> => (local() || isCliProvider(config.LLM_PROVIDER) ? llmGate(fn) : fn());
+const oneAtATime = <T>(ai: Ai, fn: () => Promise<T>): Promise<T> => (ai.provider === "ollama" || isCliProvider(ai.provider) ? llmGate(fn) : fn());
 const toUsage = (u: LanguageModelUsage): LlmUsage => ({ calls: 1, inputTokens: u.inputTokens ?? 0, outputTokens: u.outputTokens ?? 0 });
 
 /** A budget-counted structured call (research runs, the interview-questions job). */
 export type LlmCall = <T>(schema: z.ZodType<T>, task: LlmTask, prompt: string) => Promise<T>;
 
 export async function llmObject<T>(schema: z.ZodType<T>, task: LlmTask, system: string, prompt: string): Promise<{ output: T; usage: LlmUsage }> {
-  return oneAtATime(async () => {
-    if (isCliProvider(config.LLM_PROVIDER)) return cliObject(schema, system, prompt);
-    if (local()) {
-      const r = streamText({ model: getModel(task), system, prompt, output: Output.object({ schema }), maxRetries: 1, onError: () => {} });
+  const ai = await currentAi();
+  return oneAtATime(ai, async () => {
+    if (isCliProvider(ai.provider)) return cliObject(schema, system, prompt, ai);
+    if (ai.provider === "ollama") {
+      const r = streamText({ model: getModel(task, ai), system, prompt, output: Output.object({ schema }), maxRetries: 1, onError: () => {} });
       return { output: await r.output, usage: toUsage(await r.totalUsage) };
     }
-    const r = await generateText({ model: getModel(task), system, prompt, output: Output.object({ schema }), maxRetries: 1 });
+    const r = await generateText({ model: getModel(task, ai), system, prompt, output: Output.object({ schema }), maxRetries: 1 });
     return { output: r.output, usage: toUsage(r.usage) };
   });
 }
@@ -351,17 +352,18 @@ export async function llmObject<T>(schema: z.ZodType<T>, task: LlmTask, system: 
 export async function llmText(task: LlmTask, system: string, messages: ModelMessage[]): Promise<{ text: string; usage: LlmUsage }> {
   // qwen3 on Ollama "thinks" inline in plain-text mode even with think:false (~18k chars, ~4 min, stray code fences,
   // then a literal </think>). Its documented soft switch "/no_think" on the last user turn turns that off.
-  const noThink = config.LLM_PROVIDER === "ollama" && /qwen3/i.test(config.LLM_MODEL);
+  const ai = await currentAi();
+  const noThink = ai.provider === "ollama" && /qwen3/i.test(ai.model);
   const last = messages.at(-1);
   const msgs = noThink && last?.role === "user" && typeof last.content === "string"
     ? [...messages.slice(0, -1), { ...last, content: `${last.content}\n/no_think` }]
     : messages;
-  return oneAtATime(async () => {
-    if (isCliProvider(config.LLM_PROVIDER)) return cliText(system, msgs);
-    const args = { model: getModel(task), system, messages: msgs, maxRetries: 1, providerOptions: { ollama: { think: false } } };
+  return oneAtATime(ai, async () => {
+    if (isCliProvider(ai.provider)) return cliText(system, msgs, ai);
+    const args = { model: getModel(task, ai), system, messages: msgs, maxRetries: 1, providerOptions: { ollama: { think: false } } };
     let text: string;
     let usage: LanguageModelUsage;
-    if (local()) {
+    if (ai.provider === "ollama") {
       const r = streamText({ ...args, onError: () => {} });
       [text, usage] = [await r.text, await r.totalUsage];
     } else {

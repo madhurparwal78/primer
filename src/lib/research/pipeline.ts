@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { currentAi } from "@/lib/ai-settings";
 import { config } from "@/lib/config";
 import { fetchPageText } from "@/lib/connectors/crawl";
 import { q, pool, toVec } from "@/lib/db";
@@ -499,7 +500,7 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
     }
 
     // ENRICH within budget; items the LLM skips (or that budget can't cover) keep an extractive summary.
-    const batchSize = config.ENRICH_BATCH ?? (config.LLM_PROVIDER === "ollama" ? 8 : 20);
+    const batchSize = config.ENRICH_BATCH ?? ((await currentAi()).provider === "ollama" ? 8 : 20);
     const todo = [...pending.values()].sort(bySim);
     // SAVE per batch: items, goal links and quizzes become visible (and "ready" can flip) while research continues.
     // The card gate drops leftover site chrome; an item with no learning content left is not stored.

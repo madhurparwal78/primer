@@ -12,7 +12,7 @@ interactive lane first).
 | Jobs | `jobs` (`defineJob`, `jobView`), `user-jobs` (the list the worker serves and reaps), `research/enqueue` (pg-boss, queue names, research runs) |
 | LLM + text | `llm` (`llmObject(schema, task, system, prompt)`, `llmText(task, …)`, providers + mock provider), `cli-llm`, `grounding` (`introducedTerms`, `isGrounded`, `groundText`, `PLACEHOLDER`), `text` (`sentences`, `plainWords`, `techWords`, `padded`), `embed`, `rerank` |
 | Learning | `research/*` (plan → retrieve → fetch → enrich → quizzes), `connectors/*`, `rag`, `feed`, `deepdive`, `animate`, `scene`, `goals`, `tests`, `aptitude` |
-| Careers | `resume`, `resume-import`, `resume-checks`, `skills`, `tailor`, `bullet-coach`, `interview`, `question-gen`, `stories`, `mock`, `brief`, `blueprints`, `profile`, `platform-profiles`, `applications`, `dashboard` |
+| Careers | `resume`, `resume-import`, `resume-checks`, `skills`, `tailor`, `bullet-coach`, `interview`, `question-gen`, `stories`, `mock`, `brief`, `blueprints`, `profile`, `platforms` (registry), `platform-profiles`, `applications`, `dashboard` |
 | Job search | `jobsearch/sources` (APIs), `jobsearch/search` (runs, scoring), `jobsearch/prep` (apply prep) |
 
 ## Data flow
@@ -37,10 +37,30 @@ keep their own flows (`research/enqueue`, `deepdive`, `research/questions-job`, 
 only system + prompt; the mock provider (tests) shapes its answer from the typed task (`LlmTask` in `llm.ts`) and rejects
 any prompt carrying a `[[MARKER`, so test plumbing can't reach a model. Budget-counted callers share `LlmCall`.
 
+**AI engine settings.** `ai-settings.ts` resolves the engine for every call: the owner's `app_settings` row `ai`
+(provider, model, base URL, API key) over `.env`, field by field (a missing model/base URL/key falls back to that
+provider's `.env` value). `llmObject`/`llmText` call `currentAi()`, which re-reads the row at most every 10 s (the app
+process forgets it on save), and pass the result to `getModel(task, ai)` or the CLI runner. Keys are AES-256-GCM
+ciphertext (HKDF of `BETTER_AUTH_SECRET`), decrypted only in the worker/app process, shown as set/not set; a key is
+bound to its endpoint (changing provider or base URL drops it; the `.env` key only goes to the `.env` base URL). Each
+worker upserts a `worker_heartbeats` row every minute (role, engine in use, `claude`/`codex` version + logged in via
+their own status commands — booleans only — and Ollama reachable + models); `GET /api/ai` (owner) turns the last 3
+minutes of heartbeats into per-provider ready/reason. "Test connection" is an `ai_tests` row + the interactive
+`ai-test` queue: one tiny structured call, latency or a redacted error. Routes: `GET/PUT/DELETE /api/ai` (owner),
+`GET /api/ai/current` (any user: provider + model), `POST /api/ai/test`, `GET /api/ai/test/[id]` (owner).
+
 **Grounding.** Anything written about the user is filtered by `grounding.ts`: `introducedTerms(after, reference)` lists
 new numbers, capitalised names and job tools; `isGrounded(text, reference, {placeholder?, jobKeywords?})` is the one
 predicate every guard uses (tailor bullets/summary, profile rewrites, brief claims, story metrics, interview outlines);
 `groundText` applies it per sentence. Features pass their own reference (resume, profile, listing, cited sources).
+
+**Platform registry.** `platforms.ts` is typed data: one entry per job/profile platform (fields with limits, rules,
+import formats, regions, role families). `platform-profiles.ts` never branches on a platform id: `platformChecks` runs the
+entry's rules through ten generic checks (present, minLen, maxLen, count, keywords, metric, specific, matches, fresh,
+consistent; the first failing rule of an item decides it), rewrites take limits and labels from the entry's fields, and
+the pasted-text parser reads the entry's field labels. Routes validate ids with `isPlatform` (own keys only); the DB
+column only checks the id's shape (026). Adding a platform = one entry + its rule table in docs/PLATFORM-PROFILES.md;
+registry property tests cover every entry.
 
 **Feed arrangement.** `rankAndArrange` takes an injected `rng` (`getFeed(goalId, rng)`; tests pass `seededRng`). Explore
 picks follow the topic quota whenever a card allows it, and the opener move is skipped if it would lengthen a topic run,
@@ -78,6 +98,6 @@ Done in the second pass:
 Remaining (largest first):
 
 1. **Exports used only in their own file** (~60, mostly prompts and schemas exported "for tests" that no test imports).
-2. Large files: `research/pipeline.ts` (~710), `platform-profiles.ts` (~620: parse + checks + rewrite in one file).
+2. Large files: `research/pipeline.ts` (~710), `platform-profiles.ts` (~620: parse + checks + rewrite in one file; the per-platform data moved to `platforms.ts`).
 3. Tokenisers with deliberately different rules stay local and named for their rule: `prep` metric words, `brief`
    citation-aware sentences and content words, `feed` ASCII title words, `skills` aliases, `resume-import` URL keys.

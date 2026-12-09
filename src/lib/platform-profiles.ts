@@ -1,5 +1,6 @@
-// LinkedIn / Indeed / Naukri profiles: storage, deterministic import + checks, and grounded rewrite suggestions (worker).
-// Rules and sources: docs/PLATFORM-PROFILES.md. Nothing here scrapes any site.
+// The user's platform profiles (any entry of the registry in platforms.ts): storage, deterministic import + checks, and
+// grounded rewrite suggestions (worker). Everything platform-specific is registry data. Rules and sources:
+// docs/PLATFORM-PROFILES.md. Nothing here scrapes any site.
 import { z } from "zod";
 import { config } from "@/lib/config";
 import { q } from "@/lib/db";
@@ -13,16 +14,15 @@ import { canonSkill, termPattern } from "@/lib/skills";
 import { jobTerms, rankKeywords } from "@/lib/tailor";
 import type { Platform, PlatformChecks, PlatformProfile, PlatformRewrite, Resume } from "@/lib/types";
 import { groundText, isGrounded, PLACEHOLDER } from "@/lib/grounding";
+import { fieldSpec, PLATFORMS, type Check, type FieldSpec, type Rule } from "@/lib/platforms";
 
-export const PLATFORMS = ["linkedin", "indeed", "naukri"] as const satisfies readonly Platform[];
-export const isPlatform = (p: string): p is Platform => (PLATFORMS as readonly string[]).includes(p);
+export { isPlatform } from "@/lib/platforms";
 
-/** Platform field limits (docs: LI-HEADLINE, LI-ABOUT, LI-EXPERIENCE, NK-HEADLINE, NK-SUMMARY). Indeed's are not published: ours. */
-export const LIMITS: Record<Platform, { headline: number; headlineMin: number; about: number; role: number; skills: number }> = {
-  linkedin: { headline: 220, headlineMin: 1, about: 2600, role: 2000, skills: 100 },
-  naukri: { headline: 250, headlineMin: 50, about: 1000, role: 2000, skills: 50 },
-  indeed: { headline: 100, headlineMin: 1, about: 2000, role: 2000, skills: 100 },
-};
+/** Limits a rewrite must respect, from the entry's fields (0 = the platform has no such field). */
+export function limits(id: Platform) {
+  const f = (k: string) => fieldSpec(id, k);
+  return { headline: f("headline")?.maxLen ?? 220, headlineMin: f("headline")?.minLen ?? 1, about: f("about")?.maxLen ?? 0, role: f("experience")?.maxLen ?? 2000, skills: f("skills")?.maxItems ?? 0 };
+}
 
 const str = (max: number) => z.string().trim().max(max);
 /** PUT body. Over-limit text is accepted (up to ~2x) so checks can say so instead of the save failing. */
@@ -88,9 +88,9 @@ function unwrap(lines: string[]): string {
 }
 
 /** LinkedIn "Save to PDF" text → profile. Pure. */
-export function parseLinkedInExport(text: string, nameHint?: string): Parsed {
+export function parseLinkedInExport(text: string, nameHint?: string, platform: Platform = "linkedin"): Parsed {
   const lines = text.split("\n").map((l) => l.trim()).filter((l) => l && !PAGE.test(l));
-  const p = emptyProfile("linkedin");
+  const p = emptyProfile(platform);
   const warnings: string[] = [];
   const leftovers: string[] = [];
   const firstMain = lines.findIndex((l) => MAIN.includes(l));
@@ -186,19 +186,24 @@ const LABELS: [RegExp, (p: PlatformProfile, v: string) => void][] = [
   [/^(current company|current organi[sz]ation)$/i, (p, v) => { p.extras.currentCompany = v; }],
 ];
 
-/** Pasted text (Naukri/Indeed fields or anything else): "Label: value" lines and "Label" headings. Pure. */
+/** Extras the platform declares are read by their label ("Pinned repositories: ..."). */
+const fieldLabels = (platform: Platform): typeof LABELS =>
+  PLATFORMS[platform].fields.filter((f) => !CORE.has(f.key)).map((f) => [new RegExp(`^${f.label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i"), (p, v) => { p.extras[f.key] ||= v.slice(0, 1000); }]);
+
+/** Pasted text (any platform's fields): "Label: value" lines and "Label" headings; LinkedIn's export layout if declared. Pure. */
 export function parsePastedProfile(text: string, platform: Platform, nameHint?: string): Parsed {
   const lines = text.split("\n").map((l) => l.trim()).filter(Boolean);
-  if (platform === "linkedin" && isLinkedInExport(lines)) return parseLinkedInExport(text, nameHint);
+  if (PLATFORMS[platform].import.includes("linkedin-pdf") && isLinkedInExport(lines)) return parseLinkedInExport(text, nameHint, platform);
   const p = emptyProfile(platform);
+  const labels = [...LABELS, ...fieldLabels(platform)];
   const leftovers: string[] = [];
   let heading: ((p: PlatformProfile, v: string) => void) | null = null;
   let buf: string[] = [];
   const flush = () => { if (heading && buf.length) heading(p, heading === LABELS[2][1] ? buf.join(", ") : unwrap(buf)); buf = []; };
   for (const l of lines) {
-    const label = LABELS.find(([re]) => re.test(l.replace(/:$/, "")));
+    const label = labels.find(([re]) => re.test(l.replace(/:$/, "")));
     const inline = l.match(/^([^:]{2,40}):\s*(.+)$/);
-    const il = inline && LABELS.find(([re]) => re.test(inline[1].trim()));
+    const il = inline && labels.find(([re]) => re.test(inline[1].trim()));
     if (label) { flush(); heading = label[1]; }
     else if (il) { flush(); heading = null; il[1](p, inline![2].trim()); }
     else if (heading) buf.push(l.replace(/^[-•*▪●]\s*/, ""));
@@ -219,7 +224,7 @@ const IMPORT_SYSTEM =
   "You copy profile text into JSON fields. Respond only with JSON matching the schema. Every value must be copied from the " +
   "given text: never add, guess, reword or improve anything. Leave a field empty when the text lacks it.";
 export const leftoverPrompt = (platform: Platform, leftovers: string) =>
-  `This text is from the user's own ${platform} profile. Put it into: headline, about, location, ` +
+  `This text is from the user's own ${PLATFORMS[platform].name} profile. Put it into: headline, about, location, ` +
   `experience [{title, company, dates, description}], skills. Copy text exactly.\n\nProfile text:\n"""\n${leftovers.slice(0, 6000)}\n"""`;
 
 /** Merge the model's structuring of the leftovers into the deterministic draft: only empty fields, only words the text has. Pure. */
@@ -334,15 +339,87 @@ export function consistency(p: PlatformProfile, r: Resume, now = new Date()): Pl
   return out;
 }
 
-/** Deterministic profile checks for one platform. Pure (pass `now` for tests). */
+/** PlatformProfile columns; every other field key lives in `extras`. */
+const CORE = new Set(["headline", "about", "experience", "skills", "location", "openToWork"]);
+type Value = string | string[] | PlatformProfile["experience"] | boolean | null;
+const valueOf = (p: PlatformProfile, key: string): Value => (CORE.has(key) ? p[key as keyof PlatformProfile] as Value : p.extras[key] ?? "");
+const filled = (v: Value) => (typeof v === "string" ? !!v.trim() : Array.isArray(v) ? v.length > 0 : v === true);
+const asText = (v: Value) => (typeof v === "string" ? v.trim() : Array.isArray(v) ? v.map((x) => (typeof x === "string" ? x : `${x.title}\n${x.description}`)).join(", ") : "");
+const asList = (v: Value): unknown[] => (Array.isArray(v) ? v : typeof v === "string" ? v.split(/[,;\n]/).map((x) => x.trim()).filter(Boolean) : []);
+/** First match of `term` in `text`, or -1. */
+const at = (text: string, term: string) => termPattern(term).exec(text)?.index ?? -1;
+
+type Ctx = { p: PlatformProfile; roleTerm: string | null; terms: string[]; evidencedMissing: string[]; cons: PlatformChecks["consistency"] | null; now: Date; spec: (k: string) => FieldSpec | undefined };
+/** null = not applicable; true = pass; an object = fail, with the values for the rule's why/fix template. */
+type Outcome = null | true | Record<string, string | number>;
+
+/** One generic check over the rule's fields. Pure. */
+function runCheck(c: Check, keys: string[], x: Ctx): Outcome {
+  const key = keys[0];
+  const v = key ? valueOf(x.p, key) : null;
+  const text = asText(v);
+  switch (c.type) {
+    case "present": {
+      if (c.keys) {
+        const bad = asList(v).filter((r) => c.keys!.some((k) => !String((r as Record<string, unknown>)[k] ?? "").trim()));
+        return bad.length ? { count: bad.length } : asList(v).length ? true : null;
+      }
+      const missing = keys.filter((k) => !filled(valueOf(x.p, k)));
+      const failed = c.any ? missing.length === keys.length : missing.length > 0;
+      return failed ? { missing: missing.map((k) => x.spec(k)?.label ?? k).join(" and ") } : true;
+    }
+    case "minLen": {
+      const n = c.n ?? x.spec(key)?.minLen;
+      return !text || n === undefined ? null : text.length < n ? { n, len: text.length } : true;
+    }
+    case "maxLen": {
+      const n = c.n ?? x.spec(key)?.maxLen;
+      if (n === undefined) return null;
+      if (c.key) {
+        const long = asList(v).filter((r) => String((r as Record<string, unknown>)[c.key!] ?? "").length > n);
+        return long.length ? { n, count: long.length } : true;
+      }
+      return !text ? null : text.length > n ? { n, len: text.length } : true;
+    }
+    case "count": {
+      const len = asList(v).length;
+      const max = c.max ?? (c.min === undefined ? x.spec(key)?.maxItems : undefined);
+      if (!len) return null;
+      if (max !== undefined && len > max) return { n: max, len, over: len - max };
+      return c.min !== undefined && len < c.min ? { n: c.min, len } : true;
+    }
+    case "keywords": {
+      const within = (t: string) => { const i = at(text, t); return i >= 0 && i < (c.within ?? Infinity); };
+      if (c.terms === "evidenced") return x.evidencedMissing.length ? { terms: x.evidencedMissing.slice(0, 5).join(", ") } : true;
+      if (!text) return null;
+      if (c.terms === "role") return !x.roleTerm ? null : within(x.roleTerm) ? true : {};
+      return !x.terms.length ? null : x.terms.some(within) ? true : {};
+    }
+    case "metric":
+      return !text ? null : METRIC.test(text) ? true : {};
+    case "specific": {
+      const soft = asList(v).map(String).filter((s) => SOFT.test(s.trim()));
+      return soft.length ? { first: soft[0], terms: soft.slice(0, 3).join(", ") } : asList(v).length ? true : null;
+    }
+    case "matches":
+      return new RegExp(c.pattern, "i").test(text) !== !!c.not ? true : {};
+    case "fresh": {
+      const days = (x.now.getTime() - new Date(x.p.updatedAt).getTime()) / 86_400_000;
+      return days > c.days ? { len: Math.floor(days) } : true;
+    }
+    case "consistent":
+      return !x.cons ? null : x.cons.length ? { count: x.cons.length, first: x.cons[0].issue } : true;
+  }
+}
+
+const fill = (t: string, vars: Record<string, string | number>) => t.replace(/\{(\w+)\}/g, (m, k: string) => (k in vars ? String(vars[k]) : m));
+
+/** Deterministic profile checks for any registry platform: its rules, grouped into items. Pure (pass `now` for tests). */
 export function platformChecks(p: PlatformProfile, opts: { resume: Resume | null; jobText?: string | null; roleTitle?: string | null; now?: Date }): PlatformChecks {
   const now = opts.now ?? new Date();
-  const L = LIMITS[p.platform];
-  const items: Item[] = [];
-  const add = (id: string, label: string, status: Item["status"], why: string, fix = "") => items.push({ id, label, status, why, fix: status === "pass" ? "" : fix });
+  const def = PLATFORMS[p.platform];
   const terms = targetTerms(opts.resume, opts.jobText ?? null, opts.roleTitle ?? null);
   const roleTerm = terms[0] ?? null;
-  const skillTerms = terms.slice(1);
   const expText = p.experience.map((e) => `${e.title}\n${e.description}`).join("\n");
   const fields: [string, string][] = [["headline", p.headline], ["about", p.about], ["experience", expText], ["skills", p.skills.join(", ")],
     ["extras", Object.values(p.extras).join("\n")]];
@@ -350,99 +427,40 @@ export function platformChecks(p: PlatformProfile, opts: { resume: Resume | null
     const where = fields.filter(([, t]) => has(t, term)).map(([f]) => f);
     return { term, inProfile: where.length > 0, where };
   });
-  const missingSkills = searchKeywords.filter((k) => k.term !== roleTerm && !k.inProfile).map((k) => k.term);
   const resumeText = opts.resume ? resumeAllText(opts.resume) : "";
-  const evidencedMissing = missingSkills.filter((t) => resumeText && has(resumeText, t));
-  const hl = p.headline.trim();
+  const evidencedMissing = searchKeywords.filter((k) => k.term !== roleTerm && !k.inProfile && resumeText && has(resumeText, k.term)).map((k) => k.term);
+  const cons = opts.resume ? consistency(p, opts.resume, now) : null;
+  const ctx: Ctx = { p, roleTerm, terms, evidencedMissing, cons, now, spec: (k) => def.fields.find((f) => f.key === k) };
+  const base = { role: roleTerm ?? "", terms: terms.slice(0, 3).join(", ") };
 
-  // ---- headline (all platforms) ----
-  const hlName = p.platform === "naukri" ? "Resume headline" : p.platform === "indeed" ? "Job title" : "Headline";
-  const hlRule = p.platform === "naukri" ? "NK-HEADLINE" : p.platform === "indeed" ? "IN-TITLE" : "LI-HEADLINE";
-  if (!hl) add("headline", hlName, "fail", `${hlRule}: recruiters see it first in search results.`, `Write a ${hlName.toLowerCase()} with your target title and 2-3 key skills.`);
-  else if (hl.length > L.headline) add("headline", hlName, "fail", `${hlRule}: the limit is ${L.headline} characters; yours is ${hl.length}.`, `Cut it to ${L.headline} characters.`);
-  else if (hl.length < L.headlineMin) add("headline", hlName, "fail", `${hlRule}: Naukri needs at least ${L.headlineMin} characters; yours is ${hl.length}.`, "Add your years of experience and 3-5 key skills.");
-  else if (roleTerm && !has(hl, roleTerm)) add("headline", hlName, "warn", `${hlRule}, X-KEYWORDS: recruiters search the exact title "${roleTerm}".`, `Put "${roleTerm}" in it.`);
-  else add("headline", hlName, "pass", `${hlRule}: present, within ${L.headline} characters${roleTerm ? ", names your target title" : ""}.`);
-  if (p.platform === "linkedin" && hl && roleTerm && has(hl, roleTerm) && hl.toLowerCase().indexOf(roleTerm) > 60) {
-    add("headline_front", "Title up front", "warn", "LI-HEADLINE-FRONT (weak evidence): search cards show only ~60-70 characters.", `Move "${roleTerm}" to the start.`);
+  // Rules sharing an item form one check; the first failing rule decides it.
+  const groups = new Map<string, Rule[]>();
+  for (const r of def.rules) {
+    const id = r.item ?? [r.field ?? r.id].flat()[0];
+    groups.set(id, [...(groups.get(id) ?? []), r]);
   }
-
-  // ---- about / summary ----
-  const about = p.about.trim();
-  const abRule = p.platform === "naukri" ? "NK-SUMMARY" : "LI-ABOUT";
-  const abName = p.platform === "naukri" ? "Profile summary" : p.platform === "indeed" ? "Summary" : "About";
-  if (!about) add("about", abName, p.platform === "indeed" ? "warn" : "fail", `${abRule}: it's searched for keywords and read when a recruiter opens your profile.`, "Write 3-4 lines: what you do, a real result with a number, your top skills.");
-  else if (about.length > L.about) add("about", abName, "fail", `${abRule}: the limit is ${L.about} characters; yours is ${about.length}.`, `Cut it to ${L.about} characters.`);
-  else {
-    const opening = about.slice(0, 300);
-    const kwEarly = terms.some((t) => has(opening, t));
-    if (terms.length && !kwEarly) add("about", abName, "warn", `${abRule}: only the first ~300 characters show before "see more", and none of your target keywords is there.`, `Open with your role and ${terms.slice(0, 3).join(", ")}.`);
-    else if (!METRIC.test(about)) add("about", abName, "warn", `${abRule}: no measurable result (weak evidence on its effect, but recruiters read it as proof).`, `Add one real result with its number from your resume, or "${PLACEHOLDER}".`);
-    else add("about", abName, "pass", `${abRule}: within the limit, keywords early, has a measurable result.`);
-  }
-
-  // ---- experience ----
-  const exRule = p.platform === "linkedin" ? "LI-EXPERIENCE" : p.platform === "naukri" ? "NK-CONSISTENT" : "IN-TITLE";
-  if (!p.experience.length) add("experience", "Experience", "fail", `${exRule}: job titles feed recruiters' title filter.`, "Add your roles with title, company and dates.");
-  else {
-    const incomplete = p.experience.filter((e) => !e.title.trim() || !e.company.trim() || !e.dates.trim());
-    const noDesc = p.experience.filter((e) => !e.description.trim());
-    const long = p.experience.filter((e) => e.description.length > L.role);
-    if (incomplete.length) add("experience", "Experience", "fail", `${exRule}: ${incomplete.length} role(s) miss a title, company or dates.`, "Fill in title, company and dates for every role.");
-    else if (long.length) add("experience", "Experience", "fail", `${exRule}: role descriptions are limited to ${L.role} characters.`, "Shorten the long descriptions.");
-    else if (p.platform === "linkedin" && noDesc.length) add("experience", "Experience", "warn", `${exRule}: descriptions are searched and highlighted; ${noDesc.length} role(s) have none.`, "Add 2-4 lines per role with the skills you used and a result.");
-    else add("experience", "Experience", "pass", `${exRule}: every role has a title, company and dates.`);
-  }
-
-  // ---- skills ----
-  const skRule = p.platform === "naukri" ? "NK-SKILLS" : p.platform === "linkedin" ? "LI-SKILLS" : "IN-TITLE";
-  const soft = p.skills.filter((x) => SOFT.test(x.trim()));
-  const min = p.platform === "naukri" ? 10 : 5;
-  if (!p.skills.length) add("skills", "Skills", "fail", `${skRule}: recruiters filter on named skills.`, "Add the tools and skills from your resume.");
-  else if (p.skills.length > L.skills) add("skills", "Skills", "fail", `${skRule}: at most ${L.skills} skills.`, `Remove ${p.skills.length - L.skills} of the least relevant.`);
-  else if (evidencedMissing.length) add("skills", "Skills", "warn", `${skRule}, X-KEYWORDS: your resume shows ${evidencedMissing.slice(0, 5).join(", ")} but the profile never says so.`, `Add ${evidencedMissing.slice(0, 5).join(", ")}.`);
-  else if (p.skills.length < min) add("skills", "Skills", "warn", `${skRule}: ${p.skills.length} skills; ${p.platform === "naukri" ? "15-30" : "5 or more"} specific ones match more searches.`, "Add more specific skills you can be interviewed on.");
-  else if (soft.length) add("skills", "Skills", "warn", `${skRule}: recruiters search tools, not "${soft[0]}".`, `Replace ${soft.slice(0, 3).join(", ")} with specific skills.`);
-  else add("skills", "Skills", "pass", `${skRule}: ${p.skills.length} specific skills.`);
-
-  // ---- location ----
-  const locRule = p.platform === "naukri" ? "NK-LOCATION" : p.platform === "indeed" ? "IN-LOCATION" : "LI-LOCATION";
-  if (!p.location.trim() && !(p.platform === "naukri" && p.extras.preferredLocations?.trim())) add("location", "Location", "fail", `${locRule}: location is one of the first recruiter filters.`, "Set your city (and preferred locations).");
-  else if (p.platform === "naukri" && !p.extras.preferredLocations?.trim()) add("location", "Preferred locations", "warn", `${locRule}: preferred locations are a Resdex filter.`, "Add preferred locations.");
-  else add("location", "Location", "pass", `${locRule}: set.`);
-
-  // ---- platform specifics ----
-  if (p.platform === "linkedin") {
-    add("open_to_work", "Open to Work", p.openToWork ? "pass" : "warn", "LI-OTW: Open to work is a LinkedIn Recruiter filter and spotlight.",
-      "Turn on Open to Work with your target titles; choose \"Recruiters only\" if you're employed (no photo frame).");
-    const url = p.extras.customUrl?.trim() ?? "";
-    add("custom_url", "Custom URL", !url ? "warn" : /-[0-9a-f]{6,}\/?$|\d{5,}\/?$/i.test(url) ? "warn" : "pass", "LI-URL: a custom URL helps recruiters identify your profile.",
-      "Set a custom URL with your name (Public profile settings → Edit your custom URL).");
-    const photo = p.extras.photo?.trim().toLowerCase();
-    if (photo !== undefined) add("photo", "Photo", /^(yes|true)$/.test(photo) ? "pass" : "warn", "LI-PHOTO: profiles with a photo can get up to 21x more views (LinkedIn Help).", "Add a clear, recent photo of yourself.");
-  } else if (p.platform === "naukri") {
-    const missing = [["currentCtc", "current CTC"], ["expectedCtc", "expected CTC"]].filter(([k]) => !p.extras[k]?.trim()).map(([, v]) => v);
-    add("ctc", "CTC", missing.length ? "warn" : "pass", "NK-CTC: current and expected CTC are Resdex filters.", `Fill in ${missing.join(" and ")}.`);
-    add("notice", "Notice period", p.extras.noticePeriod?.trim() ? "pass" : "fail", "NK-NOTICE: notice period is a hard filter; a blank one drops you from \"≤ 30 days\" searches.", "Set your notice period (or \"Serving notice\" with your last day).");
-    const days = (now.getTime() - new Date(p.updatedAt).getTime()) / 86_400_000;
-    add("fresh", "Recently updated", days > 14 ? "warn" : "pass", "NK-FRESH (weak evidence): recruiters often filter on recently updated profiles.", "Review and save your profile every 1-2 weeks while you're searching.");
-  } else {
-    const searchable = p.extras.searchable?.trim().toLowerCase();
-    add("searchable", "Searchable", searchable === "yes" || searchable === "true" ? "pass" : searchable === "no" || searchable === "false" ? "fail" : "warn",
-      "IN-SEARCHABLE: employers can only find you, or filter on Ready to work, when your resume is searchable.", "Set your Indeed resume/profile to searchable (\"Employers can find you\").");
-    add("ready", "Ready to work", p.openToWork ? "pass" : "warn", "IN-READY: employers can filter on Ready to work.", "Turn on Ready to work if you can start soon (anyone searching, incl. your employer, can see it).");
-  }
-
-  // ---- consistency with the resume ----
-  const cons = opts.resume ? consistency(p, opts.resume, now) : [];
-  if (opts.resume) {
-    add("consistency", "Matches your resume", cons.length ? "warn" : "pass", "X-CONSISTENT: titles, companies and dates must match your resume.",
-      cons.length ? `Fix ${cons.length} mismatch${cons.length > 1 ? "es" : ""}: ${cons[0].issue}` : "");
+  const items: Item[] = [];
+  for (const [id, rules] of groups) {
+    let first: Rule | null = null;
+    let failed: { r: Rule; vars: Record<string, string | number> } | null = null;
+    for (const r of rules) {
+      const keys = r.field === undefined ? [] : [r.field].flat();
+      if (r.when && runCheck(r.when, keys, ctx) !== true) continue;
+      const o = runCheck(r.check, keys, ctx);
+      if (o === null) continue;
+      first ??= r;
+      if (o !== true) { failed = { r, vars: { ...base, ...o } }; break; }
+    }
+    if (!first) continue;
+    const shown = failed?.r ?? first;
+    const label = failed?.r.label ?? rules[0].label ?? ctx.spec([rules[0].field ?? ""].flat()[0])?.label ?? id;
+    items.push({ id, label, status: failed ? failed.r.level : "pass", why: fill(`${shown.id}: ${shown.why}`, failed?.vars ?? base), fix: failed ? fill(failed.r.fix, failed.vars) : "" });
   }
 
   const score = items.length ? Math.round((100 * items.reduce((n, i) => n + (i.status === "pass" ? 1 : i.status === "warn" ? 0.5 : 0), 0)) / items.length) : 0;
-  return { score, items, searchKeywords, consistency: cons };
+  return { score, items, searchKeywords, consistency: cons ?? [] };
 }
+
 
 /** Checks for the user's saved profile (empty if none), with their resume, career profile and an optional job goal. */
 export async function checksForPlatform(userId: string, platform: Platform, goalId: string | null): Promise<PlatformChecks | "no_goal"> {
@@ -466,7 +484,6 @@ const RewriteSchema = z.object({
   experience: z.array(z.object({ index: z.number(), after: z.string() })).optional(),
   skillsAdd: z.array(z.string()).optional(),
   skillsOrder: z.array(z.string()).optional(),
-  naukri: z.object({ resumeHeadline: z.string().optional(), keySkills: z.array(z.string()).optional(), profileSummary: z.string().optional() }).nullable().optional(),
 });
 type RewriteOut = z.infer<typeof RewriteSchema>;
 const REWRITE_SYSTEM =
@@ -479,25 +496,28 @@ export type RewriteInput = { platform: Platform; profile: PlatformProfile; resum
 const profileText = (p: PlatformProfile) =>
   [p.headline, p.about, p.location, ...p.skills, ...p.experience.flatMap((e) => [e.title, e.company, e.dates, e.description]), ...Object.values(p.extras)].join("\n");
 // Words a profile line may use without the resume having them (not facts).
-const PROFILE_WORDS = "I I'm I've I'd My Let's Open Reach Feel Connect Message DM Happy Currently Previously Hi Hello LinkedIn Naukri Indeed";
+const PROFILE_WORDS = "I I'm I've I'd My Let's Open Reach Feel Connect Message DM Happy Currently Previously Hi Hello";
 
 export function rewritePrompt(i: RewriteInput): string {
-  const L = LIMITS[i.platform];
+  const L = limits(i.platform);
+  const label = (k: string) => fieldSpec(i.platform, k)?.label.toLowerCase() ?? k;
   const terms = targetTerms(i.resume, i.jobText, i.roleTitle);
   const best = strongestResult(i.resume, i.jobText ?? terms.join(" "));
+  const asks = [
+    `headlines: 3 different ${label("headline")} options, each ${L.headlineMin > 1 ? `${L.headlineMin}-${L.headline}` : `at most ${L.headline}`} characters, target title first, then 2-5 search terms the resume supports.`,
+    L.about ? `about (the ${label("about")}): first person, at most ${L.about} characters. Open with a hook (role + what you do), then proof: real results with their numbers exactly as the resume writes them` +
+      (best ? ` (e.g. "${best}")` : "") + `, then the key skills, then a one-line call to action. Use "${PLACEHOLDER}" where a detail would help but the resume lacks it.` : "",
+    i.profile.experience.length ? `experience: for roles E0..En, a better description (at most ${L.role} characters) as [{index, after}], only facts from that role.` : "",
+    L.skills ? `skillsAdd: specific skills the resume shows that the profile lacks (no soft skills); skillsOrder: the profile's skills ordered by relevance to the target.` : "",
+  ].filter(Boolean);
   return (
     `Target role: ${i.roleTitle || terms[0] || "(not set)"}\n` +
     `Recruiter search terms for the target, most important first: ${terms.join(", ") || "(none)"}\n` +
     (i.jobText ? `Target job description:\n"""\n${i.jobText.slice(0, 2500)}\n"""\n` : "") +
-    `Resume:\n"""\n${resumeAllText(i.resume).slice(0, 4000)}\n"""\nCurrent ${i.platform} profile:\nHeadline: ${i.profile.headline}\nAbout: ${i.profile.about.slice(0, 2000)}\n` +
+    `Resume:\n"""\n${resumeAllText(i.resume).slice(0, 4000)}\n"""\nCurrent ${PLATFORMS[i.platform].name} profile:\nHeadline: ${i.profile.headline}\nAbout: ${i.profile.about.slice(0, 2000)}\n` +
     `Skills: ${i.profile.skills.join(", ")}\n` + i.profile.experience.map((e, k) => `E${k}: ${e.title} at ${e.company} (${e.dates}): ${e.description.slice(0, 600)}`).join("\n") + `\n\n` +
     `Write, using ONLY facts from the resume and profile (search terms the resume doesn't support must NOT be claimed):\n` +
-    `1. headlines: 3 different headlines, each at most ${L.headline} characters, target title first, then 2-5 search terms the resume supports.\n` +
-    `2. about: first person, at most ${L.about} characters. Open with a hook (role + what you do), then proof: real results with their numbers exactly as the resume writes them` +
-    (best ? ` (e.g. "${best}")` : "") + `, then the key skills, then a one-line call to action. Use "${PLACEHOLDER}" where a detail would help but the resume lacks it.\n` +
-    `3. experience: for roles E0..En, a better description (at most ${L.role} characters) as [{index, after}], only facts from that role.\n` +
-    `4. skillsAdd: skills the resume shows that the profile lacks; skillsOrder: the profile's skills ordered by relevance to the target.\n` +
-    (i.platform === "naukri" ? `5. naukri: {resumeHeadline (50-250 characters), keySkills (15-30 skills the resume shows), profileSummary (3-4 lines, at most 1000 characters)}.\n` : "")
+    asks.map((x, k) => `${k + 1}. ${x}\n`).join("")
   );
 }
 
@@ -512,8 +532,8 @@ const fit = (t: string, max: number) => {
 
 /** Pure: guard the model's output into suggestions. Exported for tests. */
 export function buildRewrite(i: RewriteInput, out: RewriteOut): { result: PlatformRewrite; dropped: number } {
-  const L = LIMITS[i.platform];
-  const ref = `${resumeAllText(i.resume)}\n${profileText(i.profile)}\n${PROFILE_WORDS}`;
+  const L = limits(i.platform);
+  const ref = `${resumeAllText(i.resume)}\n${profileText(i.profile)}\n${PROFILE_WORDS} ${PLATFORMS[i.platform].name}`;
   const resumeRef = resumeAllText(i.resume);
   const jobKw = i.jobText ? jobTerms(i.resume, i.jobText).map((t) => t.term) : [];
   let dropped = 0;
@@ -541,7 +561,7 @@ export function buildRewrite(i: RewriteInput, out: RewriteOut): { result: Platfo
     const paras = about.split(/\n\n+/).filter(Boolean);
     about = [...paras.slice(0, 1), proof, ...paras.slice(1)].join("\n\n");
   }
-  about = fit(about, L.about);
+  about = L.about ? fit(about, L.about) : "";
 
   const experience: PlatformRewrite["experience"] = [];
   for (const e of out.experience ?? []) {
@@ -556,7 +576,7 @@ export function buildRewrite(i: RewriteInput, out: RewriteOut): { result: Platfo
   const inProfile = new Set(i.profile.skills.map(canonSkill));
   const addRaw = [...(out.skillsAdd ?? []), ...i.resume.skills];
   const add = [...new Set(addRaw.map(clean).filter((x) => {
-    if (inProfile.has(canonSkill(x))) return false;
+    if (inProfile.has(canonSkill(x)) || SOFT.test(x)) return false;
     if (!evidenced(x)) { if ((out.skillsAdd ?? []).includes(x)) dropped++; return false; }
     return true;
   }))].slice(0, Math.max(0, L.skills - i.profile.skills.length));
@@ -565,22 +585,12 @@ export function buildRewrite(i: RewriteInput, out: RewriteOut): { result: Platfo
   for (const x of known.values()) if (!reorder.includes(x)) reorder.push(x);
 
   const result: PlatformRewrite = { headlines: headlines.slice(0, 3), about, experience, skills: { add, reorder } };
-  if (i.platform === "naukri") {
-    const n = out.naukri ?? {};
-    const rh = clean(n.resumeHeadline ?? "");
-    const rhOk = rh.length >= 50 && rh.length <= 250 && grounded(rh);
-    if (rh && !rhOk) dropped++;
-    const ps = groundText(n.profileSummary ?? "", ref);
-    dropped += ps.dropped;
-    const keySkills = [...new Set([...(n.keySkills ?? []), ...reorder].map(clean).filter((x) => x && !SOFT.test(x) && (evidenced(x) || i.profile.skills.includes(x))))].slice(0, 30);
-    result.naukri = { resumeHeadline: rhOk ? rh : headlines[0] ?? "", keySkills, profileSummary: fit(ps.text || about, 1000) };
-  }
   return { result, dropped };
 }
 
 /** Headlines built only from resume fields (title, company, evidenced target skills): always grounded. */
 export function fallbackHeadlines(i: RewriteInput): string[] {
-  const L = LIMITS[i.platform];
+  const L = limits(i.platform);
   const cur = i.resume.experience.find((e) => !e.end.trim() || /present|current/i.test(e.end)) ?? i.resume.experience[0];
   const title = cur?.title.trim() || i.resume.headline.split(/[|,]/)[0].trim() || i.profile.headline.split(/[|,]/)[0].trim();
   const resumeRef = resumeAllText(i.resume);

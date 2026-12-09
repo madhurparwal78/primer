@@ -6,7 +6,7 @@ export const dynamic = "force-dynamic";
 
 type Ctx = { params: Promise<{ platform: string }> };
 
-/** {profile: PlatformProfile | null}: the caller's own profile for linkedin | indeed | naukri. */
+/** {profile: PlatformProfile | null}: the caller's own profile for any registry platform (404 otherwise). */
 export const GET = authed(async (user, _req, { params }: Ctx) => {
   const { platform } = await params;
   if (!isPlatform(platform)) return notFound();
