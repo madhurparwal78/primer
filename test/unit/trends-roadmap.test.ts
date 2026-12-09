@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import { CAREER_LEVELS, getBlueprint, REGIONS, ROLE_FAMILIES } from "@/lib/blueprints";
 import { compareWindows, MIN_SAMPLE, relevantNews, skillWindow, zCrit } from "@/lib/trends";
 import { buildRoadmap } from "@/lib/roadmap";
+import { ProfileSchema } from "@/lib/profile";
 
 const posting = (skills: string) => ({ title: "Software Engineer", company: "Acme", description: `Requirements:\n- ${skills}` });
 const many = (n: number, skills: string) => Array.from({ length: n }, () => posting(skills));
@@ -140,6 +141,12 @@ describe("roadmap: properties over every family x level x region", () => {
     expect(both.weeks).toHaveLength(12);
     expect(both.targetDate).toBe("2027-03-15");
     expect(both.assumptions.join(" ")).toMatch(/Planned 12 weeks as asked; your target date stays 2027-03-15/);
+  });
+
+  it("the profile only takes calendar dates as a target", () => {
+    const base = { roleFamily: "software", roleTitle: "", level: "mid", region: "global", yearsExperience: null, targetCompanies: [] };
+    const ok = (targetDate: string) => ProfileSchema.safeParse({ ...base, targetDate }).success;
+    expect([ok("2027-02-28"), ok("2028-02-29"), ok("2027-02-29"), ok("2026-02-31"), ok("2026-13-01")]).toEqual([true, true, false, false, false]);
   });
 
   it("copy is pluralized: 1 application, 1 topic", () => {

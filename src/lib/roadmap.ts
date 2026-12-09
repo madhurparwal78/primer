@@ -110,8 +110,8 @@ export function buildRoadmap(i: RoadmapInput): Roadmap {
       ...(tooFar ? [`Your target date is more than a year away: this plan covers the first 52 weeks (to ${target}).`] : []),
       ...(ownDate && i.weeks != null && i.weeks !== fromDate ? [`Planned ${plural(total, "week")} as asked; your target date stays ${target}.`] : []),
       ...(needHours > hours ? [`${plural(units.length, "topic")} in ${plural(learnWeeks, "learning week")} needs about ${needHours} h/week; add hours or move the date.`] : []),
-      `Applications start in week ${applyFrom}: a few tailored ones beat many generic ones (~200 applications per hire industry-wide).`,
-      "Plans 3-5 rubric-scored mocks per target role: pass rates roughly double after 3-5 mocks.",
+      `Applications start in week ${applyFrom}, once the recruiter screen is prepared: a few tailored ones a week.`,
+      "Plans 3-5 rubric-scored mock interviews per target role.",
     ],
   };
 }

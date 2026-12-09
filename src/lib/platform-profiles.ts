@@ -26,7 +26,7 @@ export function limits(id: Platform) {
 }
 
 const str = (max: number) => z.string().trim().max(max);
-/** PUT body: hard caps here; the platform's own field limits are enforced on save by overLimits (400 naming the fields). */
+/** PUT body: hard caps only. Text over the platform's own (often unpublished) limits is saved so the checks can say so. */
 export const PlatformProfileInput = z.object({
   headline: str(500),
   about: str(6000),
@@ -37,17 +37,6 @@ export const PlatformProfileInput = z.object({
   extras: z.record(z.string().trim().min(1).max(40), str(1000)).refine((r) => Object.keys(r).length <= 20, "at most 20 extras"),
 });
 export type PlatformProfileInput = z.infer<typeof PlatformProfileInput>;
-
-/** Fields over the platform's declared limits: maxLen characters (experience: each role's description), maxItems list size. Pure. */
-type Over = { key: string; label: string; max: number; unit: "characters" | "items" };
-export function overLimits(platform: Platform, p: PlatformProfileInput): Over[] {
-  return PLATFORMS[platform].fields.flatMap((f): Over[] => {
-    const v = CORE.has(f.key) ? p[f.key as keyof PlatformProfileInput] : p.extras[f.key];
-    if (Array.isArray(v) && f.key !== "experience") return f.maxItems !== undefined && v.length > f.maxItems ? [{ key: f.key, label: f.label, max: f.maxItems, unit: "items" }] : [];
-    const long = f.key === "experience" ? p.experience.some((e) => e.description.length > f.maxLen!) : typeof v === "string" && v.length > f.maxLen!;
-    return f.maxLen !== undefined && long ? [{ key: f.key, label: f.label, max: f.maxLen, unit: "characters" }] : [];
-  });
-}
 
 export const emptyProfile = (platform: Platform): PlatformProfile =>
   ({ platform, headline: "", about: "", experience: [], skills: [], location: "", openToWork: null, extras: {}, updatedAt: new Date(0).toISOString() });

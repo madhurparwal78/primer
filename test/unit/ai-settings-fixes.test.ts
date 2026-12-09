@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { baseUrlProblem, decrypt, encrypt, PROVIDERS } from "@/lib/ai-settings";
+import { AiInput, baseUrlProblem, decrypt, encrypt, PROVIDERS } from "@/lib/ai-settings";
 
 describe("stored key decryption", () => {
   it("round-trips and rejects short or truncated blobs", () => {
@@ -30,6 +30,10 @@ describe("owner base URL policy", () => {
         expect([p, u, baseUrlProblem(p, u)]).toEqual([p, u, "base_url_blocked"]);
       }
     }
+  });
+  it("model ids are plain ids, never something a CLI would read as a flag", () => {
+    for (const m of ["qwen3:4b", "gpt-4o", "meta-llama/Llama-3.1-8B-Instruct", "claude-sonnet-4-5@20250929", ""]) expect(AiInput.safeParse({ provider: "ollama", model: m }).success).toBe(true);
+    for (const m of ["--dangerously-skip-permissions", "-x", "gpt 4o", "a;rm"]) expect(AiInput.safeParse({ provider: "claude-cli", model: m }).success).toBe(false);
   });
   it("rejects a base URL for providers that ignore it", () => {
     for (const p of PROVIDERS.filter((x) => !["ollama", "anthropic", "openai-compatible"].includes(x))) {
