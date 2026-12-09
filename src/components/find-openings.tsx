@@ -1,7 +1,8 @@
 "use client";
 
-import { useId, useState } from "react";
-import { ExternalLink, Search } from "lucide-react";
+import { useState } from "react";
+import { ExternalLink } from "lucide-react";
+import { httpHref } from "@/lib/safe-url";
 
 const slug = (s: string) => s.toLowerCase().normalize("NFKD").replace(/[^\w\s-]/g, "").trim().replace(/[\s_]+/g, "-").replace(/-+/g, "-");
 const enc = encodeURIComponent;
@@ -32,14 +33,14 @@ export function portalGroups(role: string, location: string) {
   ];
 }
 
-export function FindOpenings({ initialRole }: { initialRole: string }) {
+/** Collapsed links to other job sites' own searches, shown under Matches. */
+export function FindOpenings({ initialRole, initialLocation = "" }: { initialRole: string; initialLocation?: string }) {
   const [role, setRole] = useState(initialRole);
-  const [location, setLocation] = useState("");
-  const id = useId();
+  const [location, setLocation] = useState(initialLocation);
   const ready = slug(role).length > 0;
   return (
-    <section className="panel find-openings" data-testid="find-openings" aria-labelledby={id}>
-      <h2 id={id}><Search size={18} aria-hidden="true" /> Find openings</h2>
+    <details className="run-details find-openings" data-testid="find-openings">
+      <summary>Also search on other sites</summary>
       <div className="grid-2">
         <label className="field"><span>Role</span>
           <input value={role} maxLength={120} placeholder="Frontend engineer" onChange={(e) => setRole(e.target.value)} data-testid="openings-role" />
@@ -56,7 +57,7 @@ export function FindOpenings({ initialRole }: { initialRole: string }) {
               <ul>
                 {g.links.map((x) => (
                   <li key={x.name}>
-                    <a href={x.url} target="_blank" rel="noopener noreferrer" data-testid="portal-link">
+                    <a href={httpHref(x.url)} target="_blank" rel="noopener noreferrer" data-testid="portal-link">
                       {x.name} <ExternalLink size={14} aria-hidden="true" /><span className="sr-only"> (opens in a new tab)</span>
                     </a>
                   </li>
@@ -66,7 +67,7 @@ export function FindOpenings({ initialRole }: { initialRole: string }) {
           ))}
         </div>
       ) : <p className="muted">Type a role to get search links.</p>}
-      <p className="meta">Opens each site&apos;s own search. Primer doesn&apos;t scrape or apply for you.</p>
-    </section>
+      <p className="meta">Opens each site&apos;s own search in a new tab.</p>
+    </details>
   );
 }

@@ -4,7 +4,7 @@ const STRAY = /[\u{FE0F}\u{200D}\u{20E3}\p{Regional_Indicator}]/gu;
 
 export function clean(s: string | null | undefined): string {
   if (!s) return "";
-  return s.replace(PICTO, "").replace(STRAY, "").replace(/[ \t]{2,}/g, " ").replace(/^\s+|\s+$/g, "");
+  return s.replace(PICTO, "").replace(STRAY, "").replace(/[ \t]{2,}/g, " ").replace(/[ \t]+([:;,!?])(?=\s|$)/g, "$1").replace(/^\s+|\s+$/g, "");
 }
 
 export const cleanAll = (list: string[]) => list.map(clean).filter(Boolean);

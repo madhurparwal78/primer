@@ -12,13 +12,20 @@ const KNOWN: [RegExp, string][] = [
   [/freecodecamp\.org$/, "freeCodeCamp"],
 ];
 
-/** A short, human source name for a card ("arXiv paper", "Wikipedia"); never ids or licenses. */
+const siteOf = (it: Pick<FeedCandidate, "url" | "type">) => {
+  let host = "";
+  try { host = new URL(it.url).hostname.replace(/^www\./, ""); } catch { return it.type; }
+  return KNOWN.find(([re]) => re.test(host))?.[1] ?? host;
+};
+
+/**
+ * A short, human source name for a card ("arXiv paper", "Wikipedia"); never ids or licenses. Curated list links name
+ * the linked site and the list ("realpython.com via awesome-python").
+ */
 export function sourceLabel(it: Pick<FeedCandidate, "source" | "url" | "type">): string {
   if (it.source === "arxiv") return "arXiv paper";
   if (it.source === "hn") return "Hacker News";
   if (it.source === "youtube") return "YouTube";
-  if (it.source.startsWith("github:")) return "Curated list";
-  let host = "";
-  try { host = new URL(it.url).hostname.replace(/^www\./, ""); } catch { return it.type; }
-  return KNOWN.find(([re]) => re.test(host))?.[1] ?? host;
+  if (it.source.startsWith("github:")) return `${siteOf(it)} via ${it.source.split("/").pop()}`;
+  return siteOf(it);
 }

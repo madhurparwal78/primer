@@ -8,6 +8,7 @@ import { stopBoss } from "@/lib/research/enqueue";
 import { GET as feedRoute } from "@/app/api/goals/[id]/feed/route";
 import { GET as goalRoute } from "@/app/api/goals/[id]/route";
 import { POST as interact } from "@/app/api/interactions/route";
+import { POST as reportRoute } from "@/app/api/reports/route";
 import { POST as answer } from "@/app/api/quiz/[id]/answer/route";
 import { GET as runRoute } from "@/app/api/runs/[id]/route";
 import { POST as fromJob } from "@/app/api/goals/from-job/route";
@@ -86,7 +87,7 @@ describe("feed: review, reasons, toggles (B1, M6, M7)", () => {
     expect((await feed(goalId, "review=1")).reason).toBe("empty");
     const first = items((await feed(goalId)).cards);
     for (const it of first.slice(0, 6)) await view(goalId, it.id);
-    await view(goalId, first[5].id, "report");
+    await reportRoute(new Request("http://t", json({ goalId, itemId: first[5].id, reason: "thin" })));
     // master topic of first[0] via correct answers → the other topic comes first in review
     const [quiz] = await q<{ id: string; answer_index: number }>(`SELECT id, answer_index FROM quiz_questions WHERE item_id = $1`, [first[0].id]);
     for (let i = 0; i < 4; i++) await answer(new Request("http://t", json({ goalId, choiceIndex: quiz.answer_index })), ctx(quiz.id));

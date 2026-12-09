@@ -1,4 +1,4 @@
-// Rubric scored by the worker for one mock answer (or a whole session): five 1-5 dimensions and a 0-100 total.
+// Rubric scored by the worker for one mock answer (or a whole session): five 0-5 dimensions and a 0-100 total.
 // `dimensions` (when the API sends it) relabels the five scores in order, e.g. for technical or system design rounds.
 export type Rubric = { scores: number[]; labels: string[]; total: number; strengths: string[]; improve: string[]; betterAnswer: string };
 

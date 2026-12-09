@@ -33,7 +33,8 @@ const MESSAGES: Record<string, string> = {
   PASSWORD_TOO_LONG: "That password is too long. Use 128 characters or fewer.",
 };
 
-export function AuthForm({ mode }: { mode: "login" | "signup" }) {
+/** `invite`: the server has INVITE_CODE set, so signup needs the code (otherwise the field is not shown). */
+export function AuthForm({ mode, invite: inviteRequired = false }: { mode: "login" | "signup"; invite?: boolean }) {
   const signup = mode === "signup";
   const next = safeNext(useSearchParams().get("next"));
   const [name, setName] = useState("");
@@ -43,7 +44,6 @@ export function AuthForm({ mode }: { mode: "login" | "signup" }) {
   const [show, setShow] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [inviteRequired, setInviteRequired] = useState(false);
   const inviteRef = useRef<HTMLInputElement>(null);
   const hint = strength(password);
   const q = next !== "/" ? `?next=${encodeURIComponent(next)}` : "";
@@ -64,7 +64,6 @@ export function AuthForm({ mode }: { mode: "login" | "signup" }) {
       const d = (await r.json().catch(() => ({}))) as { error?: unknown; message?: unknown; code?: unknown };
       const code = typeof d.code === "string" ? d.code : "";
       if (code === "invite_required") {
-        setInviteRequired(true);
         setError(friendlyError(d.error ?? d.message, "Enter the invite code you were given to create an account."));
         inviteRef.current?.focus();
       } else if (r.status === 429) {
@@ -112,11 +111,11 @@ export function AuthForm({ mode }: { mode: "login" | "signup" }) {
             </p>
           )}
         </div>
-        {signup && (
+        {signup && inviteRequired && (
           <label className="field">
-            <span>Invite code{inviteRequired ? "" : " (optional)"}</span>
+            <span>Invite code</span>
             <input ref={inviteRef} data-testid="signup-invite" name="invite" autoComplete="off" autoCapitalize="none" spellCheck={false}
-              required={inviteRequired} aria-invalid={inviteRequired && !invite.trim() ? true : undefined} value={invite} onChange={(e) => setInvite(e.target.value)} />
+              required aria-invalid={error && !invite.trim() ? true : undefined} value={invite} onChange={(e) => setInvite(e.target.value)} />
           </label>
         )}
 

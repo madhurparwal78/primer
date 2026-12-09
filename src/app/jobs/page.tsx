@@ -7,12 +7,12 @@ import { CalendarClock, ExternalLink, FileText, PanelRight, Loader2, MessagesSqu
 import type { ApplicationStatus, JobApplication } from "@/lib/types";
 import { STATUSES, readApplication, send } from "@/components/careers";
 import { friendlyError } from "@/components/format";
-import { FindOpenings } from "@/components/find-openings";
-import { Matches, SearchSetup } from "@/components/job-search";
+import { Matches, SearchSetup, startSearch } from "@/components/job-search";
 import { ApplyAssistant } from "@/components/apply-assistant";
 import { ApplicationDrawer, followUpDue } from "@/components/application-drawer";
 import { when } from "@/components/dashboard";
 import { useProfile } from "@/components/career-profile";
+import { httpHref } from "@/lib/safe-url";
 
 type View = "search" | "matches" | "tracker";
 const VIEWS: { value: View; label: string }[] = [{ value: "search", label: "Search" }, { value: "matches", label: "Matches" }, { value: "tracker", label: "Tracker" }];
@@ -29,15 +29,16 @@ export default function JobsPage() {
   const [editing, setEditing] = useState<{ id: string | null; d: Draft } | null>(null);
   const [tab, setTab] = useState<Filter>("active");
   const [msg, setMsg] = useState("");
-  const [picked, setPicked] = useState<string | null>(null);
   const [goalRole, setGoalRole] = useState("");
   const [profile] = useProfile();
   const profileRole = profile?.roleTitle.trim() ?? "";
-  const [view, setView] = useState<View>("tracker");
+  const [view, setView] = useState<View>("search");
   const [searchId, setSearchId] = useState<string | null>(null);
+  const [notice, setNotice] = useState("");
+  const showMatches = (id: string, n = "") => { setSearchId(id); setNotice(n); go("matches"); };
   const [applyFor, setApplyFor] = useState<string | null>(null);
   const [detail, setDetail] = useState<string | null>(null);
-  const openDetail = (id: string | null) => { setDetail(id); history.replaceState(null, "", id ? `/jobs?app=${id}` : "/jobs"); };
+  const openDetail = (id: string | null) => { setDetail(id); history.replaceState(null, "", id ? `/jobs?tab=tracker&app=${id}` : "/jobs?tab=tracker"); };
   const prepareFor = (id: string) => {
     setApplyFor(id);
     requestAnimationFrame(() => document.getElementById("apply-panel")?.scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }));
@@ -45,10 +46,12 @@ export default function JobsPage() {
   useEffect(() => {
     const p = new URLSearchParams(location.search);
     const v = p.get("tab");
+    // Older ?app= links (dashboard follow-ups) open the tracker drawer.
     if (VIEWS.some((x) => x.value === v)) setView(v as View);
+    else if (p.get("app")) setView("tracker");
     setDetail(p.get("app"));
   }, []);
-  const go = (v: View) => { setView(v); history.replaceState(null, "", v === "tracker" ? "/jobs" : `/jobs?tab=${v}`); };
+  const go = (v: View) => { setView(v); history.replaceState(null, "", v === "search" ? "/jobs" : `/jobs?tab=${v}`); };
 
   const load = useCallback(() => {
     fetch("/api/applications").then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
@@ -59,7 +62,7 @@ export default function JobsPage() {
       .catch(() => setFailed(true));
   }, []);
   useEffect(load, [load]);
-  // Fallback prefill for Find openings: the newest job goal's title.
+  // Fallback prefill for Search: the newest job goal's title.
   useEffect(() => {
     fetch("/api/goals").then((r) => (r.ok ? r.json() : null))
       .then((d: { goals?: { title?: string; isJob?: boolean }[] } | null) => setGoalRole(d?.goals?.find((g) => g.isJob)?.title ?? "")).catch(() => {});
@@ -95,12 +98,12 @@ export default function JobsPage() {
     load();
   }
 
-  const latest = [...(apps ?? [])].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
-  // A card's own "Find openings" wins; otherwise the career profile's role, then the newest job, then a job goal.
-  const prefill = apps?.find((a) => a.id === picked)?.role || profileRole || latest?.role || goalRole;
-  const findFor = (id: string) => {
-    setPicked(id);
-    requestAnimationFrame(() => document.getElementById("find-openings")?.scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }));
+  // Runs the in-app search for a card's role (no location: applications don't have one), then shows its matches.
+  const findFor = async (role: string) => {
+    const r = await startSearch(role);
+    if ("error" in r) return r.error;
+    showMatches(r.id);
+    return "";
   };
   const applyApp = apps?.find((a) => a.id === applyFor);
   const detailApp = view === "tracker" ? apps?.find((a) => a.id === detail) : undefined;
@@ -121,10 +124,10 @@ export default function JobsPage() {
         </button>}
       </div>
       <div className="jobs-views" role="group" aria-label="Jobs view">
-        {VIEWS.map((v) => <button key={v.value} type="button" aria-pressed={view === v.value} data-testid={`jobs-view-${v.value}`} onClick={() => go(v.value)}>{v.label}</button>)}
+        {VIEWS.map((v) => <button key={v.value} type="button" aria-pressed={view === v.value} data-testid={`jobs-view-${v.value}`} onClick={() => { setNotice(""); go(v.value); }}>{v.label}</button>)}
       </div>
-      {view === "search" && <SearchSetup key={profileRole || goalRole} initialQuery={profileRole || goalRole} onRan={(id) => { setSearchId(id); go("matches"); }} onOpen={(id) => { setSearchId(id); go("matches"); }} />}
-      {view === "matches" && <Matches searchId={searchId} onPick={setSearchId} onSaved={load} />}
+      {view === "search" && <SearchSetup key={profileRole || goalRole} initialQuery={profileRole || goalRole} onRan={showMatches} onOpen={(id) => showMatches(id)} />}
+      {view === "matches" && <Matches searchId={searchId} notice={notice} fallbackRole={profileRole || goalRole} onPick={(id) => { setSearchId(id); setNotice(""); }} onSaved={load} />}
       {view === "tracker" && <>
       {msg && <p className="error" role="alert">{msg}</p>}
 
@@ -192,7 +195,7 @@ export default function JobsPage() {
                 <h2 id={`col-${s.value}`} className="board-col-h">{s.label} <span className="meta">{by(s.value).length}</span></h2>
                 <ul>
                   {by(s.value).map((a) => (
-                    <JobCard key={a.id} a={a} onDetail={() => openDetail(a.id)} preparing={applyFor === a.id} onPrepare={() => prepareFor(a.id)} onFind={() => findFor(a.id)} onPatch={(b) => patch(a.id, b)} onDelete={() => remove(a.id)}
+                    <JobCard key={a.id} a={a} onDetail={() => openDetail(a.id)} preparing={applyFor === a.id} onPrepare={() => prepareFor(a.id)} onFind={() => findFor(a.role)} onPatch={(b) => patch(a.id, b)} onDelete={() => remove(a.id)}
                       onEdit={() => setEditing({ id: a.id, d: { company: a.company, role: a.role, url: a.url ?? "", notes: a.notes, status: a.status } })} />
                   ))}
                 </ul>
@@ -202,19 +205,27 @@ export default function JobsPage() {
         </>
       )}
       {detailApp && <ApplicationDrawer key={detailApp.id} a={detailApp} onClose={() => openDetail(null)} onPatch={(b) => patch(detailApp.id, b)} />}
-      <div id="find-openings"><FindOpenings key={prefill} initialRole={prefill} /></div>
       </>}
     </div>
   );
 }
 
-function JobCard({ a, onDetail, preparing, onPrepare, onFind, onPatch, onEdit, onDelete }: { a: JobApplication; onDetail: () => void; preparing: boolean; onPrepare: () => void; onFind: () => void; onPatch: (b: Partial<JobApplication>) => Promise<boolean>; onEdit: () => void; onDelete: () => void }) {
+function JobCard({ a, onDetail, preparing, onPrepare, onFind, onPatch, onEdit, onDelete }: { a: JobApplication; onDetail: () => void; preparing: boolean; onPrepare: () => void; onFind: () => Promise<string>; onPatch: (b: Partial<JobApplication>) => Promise<boolean>; onEdit: () => void; onDelete: () => void }) {
   const [prep, setPrep] = useState(false);
   const [jd, setJd] = useState("");
   const [busy, setBusy] = useState(false);
+  const [finding, setFinding] = useState(false);
   const [err, setErr] = useState("");
   const [confirm, setConfirm] = useState(false);
   useEffect(() => { if (!confirm) return; const t = setTimeout(() => setConfirm(false), 5000); return () => clearTimeout(t); }, [confirm]);
+
+  async function find() {
+    setFinding(true);
+    setErr("");
+    const e = await onFind();
+    setFinding(false);
+    setErr(e);
+  }
 
   async function startPrep(e: React.FormEvent) {
     e.preventDefault();
@@ -247,7 +258,7 @@ function JobCard({ a, onDetail, preparing, onPrepare, onFind, onPatch, onEdit, o
           {a.interviewAt && <span className="pill"><CalendarClock size={14} aria-hidden="true" /> {when(a.interviewAt, true)}</span>}
         </p>
       )}
-      {a.url && <a className="job-link" href={a.url} target="_blank" rel="noopener noreferrer"><ExternalLink size={14} aria-hidden="true" /> Posting</a>}
+      {httpHref(a.url) && <a className="job-link" href={httpHref(a.url)} target="_blank" rel="noopener noreferrer"><ExternalLink size={14} aria-hidden="true" /> Posting</a>}
       {a.notes && <p className="job-notes">{a.notes}</p>}
       <label className="field job-status-field"><span className="sr-only">Status</span>
         <select value={a.status} data-testid="job-status" aria-label={`Status of ${a.role} at ${a.company}`} onChange={(e) => onPatch({ status: e.target.value as ApplicationStatus })}>
@@ -267,7 +278,9 @@ function JobCard({ a, onDetail, preparing, onPrepare, onFind, onPatch, onEdit, o
           <Link className="btn ghost" href={`/resume?app=${a.id}${a.goalId ? `&goal=${a.goalId}` : ""}`}><FileText size={16} aria-hidden="true" /> Tailor resume</Link>
         )}
         {a.status === "saved" && <button type="button" className="btn ghost" aria-expanded={preparing} aria-controls="apply-panel" data-testid="apply-prepare" onClick={onPrepare}><Send size={16} aria-hidden="true" /> Prepare application</button>}
-        <button type="button" className="btn ghost" data-testid="job-find-openings" onClick={onFind}><Search size={16} aria-hidden="true" /> Find openings</button>
+        <button type="button" className="btn ghost" data-testid="job-find-openings" disabled={finding} onClick={find}>
+          {finding ? <><Loader2 size={16} className="spin" aria-hidden="true" /> Starting search…</> : <><Search size={16} aria-hidden="true" /> Find openings</>}
+        </button>
       </div>
       {prep && (
         <form className="job-prep" onSubmit={startPrep}>

@@ -130,7 +130,7 @@ export async function createTest(userId: string, input: z.infer<typeof CreateTes
       `SELECT qq.id, qq.item_id AS "itemId", qq.question AS prompt, qq.choices, qq.answer_index AS "answerIndex", qq.explanation,
               coalesce(gi.topic, ci.topic, 'General') AS topic, qq.generated
          FROM quiz_questions qq JOIN goal_items gi ON gi.item_id = qq.item_id AND gi.goal_id = $1 JOIN content_items ci ON ci.id = qq.item_id
-        WHERE qq.answer_index < cardinality(qq.choices)`, [input.goalId]) : [],
+        WHERE qq.answer_index < cardinality(qq.choices) AND ci.hidden_at IS NULL`, [input.goalId]) : [],
     wantOpen ? q<{ id: string; prompt: string; topic: string; outline: string[] }>(
       `SELECT id, question AS prompt, topic, answer_outline AS outline FROM interview_questions WHERE goal_id = $1 AND user_id = $2`,
       [input.goalId, userId]) : [],

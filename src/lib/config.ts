@@ -1,7 +1,5 @@
+import "./env-clean";
 import { z } from "zod";
-
-// ponytail: tsx scripts/worker don't get Next's .env loading; Node's built-in loader never overrides set vars.
-try { process.loadEnvFile(".env"); } catch {}
 
 const opt = z.string().optional().transform((v) => v?.trim() || undefined);
 const Env = z.object({

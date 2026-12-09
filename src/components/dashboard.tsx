@@ -243,7 +243,7 @@ export function Dashboard() {
       </Card>
 
       <Card id="dash-applications" icon={<CalendarClock size={18} aria-hidden="true" />} title="Applications"
-        action={<Go href="/jobs">Open tracker</Go>}>
+        action={<Go href="/jobs?tab=tracker">Open tracker</Go>}>
         {total > 0 ? (
           <>
             <ol className="pipeline" aria-label="Applications by status">

@@ -1,3 +1,4 @@
+import "./env-clean";
 import { generateText, streamText, Output, type LanguageModel, type LanguageModelUsage, type ModelMessage } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { createAnthropic } from "@ai-sdk/anthropic";

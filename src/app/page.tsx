@@ -40,6 +40,9 @@ const HEAD: Record<Mode, [string, string]> = {
   prep: ["Prepare for an interview", "You get topics to study and the questions they are likely to ask, each with an answer outline built from your own resume."],
 };
 
+/** Minutes field text → 5-240 (empty or junk → the default 15). */
+const toMinutes = (s: string) => { const n = Math.round(Number(s)); return s.trim() && Number.isFinite(n) ? Math.min(240, Math.max(5, n)) : 15; };
+
 export default function Home() {
   const router = useRouter();
   const [notice, setNotice] = useState("");
@@ -52,7 +55,7 @@ export default function Home() {
   const [loadError, setLoadError] = useState(false);
   const [title, setTitle] = useState("");
   const [level, setLevel] = useState<Level>("beginner");
-  const [minutes, setMinutes] = useState(15);
+  const [minutes, setMinutes] = useState("15");
   const [formats, setFormats] = useState<ContentType[]>(FORMATS.map((f) => f.value));
   const [jobText, setJobText] = useState("");
   const [error, setError] = useState("");
@@ -98,11 +101,11 @@ export default function Home() {
 
   function create(e: React.FormEvent) {
     e.preventDefault();
-    post("/api/goals", { title: title.trim(), level, minutesPerDay: Math.min(240, Math.max(5, Math.round(minutes) || 15)), formats: formats.length ? formats : FORMATS.map((f) => f.value), autoResearch: true }, "goal");
+    post("/api/goals", { title: title.trim(), level, minutesPerDay: toMinutes(minutes), formats: formats.length ? formats : FORMATS.map((f) => f.value), autoResearch: true }, "goal");
   }
   function createFromJob(e: React.FormEvent) {
     e.preventDefault();
-    post("/api/goals/from-job", { jobText: jobText.trim(), level, minutesPerDay: Math.min(240, Math.max(5, Math.round(minutes) || 15)) }, "job");
+    post("/api/goals/from-job", { jobText: jobText.trim(), level, minutesPerDay: toMinutes(minutes) }, "job");
   }
   function createPrep(e: React.FormEvent) {
     e.preventDefault();
@@ -204,7 +207,7 @@ export default function Home() {
               <label className="field">
                 <span>Minutes per day</span>
                 <input data-testid="goal-minutes" type="number" inputMode="numeric" min={5} max={240} value={minutes}
-                  onChange={(e) => setMinutes(Number(e.target.value))} required />
+                  onChange={(e) => setMinutes(e.target.value)} onBlur={() => setMinutes(String(toMinutes(minutes)))} required />
               </label>
             </div>
             {mode === "topic" && (

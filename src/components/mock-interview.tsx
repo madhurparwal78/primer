@@ -96,6 +96,7 @@ export function MockInterview() {
       <div>
         <h1 className="page-title">Mock interview</h1>
         <p className="lede">Answer in writing, one question at a time. Each answer gets a rubric score and one follow-up question.</p>
+        <p className="meta">Each skill is scored 0-5 (0 = not attempted) and the answer gets a total out of 100.</p>
       </div>
       <form className="panel mock-setup" onSubmit={start}>
         <fieldset>

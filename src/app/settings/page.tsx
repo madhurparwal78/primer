@@ -8,6 +8,7 @@ import { bytes, friendlyError, plural } from "@/components/format";
 import { getMe, type Me } from "@/components/account-menu";
 import { ProfileForm, useProfile } from "@/components/career-profile";
 import { AiEngine } from "@/components/ai-engine";
+import { ReportedCards } from "@/components/reported-cards";
 
 interface Storage { goals?: unknown; items?: unknown; curatedItems?: unknown; deepdives?: unknown; animations?: unknown; mediaBytes?: unknown; dbBytes?: unknown }
 interface Freed { items?: unknown; deepdives?: unknown; animations?: unknown; cacheRows?: unknown; runs?: unknown; bytes?: unknown }
@@ -160,6 +161,8 @@ export default function SettingsPage() {
         </div>
         <p className={cleanMsg?.ok === false ? "error" : "notice"} role="status" data-testid="cleanup-result" hidden={!cleanMsg}>{cleanMsg?.text}</p>
       </section>}
+
+      {owner && <ReportedCards />}
 
       <section className="panel" aria-labelledby="theme-h">
         <fieldset className="theme-choices">

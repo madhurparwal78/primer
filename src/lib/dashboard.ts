@@ -52,6 +52,7 @@ export async function getDashboard(userId: string): Promise<Dashboard> {
       `SELECT v.goal_id AS "goalId", count(DISTINCT qq.id)::int AS n
          FROM (SELECT DISTINCT goal_id, item_id FROM interactions WHERE user_id = $1 AND kind = 'view' AND item_id IS NOT NULL) v
          JOIN quiz_questions qq ON qq.item_id = v.item_id
+         JOIN content_items ci ON ci.id = qq.item_id AND ci.hidden_at IS NULL
         WHERE NOT EXISTS (SELECT 1 FROM interactions a WHERE a.user_id = $1 AND a.quiz_id = qq.id AND a.kind = 'quiz_correct')
         GROUP BY 1`, [userId]),
     q<{ goalId: string; questions: number; confident: number; practiceAgain: number }>(

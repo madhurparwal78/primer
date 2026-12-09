@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { q } from "@/lib/db";
-import { authed, notFound, readJson } from "@/lib/http";
+import { apiError, authed, notFound, readJson } from "@/lib/http";
 import { checkSources, SEARCH_FIELDS, SearchBody } from "@/lib/jobsearch/api";
 import { SEARCH_COLS } from "@/lib/jobsearch/search";
 
@@ -26,9 +26,11 @@ export const PATCH = authed(async (user, req, { params }: Ctx) => {
   if (b.daily !== undefined) set.push(["daily", b.daily]);
   const [search] = set.length
     ? await q(`UPDATE job_searches SET ${set.map(([c], i) => `${c} = $${i + 3}`).join(", ")} WHERE id = $1 AND user_id = $2 RETURNING ${SEARCH_COLS}`,
-      [id, user.id, ...set.map(([, v]) => v)])
+      [id, user.id, ...set.map(([, v]) => v)]).catch((e: { code?: string }) => { if (e.code === "23505") return [null]; throw e; }) // unique (user, query, location)
     : await q(`SELECT ${SEARCH_COLS} FROM job_searches WHERE id = $1 AND user_id = $2`, [id, user.id]);
-  return search ? Response.json({ search }) : notFound();
+  if (search === undefined) return notFound();
+  if (!search) return apiError("duplicate_search", 409, "You already have a search for this role and location.");
+  return Response.json({ search });
 });
 
 /** Deletes the search and its hits; matches (and any saved applications) stay. */

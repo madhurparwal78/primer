@@ -7,6 +7,9 @@ import { Check, ExternalLink, Loader2, Play, Plus, Trash2, X } from "lucide-reac
 import { send } from "@/components/careers";
 import { friendlyError } from "@/components/format";
 import { ProgressRing } from "@/components/progress-ring";
+import { FindOpenings } from "@/components/find-openings";
+import { getMe } from "@/components/account-menu";
+import { httpHref } from "@/lib/safe-url";
 
 import type { JobMatch, JobMatchStatus, JobSearch, JobSourceInfo } from "@/lib/types";
 
@@ -19,7 +22,6 @@ const sn = (x: unknown) => (typeof x === "string" && x.trim() ? x : null);
 const strs = (x: unknown, max = 8) => (Array.isArray(x) ? x.filter((e): e is string => typeof e === "string" && !!e.trim()).slice(0, max) : []);
 const obj = (x: unknown) => (x && typeof x === "object" ? (x as Record<string, unknown>) : {});
 const list = (x: unknown) => (Array.isArray(x) ? x.map(obj) : []);
-const httpUrl = (x: unknown) => (/^https?:\/\//i.test(s(x)) ? s(x) : null);
 const ATS: Ats[] = ["greenhouse", "lever", "ashby"];
 const STATUS: MatchStatus[] = ["new", "saved", "dismissed", "applied"];
 
@@ -34,7 +36,7 @@ export const readSearch = (o: Record<string, unknown>): JobSearch | null => !s(o
 };
 const readMatch = (o: Record<string, unknown>): JobMatch | null => {
   const l = obj(o.listing);
-  const url = httpUrl(l.url);
+  const url = httpHref(s(l.url));
   if (!s(l.id) || !s(l.title) || !url) return null;
   return {
     listing: { id: s(l.id), source: s(l.source), title: s(l.title), company: s(l.company), location: sn(l.location), remote: typeof l.remote === "boolean" ? l.remote : null, salary: sn(l.salary), url, description: s(l.description), postedAt: sn(l.postedAt) },
@@ -44,6 +46,7 @@ const readMatch = (o: Record<string, unknown>): JobMatch | null => {
   };
 };
 
+const lastRun = (iso: string | null) => (iso ? `last run ${ago(iso)}` : "not run yet");
 export const ago = (iso: string | null) => {
   if (!iso) return "never";
   const t = Date.parse(iso);
@@ -55,9 +58,20 @@ export const ago = (iso: string | null) => {
 const limitMsg = (status: number, raw: unknown, fallback: string) =>
   friendlyError(raw, status === 429 ? "You have reached today's limit. Try again tomorrow." : fallback);
 
-function sourceWhy(src: JobSource) {
+/** Saves (or reuses) a search for `query` with default sources and starts a run. Returns its id, or a plain error message. */
+export async function startSearch(query: string): Promise<{ id: string } | { error: string }> {
+  const r = await send<{ search?: unknown }>("/api/job-searches", "POST", { query: query.trim().slice(0, 120) }); // an existing search is reused as is
+  const id = s(obj(r.data.search).id);
+  if (!r.ok || !id) return { error: limitMsg(r.status, r.data.error, "Could not start a search for this role.") };
+  const ran = await send(`/api/job-searches/${id}/run`, "POST", {});
+  return ran.ok ? { id } : { error: limitMsg(ran.status, ran.data.error, "Could not start the search.") };
+}
+
+const POSTED = [{ value: "", label: "Any time" }, { value: "1", label: "Past 24 hours" }, { value: "3", label: "Past 3 days" }, { value: "7", label: "Past week" }, { value: "30", label: "Past month" }];
+
+function sourceWhy(src: JobSource, owner: boolean) {
   if (src.ownerOnly) return "Owner only";
-  if (src.needsKey) return "Needs an API key";
+  if (src.needsKey) return owner ? "Needs an API key" : "Not set up";
   if (!src.enabled) return "Off";
   return "";
 }
@@ -65,14 +79,16 @@ function sourceWhy(src: JobSource) {
 type Draft = { id: string | null; query: string; location: string; remote: boolean; sources: string[]; companies: { ats: Ats; slug: string }[]; daily: boolean };
 const blank = (sources: JobSource[]): Draft => ({ id: null, query: "", location: "", remote: false, sources: sources.filter((x) => x.enabled && x.kind !== "scraper").map((x) => x.id), companies: [], daily: false });
 
-export function SearchSetup({ initialQuery, onRan, onOpen }: { initialQuery: string; onRan: (id: string) => void; onOpen: (id: string) => void }) {
+export function SearchSetup({ initialQuery, onRan, onOpen }: { initialQuery: string; onRan: (id: string, notice?: string) => void; onOpen: (id: string) => void }) {
   const [sources, setSources] = useState<JobSource[] | null>(null);
   const [searches, setSearches] = useState<JobSearch[] | null>(null);
   const [d, setD] = useState<Draft>({ ...blank([]), query: initialQuery });
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
   const [loadErr, setLoadErr] = useState(false);
+  const [owner, setOwner] = useState(false);
   const formId = useId();
+  useEffect(() => { getMe().then((me) => setOwner(me?.role === "owner")); }, []);
 
   const load = useCallback(() => {
     setLoadErr(false);
@@ -98,18 +114,20 @@ export function SearchSetup({ initialQuery, onRan, onOpen }: { initialQuery: str
     if (!d.sources.length && !companies.length) { setMsg("Pick at least one source or add a company board."); return; }
     setBusy(true); setMsg("");
     const body = { query: d.query.trim(), location: d.location.trim() || null, remote: d.remote, sources: d.sources, companies, daily: d.daily };
-    const r = d.id ? await send<{ search?: unknown; id?: string }>(`/api/job-searches/${d.id}`, "PATCH", body)
-      : await send<{ search?: unknown; id?: string }>("/api/job-searches", "POST", body);
+    const r = d.id ? await send<{ search?: unknown; id?: string; existing?: boolean }>(`/api/job-searches/${d.id}`, "PATCH", body)
+      : await send<{ search?: unknown; id?: string; existing?: boolean }>("/api/job-searches", "POST", body);
+    const existing = r.data.existing === true;
     const id = d.id ?? (s(obj(r.data.search).id) || s(r.data.id));
     if (!r.ok || !id) { setBusy(false); setMsg(limitMsg(r.status, r.data.error, "Could not save this search.")); return; }
     if (run) {
       const ran = await send(`/api/job-searches/${id}/run`, "POST", {});
       setBusy(false);
       if (!ran.ok) { setMsg(limitMsg(ran.status, ran.data.error, "Saved, but could not start the search.")); load(); return; }
-      onRan(id);
+      onRan(id, existing ? "You already have this search. Running it again." : undefined);
       return;
     }
     setBusy(false);
+    if (existing) { setMsg("You already have this search, so nothing new was saved. Use Edit on it below to change it."); return; }
     setD({ ...blank(sources ?? []), query: "" });
     load();
   }
@@ -151,7 +169,7 @@ export function SearchSetup({ initialQuery, onRan, onOpen }: { initialQuery: str
           ) : (
             <ul className="js-chips">
               {sources.map((src) => {
-                const why = sourceWhy(src);
+                const why = sourceWhy(src, owner);
                 const on = d.sources.includes(src.id);
                 return (
                   <li key={src.id}>
@@ -166,9 +184,9 @@ export function SearchSetup({ initialQuery, onRan, onOpen }: { initialQuery: str
               })}
             </ul>
           )}
-          {scrapers.map((src) => (
+          {owner && scrapers.map((src) => (
             <p key={src.id} className="js-note" data-testid="job-source-note">
-              <strong>{src.label}:</strong> {src.note || "Their terms forbid scraping, and it can get your IP blocked."} Only the owner of this Primer install can turn it on.
+              <strong>{src.label}:</strong> {src.note || "Their terms forbid scraping, and it can get your IP blocked."}
             </p>
           ))}
         </fieldset>
@@ -212,7 +230,7 @@ export function SearchSetup({ initialQuery, onRan, onOpen }: { initialQuery: str
               <li key={x.id} className="js-saved-item" data-testid="job-search-item">
                 <button type="button" className="js-saved-open" onClick={() => onOpen(x.id)}>
                   <strong>{x.query}</strong>
-                  <span className="meta">{[x.location, x.remote ? "Remote" : null, x.daily ? "Daily" : null].filter(Boolean).join(" · ") || "Any location"} · last run {ago(x.lastRunAt)}</span>
+                  <span className="meta">{[x.location, x.remote ? "Remote" : null, x.daily ? "Daily" : null].filter(Boolean).join(" · ") || "Any location"} · {lastRun(x.lastRunAt)}</span>
                 </button>
                 {x.newCount > 0 && <span className="pill js-new" aria-label={`${x.newCount} new matches`}>{x.newCount} new</span>}
                 <button type="button" className="icon-btn" aria-label={`Run ${x.query} now`} onClick={() => runSaved(x.id)}><Play size={18} aria-hidden="true" /></button>
@@ -227,39 +245,54 @@ export function SearchSetup({ initialQuery, onRan, onOpen }: { initialQuery: str
   );
 }
 
-export function Matches({ searchId, onPick, onSaved }: { searchId: string | null; onPick: (id: string) => void; onSaved: () => void }) {
+const SLOW_MS = 90_000;
+
+export function Matches({ searchId, notice, fallbackRole, onPick, onSaved }: { searchId: string | null; notice?: string; fallbackRole: string; onPick: (id: string) => void; onSaved: () => void }) {
   const [searches, setSearches] = useState<JobSearch[] | null>(null);
   const [sources, setSources] = useState<Record<string, string>>({});
   const [status, setStatus] = useState<MatchStatus>("new");
   const [min, setMin] = useState(0);
-  const [data, setData] = useState<{ matches: JobMatch[]; running: boolean } | null>(null);
+  const [posted, setPosted] = useState("");
+  const [sort, setSort] = useState<"match" | "newest">("match");
+  const [data, setData] = useState<{ matches: JobMatch[]; running: boolean; undated: number } | null>(null);
   const [failed, setFailed] = useState(false);
+  const [slow, setSlow] = useState(false);
   const [msg, setMsg] = useState("");
   const [nonce, setNonce] = useState(0);
   const id = searchId ?? searches?.[0]?.id ?? null;
 
-  useEffect(() => {
+  const loadSearches = useCallback(() => {
     fetch("/api/job-searches").then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
-      .then((x: { searches?: unknown }) => setSearches(list(x.searches).map(readSearch).filter((v): v is JobSearch => !!v))).catch(() => setSearches([]));
+      .then((x: { searches?: unknown }) => setSearches(list(x.searches).map(readSearch).filter((v): v is JobSearch => !!v))).catch(() => setSearches((cur) => cur ?? []));
+  }, []);
+  useEffect(() => {
+    loadSearches();
     fetch("/api/job-sources").then((r) => (r.ok ? r.json() : null))
       .then((x: { sources?: unknown } | null) => setSources(Object.fromEntries(list(x?.sources).map((o) => [s(o.id), s(o.label)])))).catch(() => {});
-  }, []);
+  }, [loadSearches]);
 
   useEffect(() => {
     if (!id) return;
-    let stop = false, t: ReturnType<typeof setTimeout> | undefined;
-    setData(null); setFailed(false);
-    const tick = () => fetch(`/api/job-searches/${id}/results?status=${status}`).then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
-      .then((x: { matches?: unknown; running?: unknown }) => {
+    // Keep polling while a run is active; after SLOW_MS say so plainly (no worker, or slow sources) but keep waiting.
+    let stop = false, wasRunning = false, t: ReturnType<typeof setTimeout> | undefined;
+    const started = Date.now();
+    setData(null); setFailed(false); setSlow(false);
+    const qs = new URLSearchParams({ status, sort, ...(posted && { postedWithin: posted }) });
+    const tick = () => fetch(`/api/job-searches/${id}/results?${qs}`).then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
+      .then((x: { matches?: unknown; running?: unknown; undated?: unknown }) => {
         if (stop) return;
         const running = x.running === true;
-        setData({ matches: list(x.matches).map(readMatch).filter((m): m is JobMatch => !!m).sort((a, b) => b.score - a.score), running });
+        const undated = typeof x.undated === "number" ? Math.max(0, x.undated) : 0;
+        setData({ matches: list(x.matches).map(readMatch).filter((m): m is JobMatch => !!m), running, undated });
+        setSlow(running && Date.now() - started > SLOW_MS);
+        if (wasRunning && !running) loadSearches();
+        wasRunning = running;
         if (running) t = setTimeout(tick, 3000);
       })
       .catch(() => { if (!stop) setFailed(true); });
     tick();
     return () => { stop = true; clearTimeout(t); };
-  }, [id, status, nonce]);
+  }, [id, status, posted, sort, nonce, loadSearches]);
 
   async function act(m: JobMatch, next: MatchStatus) {
     setMsg("");
@@ -272,6 +305,7 @@ export function Matches({ searchId, onPick, onSaved }: { searchId: string | null
   if (searches && searches.length === 0 && !searchId) return <p className="panel muted">No searches yet. Set one up in Search and run it; matches show up here.</p>;
   const shown = data?.matches.filter((m) => m.score >= min) ?? [];
   const current = searches?.find((x) => x.id === id);
+  const otherSitesRole = current?.query || fallbackRole;
   return (
     <div className="js-matches">
       <div className="js-filters">
@@ -288,11 +322,24 @@ export function Matches({ searchId, onPick, onSaved }: { searchId: string | null
         <label className="field js-min"><span>Minimum fit <output className="meta">{min}</output></span>
           <input type="range" min={0} max={90} step={10} value={min} onChange={(e) => setMin(Number(e.target.value))} />
         </label>
+        <label className="field"><span>Posted</span>
+          <select value={posted} data-testid="job-posted" onChange={(e) => setPosted(e.target.value)}>
+            {POSTED.map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
+          </select>
+        </label>
+        <label className="field"><span>Sort</span>
+          <select value={sort} data-testid="job-sort" onChange={(e) => setSort(e.target.value === "newest" ? "newest" : "match")}>
+            <option value="match">Best match</option><option value="newest">Newest</option>
+          </select>
+        </label>
       </div>
-      {current && <p className="meta">{current.query}{current.location ? ` in ${current.location}` : ""} · last run {ago(current.lastRunAt)}</p>}
+      {current && <p className="meta">{current.query}{current.location ? ` in ${current.location}` : ""}{data?.running ? "" : ` · ${lastRun(current.lastRunAt)}`}</p>}
+      {notice && <p className="meta" role="status" data-testid="job-search-notice">{notice}</p>}
       {msg && <p className="error" role="alert">{msg}</p>}
+      {!!data?.undated && <p className="meta" data-testid="job-undated">{data.undated === 1 ? "1 listing without a date is hidden." : `${data.undated} listings without a date are hidden.`}</p>}
       {data?.running && (
-        <p className="js-running" role="status" data-testid="job-search-running"><Loader2 size={16} className="spin" aria-hidden="true" /> Searching sources and scoring fit. Matches appear as they are scored.</p>
+        <p className="js-running" role="status" data-testid="job-search-running"><Loader2 size={16} className="spin" aria-hidden="true" />
+          {slow ? " This is taking longer than usual. Results appear here when the search finishes; you can leave this page." : " Searching sources and scoring fit. Matches appear as they are scored."}</p>
       )}
       {failed ? (
         <div className="error-box" role="alert"><p>Could not load matches.</p><button className="btn" onClick={() => setNonce((n) => n + 1)}>Retry</button></div>
@@ -303,6 +350,7 @@ export function Matches({ searchId, onPick, onSaved }: { searchId: string | null
           {shown.map((m) => <MatchCard key={m.listing.id} m={m} sourceLabel={sources[m.listing.source] || m.listing.source} onAct={(v) => act(m, v)} />)}
         </ul>
       )}
+      {otherSitesRole && <FindOpenings key={current?.id ?? otherSitesRole} initialRole={otherSitesRole} initialLocation={current?.location ?? ""} />}
     </div>
   );
 }

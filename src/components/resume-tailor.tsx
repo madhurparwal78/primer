@@ -151,21 +151,18 @@ export function ResumeTailor({ beforeStart, onOpen, onPrint, preselectGoal, appI
   );
 }
 
-/** Latest finished tailoring from the API; tolerant of either a bare job or a wrapped one. */
+/** Latest finished tailoring from the API ({job: null} for a new user). */
 async function loadLatest(): Promise<Phase | null> {
-  for (const url of ["/api/resume/tailor/latest", "/api/resume/tailor?latest=1"]) {
-    const r = await fetch(url).catch(() => null);
-    if (!r?.ok) continue;
-    const d = (await r.json().catch(() => null)) as Record<string, unknown> | null;
-    const raw = (d?.job ?? d?.latest ?? d) as Record<string, unknown> | null;
-    if (!raw || typeof raw !== "object") return null;
-    const res = readTailor(raw.result);
-    const id = typeof raw.id === "string" ? raw.id : "";
-    if (!res || !id) return null;
-    const title = typeof raw.title === "string" && raw.title ? clean(raw.title) : typeof raw.goalTitle === "string" && raw.goalTitle ? clean(raw.goalTitle) : "your last job";
-    return { s: "done", job: { id, goalId: typeof raw.goalId === "string" ? raw.goalId : "", title }, r: res };
-  }
-  return null;
+  const r = await fetch("/api/resume/tailor?latest=1").catch(() => null);
+  if (!r?.ok) return null;
+  const d = (await r.json().catch(() => null)) as { job?: Record<string, unknown> | null } | null;
+  const raw = d?.job;
+  if (!raw || typeof raw !== "object") return null;
+  const res = readTailor(raw.result);
+  const id = typeof raw.id === "string" ? raw.id : "";
+  if (!res || !id) return null;
+  const title = typeof raw.title === "string" && raw.title ? clean(raw.title) : "your last job";
+  return { s: "done", job: { id, goalId: typeof raw.goalId === "string" ? raw.goalId : "", title }, r: res };
 }
 
 function Running({ since, title, onCancel }: { since: number; title: string; onCancel: () => void }) {

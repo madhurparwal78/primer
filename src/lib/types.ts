@@ -16,6 +16,7 @@ export interface RawItem {
   license?: string;
   attribution?: string;
   topicHint?: string;          // e.g. heading path for curated lists
+  summary?: string;            // what to store as the card summary when it differs from text (curated: the description only)
 }
 
 export type ConnectorName = "arxiv" | "youtube" | "hn" | "searxng" | "wikipedia";
@@ -399,7 +400,7 @@ export interface Story {
 export type StoryDraft = Omit<Story, "id" | "updatedAt">;
 
 export interface Rubric {
-  structure: number;      // 1-5
+  structure: number;      // 0-5
   specifics: number;
   metrics: number;
   relevance: number;
@@ -538,3 +539,18 @@ export interface PlatformRewrite {
   experience: { index: number; before: string; after: string }[];
   skills: { add: string[]; reorder: string[] };
 }
+
+// ---- Board (saved cards, free notes) and reported cards ----
+export type BoardStatus = "todo" | "doing" | "done";
+export interface BoardEntry {
+  id: string; itemId: string | null; title: string; url: string | null; summary: string | null; source: string | null;
+  goalId: string | null; goalTitle: string | null; saved: boolean; removed: boolean; status: BoardStatus; note: string; commentCount: number; updatedAt: string;
+}
+export interface BoardLiked { itemId: string; title: string; url: string; summary: string | null; goalId: string | null; saved: boolean }
+export interface BoardComment { id: string; body: string; createdAt: string }
+export type ReportReason = "wrong" | "broken_link" | "off_topic" | "thin" | "other";
+export interface ReportedItem {
+  itemId: string; title: string; url: string; reports: number; reasons: Partial<Record<ReportReason, number>>; notes: string[];
+  goals: { id: string; title: string }[]; firstReportedAt: string;
+}
+export interface HiddenItem { itemId: string; title: string; url: string; hiddenAt: string }

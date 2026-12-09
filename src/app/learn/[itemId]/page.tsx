@@ -14,6 +14,7 @@ import type { PlayerSlide } from "@/components/slide-player";
 import { clean, cleanAll } from "@/components/text";
 import { QaThrow } from "@/components/error-view";
 import { readVideo, videoBusy } from "@/components/video-status";
+import { httpHref } from "@/lib/safe-url";
 
 // The player and scene engine (KaTeX) are split out of the first load; the stage-sized skeleton avoids a layout jump.
 const SlidePlayer = dynamic(() => import("@/components/slide-player").then((m) => m.SlidePlayer), {
@@ -27,16 +28,17 @@ type Status = "none" | "queued" | "running" | "ready" | "failed";
 function slidesFromArticle(a: DeepDive): PlayerSlide[] {
   const sections = a.markdown.split(/^##\s+/m).slice(1).map((sec) => {
     const [head, ...body] = sec.split("\n");
-    const text = body.join(" ").replace(/\[(\d+)\]/g, "").replace(/[*_`>#-]/g, " ").replace(/\s+/g, " ").trim();
+    const text = body.map((l) => l.replace(/^\s*(?:\d+[.)]|[-*+])\s+/, "")).join(" ").replace(/\[(\d+)\]/g, "").replace(/[*_`>#-]/g, " ").replace(/\s+/g, " ").trim();
     return { title: head.trim(), points: (text.match(/[^.!?]+[.!?]/g) ?? [text]).slice(0, 2).map((x) => x.trim()).filter(Boolean), visual: "none" as const };
   });
   const first: PlayerSlide = { title: a.title, points: a.subtitle ? [a.subtitle] : [], visual: "none" };
   return [first, ...sections].slice(0, 8);
 }
 
-// While the article is being written, the card itself provides the slideshow so Watch is never empty.
+// While the article is being written, the card's flow and key points make the slideshow; a card with neither gets none
+// (a lone title slide would only repeat the heading).
 function interimSlides(it: FeedCandidate): PlayerSlide[] {
-  const out: PlayerSlide[] = [{ title: it.title, points: it.about ? [it.about] : it.learn ? [it.learn] : [], visual: "none" }];
+  const out: PlayerSlide[] = [];
   if (Array.isArray(it.flow) && it.flow.length >= 2) it.flow.forEach((_, k) => out.push({ title: "How it works", points: [], visual: "flow", focus: k }));
   (Array.isArray(it.keyPoints) ? it.keyPoints : []).forEach((p, k) => out.push({ title: `Key point ${k + 1}`, points: [p], visual: "none" }));
   return out;
@@ -52,6 +54,7 @@ export default function ArticlePage() {
   const goalId = useSearchParams().get("goal");
   const [data, setData] = useState<Resp | null>(null);
   const [problem, setProblem] = useState<"" | "missing" | "cap" | "network">("");
+  const [slow, setSlow] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const requested = useRef(false);
 
@@ -83,6 +86,8 @@ export default function ArticlePage() {
   }, [itemId, request]);
 
   useEffect(() => {
+    // Fetch the player chunk alongside the article data instead of after it (it is needed on every outcome but "missing").
+    void import("@/components/slide-player");
     poll();
     return () => { if (timer.current) clearTimeout(timer.current); };
   }, [poll]);
@@ -95,6 +100,15 @@ export default function ArticlePage() {
   const backHref = goalId ? `/goals/${goalId}/feed` : "/";
   const a = data?.status === "ready" ? data.article : undefined;
   const item = data?.item;
+  const waiting = !a && problem !== "missing" && problem !== "cap" && data?.status !== "failed";
+  // Without a running worker the article never arrives; after 90 s say so instead of spinning silently.
+  useEffect(() => {
+    if (!waiting) return;
+    const t = setTimeout(() => setSlow(true), 90_000);
+    return () => clearTimeout(t);
+  }, [waiting]);
+  const interim = item ? interimSlides(item) : [];
+  const keyPoints = cleanAll(Array.isArray(item?.keyPoints) ? item.keyPoints : []);
 
   return (
     <article className="article">
@@ -129,7 +143,7 @@ export default function ArticlePage() {
                   if (m) return <sup className="cite-ref"><a href={href} aria-label={`Source ${m[1]}`}>{m[1]}</a></sup>;
                   return href?.startsWith("#")
                     ? <a href={href}>{children}</a>
-                    : <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>;
+                    : <a href={httpHref(href)} target="_blank" rel="noopener noreferrer">{children}</a>;
                 },
                 img: () => null,
               }}
@@ -162,7 +176,7 @@ export default function ArticlePage() {
                 {[...a.sources].sort((x, y) => x.n - y.n).map((s) => (
                   <li key={s.n} id={`source-${s.n}`}>
                     <span className="src-n">{s.n}</span>
-                    <a href={s.url} target="_blank" rel="noopener noreferrer">
+                    <a href={httpHref(s.url)} target="_blank" rel="noopener noreferrer">
                       <strong>{clean(s.title)}</strong>
                       <span className="meta">{s.source || sourceLabel({ source: "", url: s.url, type: "article" })} <ExternalLink size={12} aria-hidden="true" /></span>
                     </a>
@@ -181,8 +195,15 @@ export default function ArticlePage() {
             <h1>{clean(item?.title) || "Preparing your article"}</h1>
             {item?.about && <p className="article-sub">{clean(item.about)}</p>}
           </header>
-          {item && data?.status !== "failed" && (
-            <SlidePlayer slides={interimSlides(item)} flow={cleanAll(Array.isArray(item.flow) ? item.flow : [])} scene={null}
+          {item && keyPoints.length > 0 && (
+            <section className="prose" aria-labelledby="kp-h">
+              <h2 id="kp-h" style={{ marginTop: 0 }}>Key points</h2>
+              <ul>{keyPoints.map((p, k) => <li key={k}>{p}</li>)}</ul>
+            </section>
+          )}
+          {item && !keyPoints.length && clean(item.summary) && clean(item.summary) !== clean(item.about) && <p>{clean(item.summary)}</p>}
+          {item && data?.status !== "failed" && interim.length > 0 && (
+            <SlidePlayer slides={interim} flow={cleanAll(Array.isArray(item.flow) ? item.flow : [])} scene={null}
               title={clean(item.title)} note="Preview from this card. The full slideshow arrives with the article." />
           )}
           {problem === "cap" ? (
@@ -195,14 +216,16 @@ export default function ArticlePage() {
           ) : (
             <>
               <p className="status-line" role="status">
-                <Loader2 size={18} className="spin" aria-hidden="true" />
-                {problem === "network" ? "Reconnecting…" : data?.status === "running" ? "Reading the sources and writing your article" : "Starting the writer"}
+                {!slow && <Loader2 size={18} className="spin" aria-hidden="true" />}
+                {problem === "network" ? "Reconnecting…" : slow
+                  ? "This is taking longer than usual. You can leave and come back — it keeps going in the background."
+                  : "Writing a full article for this card… This usually takes about a minute."}
               </p>
               <div className="skeleton-lines" aria-hidden="true">
                 {[92, 100, 86, 97, 64, 0, 95, 88, 100, 72].map((w, i) => <i key={i} style={{ width: `${w}%` }} />)}
               </div>
-              {item?.url && (
-                <p className="muted">Meanwhile, the original is <a href={item.url} target="_blank" rel="noopener noreferrer">on {sourceLabel(item)}</a>.</p>
+              {item && httpHref(item.url) && (
+                <p className="muted">Meanwhile, the original is <a href={httpHref(item.url)} target="_blank" rel="noopener noreferrer">on {sourceLabel(item)}</a>.</p>
               )}
             </>
           )}

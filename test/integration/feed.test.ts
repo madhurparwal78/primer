@@ -99,12 +99,12 @@ describe("feed", () => {
     expect(items.every((c) => ["concept", "visual", "example", "deep"].includes(c.role!))).toBe(true);
   });
 
-  it("after 5 viewed: viewed/skipped/reported items are excluded and the first quiz reviews a viewed item", async () => {
+  it("after 5 viewed: viewed/reported items are excluded (skipped ones are not) and the first quiz reviews a viewed item", async () => {
     const first = itemCards(await getFeed(goalId)).map((c) => c.id);
     for (const id of first.slice(0, 5)) await interact(id, "view");
-    await interact(first[5], "skip");
+    await interact(first[5], "skip"); // fast flipping with Next posts skip: only a ranking signal, never hides the card
     await interact(first[6], "report");
-    const excluded = new Set(first.slice(0, 7));
+    const excluded = new Set([...first.slice(0, 5), first[6]]);
 
     const cards = await getFeed(goalId);
     const ids = itemCards(cards).map((c) => c.id);

@@ -1,6 +1,8 @@
 import { q } from "@/lib/db";
 import { REL, mmr, quizProblems, topicFits } from "@/lib/rag";
 import { QUESTION_COLS } from "@/lib/interview";
+import { savedSql } from "@/lib/board";
+import { stripBreadcrumb } from "@/lib/connectors/curated";
 import type { Animation, FeedCandidate, FeedCard, InterviewQuestion, Scene, StoredTopic } from "@/lib/types";
 
 type ItemCard = Extract<FeedCard, { kind: "item" }>;
@@ -56,8 +58,20 @@ export function offRole(itemTitle: string, role: { title: string; job: string | 
 export const roleRelevant = (it: { title: string; curated: boolean; jdSim: number | null }, role: { title: string; job: string | null }) =>
   !offRole(it.title, role) && (it.curated || it.jdSim === null || it.jdSim >= ROLE_MIN_SIM);
 
-/** A card with no learning content: no about/learn/key points and a summary that is empty or just repeats the title. Pure. */
-export const isStub = (c: Pick<FeedCandidate, "title" | "summary" | "about" | "learn" | "keyPoints">) => {
+const tokens = (s: string) => s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+/** Words of a description that say more than the title: its list path ("A > B: "), "Curated list:" and the title's own words removed. Pure. */
+export const descriptionWords = (text: string | null, title: string) => {
+  const own = new Set(tokens(title));
+  return tokens(stripBreadcrumb(text ?? "", title)).filter((w) => !own.has(w)).length;
+};
+export const RESOURCE_MIN_WORDS = 8;
+
+/**
+ * A card with no learning content. Resource: fewer than 8 description words (about or summary, see descriptionWords),
+ * whatever its other fields. Others: no about/learn/key points and a summary that is empty or just repeats the title. Pure.
+ */
+export const isStub = (c: Pick<FeedCandidate, "title" | "summary" | "about" | "learn" | "keyPoints"> & { type?: string }) => {
+  if (c.type === "resource") return Math.max(descriptionWords(c.about, c.title), descriptionWords(c.summary, c.title)) < RESOURCE_MIN_WORDS;
   const summary = (c.summary ?? "").replace(/^curated list:?/i, "").replace(/[\s…:.\-–—]+/g, " ").trim().toLowerCase();
   const title = c.title.replace(/[\s…:.\-–—]+/g, " ").trim().toLowerCase();
   return !c.about && !c.learn && !(c.keyPoints?.length) && (summary.split(" ").filter(Boolean).length < 4 || summary === title);
@@ -326,31 +340,34 @@ export async function topicStats(goalId: string, topics: Pick<StoredTopic, "name
 export type FeedFilter = { topic?: string; fresh?: boolean; review?: boolean };
 
 /**
- * A session for a goal. Default: unseen cards (not viewed/skipped/reported). review: already-seen cards (not reported),
- * weakest topics first, with their quizzes. topic / fresh narrow either.
+ * A session for a goal. Default: unseen cards (not viewed/reported; a skip only lowers its type's affinity, since fast
+ * flipping with Next skips cards the user never really saw). `saved` is the latest save/unsave across all goals, as on
+ * the Board. review: already-seen cards (not reported), weakest topics first, with their quizzes. topic / fresh narrow
+ * either.
  */
 export async function getFeed(goalId: string, rng = Math.random, filter: FeedFilter = {}): Promise<FeedCard[]> {
   // A goal's progress is its owner's (routes check the caller owns the goal).
   const [{ owner } = { owner: "" }] = await q<{ owner: string }>(`SELECT user_id AS owner FROM goals WHERE id = $1`, [goalId]);
-  // One pass over this goal's interactions (seen flags + latest like/unlike, save/unsave) instead of per-row subqueries;
+  // One pass over this goal's interactions (seen flags + latest like/unlike) instead of per-row subqueries;
   // embeddings are serialized only for the ≤300 picked rows, after the sort (vector → text before a sort was ~6x slower).
   const latest = (a: string, b: string) => `(array_agg(kind ORDER BY created_at DESC, id DESC) FILTER (WHERE kind IN ('${a}', '${b}')))[1] = '${a}'`;
   const [rows, aff, stats, [goal], animations] = await Promise.all([
-    q<FeedCandidate & { emb: string | null }>(
+    q<FeedCandidate & { emb: string | null; listPath: string | null }>(
       `WITH me AS (
          SELECT item_id, bool_or(kind = 'view') AS viewed, bool_or(kind = 'report') AS reported,
-                bool_or(kind IN ('view', 'skip', 'report')) AS hidden, ${latest("like", "unlike")} AS liked, ${latest("save", "unsave")} AS saved
+                bool_or(kind IN ('view', 'report')) AS hidden, ${latest("like", "unlike")} AS liked
            FROM interactions WHERE user_id = $2 AND goal_id = $1 AND item_id IS NOT NULL GROUP BY item_id),
        picked AS (
          SELECT gi.item_id, gi.relevance, coalesce(gi.topic, ci.topic) AS topic, ci.canonical_url,
-                coalesce(me.liked, false) AS liked, coalesce(me.saved, false) AS saved
+                coalesce(me.liked, false) AS liked
            FROM goal_items gi JOIN content_items ci ON ci.id = gi.item_id LEFT JOIN me ON me.item_id = gi.item_id
-          WHERE gi.goal_id = $1
+          WHERE gi.goal_id = $1 AND ci.hidden_at IS NULL
             AND ${filter.review ? "coalesce(me.viewed, false) AND NOT coalesce(me.reported, false)" : "NOT coalesce(me.hidden, false)"}
             AND ($3::text IS NULL OR coalesce(gi.topic, ci.topic) = $3)
             AND (NOT $4 OR ci.published_at > now() - interval '30 days')
           ORDER BY gi.relevance DESC, ci.canonical_url LIMIT 300)
-       SELECT ${ITEM_COLS}, p.topic, p.relevance, p.liked, p.saved, ci.embedding::text AS emb
+       SELECT ${ITEM_COLS}, p.topic, p.relevance, p.liked, ${savedSql("$2", "p.item_id")} AS saved, ci.embedding::text AS emb,
+              CASE WHEN ci.curated AND ci.type = 'resource' THEN ci.topic END AS "listPath"
          FROM picked p JOIN content_items ci ON ci.id = p.item_id
         ORDER BY p.relevance DESC, p.canonical_url`,
       [goalId, owner, filter.topic ?? null, filter.fresh ?? false],
@@ -383,9 +400,10 @@ export async function getFeed(goalId: string, rng = Math.random, filter: FeedFil
   const cands = rows.filter((c) => {
     if (hiring && goal.context && offRole(c.title, { title: goal.title, job: goal.context })) return false;
     const t = c.topic === null ? undefined : topicOf.get(c.topic);
-    if (t && !topicFits(t, `${c.summary ?? ""} ${c.about ?? ""}`, c.title)) return false;
+    // A curated list card's heading path (its stored topic) still counts for the topic gate; it is no longer in the summary.
+    if (t && !topicFits(t, `${c.summary ?? ""} ${c.about ?? ""} ${c.listPath ?? ""}`, c.title)) return false;
     return !isStub(c);
-  }).map(({ emb, ...c }) => {
+  }).map(({ emb, listPath: _path, ...c }) => {
     if (emb) embeddings.set(c.id, JSON.parse(emb));
     return c;
   });
@@ -404,6 +422,7 @@ export async function getFeed(goalId: string, rng = Math.random, filter: FeedFil
   // Quizzes for this session's items (recall) + previously viewed items (review), minus ones already answered right.
   const quizzes = await q<{ id: string; item_id: string; question: string; choices: string[]; seen: Date | null }>(
     `SELECT DISTINCT ON (qq.item_id) qq.id, qq.item_id, qq.question, qq.choices, v.seen FROM quiz_questions qq
+       JOIN content_items ci ON ci.id = qq.item_id AND ci.hidden_at IS NULL
        LEFT JOIN (SELECT item_id, min(created_at) AS seen FROM interactions
               WHERE user_id = $1 AND goal_id = $2 AND kind = 'view' GROUP BY item_id) v ON v.item_id = qq.item_id
       WHERE (v.item_id IS NOT NULL OR qq.item_id = ANY($3::uuid[]))

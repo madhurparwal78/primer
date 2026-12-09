@@ -53,6 +53,7 @@ function useTrends() {
   const [have, setHave] = useState<Set<string> | null>(null);
   useEffect(() => {
     if (profile === undefined) return;
+    if (profile === null) { setT(null); return; } // no role yet: an empty state, not a request that 404s
     fetch(trendsUrl(profile)).then((r) => (r.ok ? r.json() : null)).then((d) => setT(readTrends(d))).catch(() => setT(null));
   }, [profile]);
   useEffect(() => {
@@ -111,7 +112,8 @@ function Chips({ label, items, dir }: { label: string; items: string[]; dir: "up
 }
 
 function Empty({ t, profile }: { t: Trends | null; profile: CareerProfile | null | undefined }) {
-  if (!t) return <p className="muted">{profile === null ? "Set your target role and region to see skill trends." : "Skill trends are not available right now. Try again later."}</p>;
+  if (profile === null) return <><p className="muted">Set your target role and region to see skill trends.</p><Link className="btn" href="/settings#profile">Set your target role</Link></>;
+  if (!t) return <p className="muted">Skill trends are not available right now. Try again later.</p>;
   return <p className="muted">{`Not enough postings${profile?.roleTitle ? ` for ${profile.roleTitle}` : ""} in the last 30 days to show trends (${plural(t.sampleSize, "posting")}).`}</p>;
 }
 
@@ -142,8 +144,8 @@ export function TrendsView() {
     <div className="tr-page" data-testid="trends">
       <header className="tr-head">
         <h1>Skill trends</h1>
-        <p className="muted">{who ? `What employers hiring for ${who} ask for.` : "What employers ask for."}{" "}
-          <Link href="/settings#profile">{profile ? "Change role" : "Set your target role"}</Link></p>
+        <p className="muted">{who ? `What employers hiring for ${who} ask for.` : "What employers ask for."}
+          {profile && <>{" "}<Link href="/settings#profile">Change role</Link></>}</p>
       </header>
       {!t || !t.skills.length ? <Empty t={t} profile={profile} /> : (
         <>

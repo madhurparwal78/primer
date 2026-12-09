@@ -48,23 +48,24 @@ describe("mock interview", () => {
     expect(qs.some((x) => x.question === COMPETENCY_QUESTIONS.ownership)).toBe(false);
     expect(pickQuestions("sales", 6, [], [])).toHaveLength(6);
   });
-  it("rubric: clamps 1-5, total 0-100, drops fabricated better-answer sentences, follow-up only when allowed", () => {
+  it("rubric: clamps 0-5, total 0-100, drops fabricated better-answer sentences, follow-up only when allowed", () => {
     const out = { structure: 9, specifics: 0, metrics: 3, relevance: 3, communication: 3, strengths: ["Clear", "Clear"],
       betterAnswer: "At Acme I ran Kafka and shipped machine learning features. I led 40 engineers at Netflix.", followUp: "What was the measurable result here?" };
     const ref = "Acme Engineer Ran Kafka Shipped machine learning features";
     const r = buildRubric(out, ref, true);
-    expect(r.rubric).toMatchObject({ structure: 5, specifics: 1, total: totalOf({ structure: 5, specifics: 1, metrics: 3, relevance: 3, communication: 3 }), strengths: ["Clear"] });
+    expect(r.rubric).toMatchObject({ structure: 5, specifics: 0, total: 56, strengths: ["Clear"] });
     expect(r.rubric.betterAnswer).toContain("Kafka");
     expect(r.rubric.betterAnswer).not.toMatch(/Netflix|40/);
     expect(r.followUp).toBe(out.followUp);
     expect(buildRubric(out, ref, false).followUp).toBeNull();
-    expect(totalOf({ structure: 1, specifics: 1, metrics: 1, relevance: 1, communication: 1 })).toBe(0);
+    expect(totalOf({ structure: 0, specifics: 0, metrics: 0, relevance: 0, communication: 0 })).toBe(0);
+    expect(buildRubric({ structure: -2, specifics: 2.6, metrics: NaN, relevance: 3, communication: 7 }, "", false).rubric).toMatchObject({ structure: 0, specifics: 3, metrics: 0, communication: 5 });
     expect(totalOf({ structure: 5, specifics: 5, metrics: 5, relevance: 5, communication: 5 })).toBe(100);
   });
   it("aggregate averages dimensions and totals and ranks improve points by frequency", () => {
     const o = aggregate([rubric(2, { improve: ["Add metrics", "Be concise"] }), rubric(4, { improve: ["Add metrics"] }), rubric(5, { improve: ["Own it"] })])!;
     expect(o.structure).toBe(3.7);
-    expect(o.total).toBe(Math.round((25 + 75 + 100) / 3));
+    expect(o.total).toBe(Math.round((40 + 80 + 100) / 3));
     expect(o.improve[0]).toBe("Add metrics");
     expect(aggregate([])).toBeNull();
   });

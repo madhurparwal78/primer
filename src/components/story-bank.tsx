@@ -2,17 +2,19 @@
 
 // Story bank: STAR stories tagged to competencies, reused across behavioral questions. Drafts from the resume
 // arrive with [add detail] where only the user knows the answer; they cannot be saved until those are filled.
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Loader2, Pencil, Plus, RotateCcw, Trash2, Wand2 } from "lucide-react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
+import Link from "next/link";
+import { Loader2, MessagesSquare, Pencil, Plus, RotateCcw, Trash2, Wand2 } from "lucide-react";
 import { send } from "@/components/careers";
 import { friendlyError } from "@/components/format";
 
 export const FILL = "[add detail]";
+// Examples all tell one story, so the four parts read as a whole.
 const FIELDS = [
-  { key: "situation", label: "Situation", hint: "Where you were and what was going on." },
-  { key: "task", label: "Task", hint: "What you were responsible for." },
-  { key: "action", label: "Action", hint: "What you did, in your own words. Say I, not we." },
-  { key: "result", label: "Result", hint: "What changed, with a number if you have one." },
+  { key: "situation", label: "Situation", hint: "Where you were and what was going on. One or two sentences.", example: "After we switched payment providers, about 4% of checkouts failed." },
+  { key: "task", label: "Task", hint: "What you were responsible for, or the goal you had.", example: "I owned checkout and had to fix it before the holiday sale." },
+  { key: "action", label: "Action", hint: "What you did, step by step. Say I, not we.", example: "I traced the failures to a timeout, added retries and got the provider to raise the limit." },
+  { key: "result", label: "Result", hint: "What changed because of you. Put a number in it.", example: "Failed checkouts fell from 4% to 1.8% in 3 weeks, and the sale ran without an outage." },
 ] as const;
 const COMMON = ["ownership", "conflict", "failure", "leadership", "impact", "teamwork", "ambiguity", "customer focus", "learning", "influence"];
 
@@ -31,6 +33,46 @@ function readStory(v: unknown): Story {
 const HOLE = /\[add [^\]\n]{1,40}\]/i;
 const holes = (t: string) => t.match(new RegExp(HOLE, "gi"))?.length ?? 0;
 const fills = (d: Draft) => [d.title, d.situation, d.task, d.action, d.result, ...d.metrics].reduce((n, t) => n + holes(t), 0);
+
+const INTRO_KEY = "primer.stories.intro-closed";
+
+/** What a story is and how to start; stays closed once the user closes it (this browser only). */
+function StoryIntro() {
+  const [open, setOpen] = useState(true);
+  useEffect(() => { try { setOpen(localStorage.getItem(INTRO_KEY) !== "1"); } catch { /* private mode */ } }, []);
+  const toggle = (e: React.SyntheticEvent<HTMLDetailsElement>) => {
+    const o = e.currentTarget.open;
+    setOpen(o);
+    try { if (o) localStorage.removeItem(INTRO_KEY); else localStorage.setItem(INTRO_KEY, "1"); } catch { /* private mode */ }
+  };
+  return (
+    <details className="panel story-intro" open={open} onToggle={toggle} data-testid="story-intro">
+      <summary><span className="story-intro-h">How stories work</span><span className="meta" aria-hidden="true">{open ? "Hide" : "Show"}</span></summary>
+      <div className="story-intro-body">
+        <div>
+          <h3>One real situation, in four parts</h3>
+          <p>Tell what happened as <strong>Situation</strong>, <strong>Task</strong>, <strong>Action</strong> and <strong>Result</strong>. Keep the Action about what you did. End the Result with a number: time saved, money, errors, users.</p>
+        </div>
+        <div>
+          <h3>Why 8 to 12 stories</h3>
+          <p>Most &ldquo;tell me about a time&hellip;&rdquo; questions come back to about ten themes, like conflict, failure or leadership. With 8 to 12 stories you have one ready for each, and one story can answer several questions.</p>
+        </div>
+        <div>
+          <h3>Where they are used</h3>
+          <p>Tag each story with the skills it shows. Mock interview asks about the skills you have the fewest stories for, and the practice questions in your feed draw on your stories.</p>
+        </div>
+        <div>
+          <h3>Three ways to start</h3>
+          <ul>
+            <li><strong>Draft from your resume.</strong> We turn your resume into rough stories. You fill in what only you know.</li>
+            <li><strong>Write one yourself.</strong> Pick a time you fixed something that was broken.</li>
+            <li><strong>Practise in Mock.</strong> Answer a few questions out loud. The answers that went well are worth writing down here.</li>
+          </ul>
+        </div>
+      </div>
+    </details>
+  );
+}
 
 export function StoryBank() {
   const [stories, setStories] = useState<Story[] | null>(null);
@@ -79,17 +121,19 @@ export function StoryBank() {
       <div className="jobs-head">
         <div>
           <h1 className="page-title">Stories</h1>
-          <p className="lede">Interviewers expect 8-12 stories with specifics and numbers; reuse them across questions.</p>
+          <p className="lede">Short, true accounts of your work that answer &ldquo;tell me about a time&hellip;&rdquo; questions. Write them once, then reuse them in every interview.</p>
         </div>
       </div>
+      <StoryIntro />
       <div className="row">
-        <button type="button" className="btn primary" data-testid="story-new" onClick={() => startNew()}><Plus size={18} aria-hidden="true" /> New story</button>
-        <button type="button" className="btn" data-testid="story-draft" aria-expanded={drafting} onClick={() => setDrafting(true)}><Wand2 size={16} aria-hidden="true" /> Draft stories from my resume</button>
+        <button type="button" className="btn primary" data-testid="story-draft" aria-expanded={drafting} onClick={() => setDrafting(true)}><Wand2 size={16} aria-hidden="true" /> Draft from my resume</button>
+        <button type="button" className="btn" data-testid="story-new" onClick={() => startNew()}><Plus size={18} aria-hidden="true" /> Write one myself</button>
+        <Link href="/mock" className="btn ghost" data-testid="story-mock"><MessagesSquare size={16} aria-hidden="true" /> Practise in Mock</Link>
       </div>
 
       <section className="panel story-cov" aria-labelledby="cov-h">
         <div className="panel-head">
-          <h2 id="cov-h">Coverage</h2>
+          <h2 id="cov-h">Skills your stories cover</h2>
           <span className="meta">{stories ? `${n} of 8-12 stories` : "Loading"}</span>
         </div>
         {!cov ? <div className="skeleton story-skel" aria-busy="true" /> : (
@@ -100,7 +144,7 @@ export function StoryBank() {
             {cov.competencies.filter((c) => c.count > 0).map((c) => (
               <li key={c.name}><span className="story-has">{c.name} <span className="meta">{c.count}</span></span></li>
             ))}
-            {cov.gaps.length === 0 && cov.competencies.every((c) => !c.count) && <li className="muted">Tag stories with competencies to see coverage here.</li>}
+            {cov.gaps.length === 0 && cov.competencies.every((c) => !c.count) && <li className="muted">Tag a story with the skills it shows, and they appear here.</li>}
           </ul>
         )}
       </section>
@@ -120,7 +164,7 @@ export function StoryBank() {
       {failed && !stories ? (
         <div className="error-box" role="alert"><p>Could not load your stories.</p><button className="btn" onClick={load}>Retry</button></div>
       ) : !stories ? <div className="skeleton list-skel" aria-busy="true" /> : stories.length === 0 ? (
-        <p className="muted">No stories yet. Start with a time you fixed something that was broken, or draft a few from your resume.</p>
+        <p className="muted">No stories yet. Press Draft from my resume to get a few rough ones, or Write one myself about a time you fixed something that was broken.</p>
       ) : (
         <ul className="story-list">
           {stories.map((t) => <StoryCard key={t.id} t={t} onEdit={() => { setEditing({ id: t.id, d: t }); requestAnimationFrame(() => document.getElementById("story-editor")?.scrollIntoView({ block: "start" })); }} onDelete={() => remove(t.id)} />)}
@@ -159,6 +203,7 @@ export function StoryEditor({ initial, known, onSave, onCancel, saveLabel = "Sav
   const [tag, setTag] = useState("");
   const [busy, setBusy] = useState(false);
   const form = useRef<HTMLFormElement>(null);
+  const uid = useId();
   const cur: Draft = { ...d, metrics: metrics.split("\n") };
   const open = fills(cur);
   const holeFields = [["Title", d.title], ...FIELDS.map((f) => [f.label, d[f.key]]), ["Numbers", metrics]].filter(([, t]) => holes(t) > 0).map(([l]) => l);
@@ -179,25 +224,32 @@ export function StoryEditor({ initial, known, onSave, onCancel, saveLabel = "Sav
   };
   return (
     <form ref={form} className="story-ed" onSubmit={submit}>
-      <label className="field"><span>Title</span>
-        <input type="text" required maxLength={160} value={d.title} data-needs-fill={holes(d.title) > 0 || undefined} placeholder="Cut checkout errors in half" onChange={(e) => setD({ ...d, title: e.target.value })} />
-      </label>
+      <div className="field">
+        <label htmlFor={`${uid}-title`}><span>Title</span></label>
+        <small id={`${uid}-title-h`} className="story-hint">A few words you will recognise later.</small>
+        <input id={`${uid}-title`} aria-describedby={`${uid}-title-h`} type="text" required maxLength={160} value={d.title} data-needs-fill={holes(d.title) > 0 || undefined} placeholder="For example: Cut checkout errors in half" onChange={(e) => setD({ ...d, title: e.target.value })} />
+      </div>
       {FIELDS.map((f) => (
-        <label key={f.key} className="field" data-needs-fill={holes(d[f.key]) > 0 || undefined}><span>{f.label}</span>
-          <textarea rows={3} maxLength={4000} value={d[f.key]} placeholder={f.hint} onChange={(e) => setD({ ...d, [f.key]: e.target.value })} />
-        </label>
+        <div key={f.key} className="field" data-needs-fill={holes(d[f.key]) > 0 || undefined}>
+          <label htmlFor={`${uid}-${f.key}`}><span>{f.label}</span></label>
+          <small id={`${uid}-${f.key}-h`} className="story-hint">{f.hint}</small>
+          <textarea id={`${uid}-${f.key}`} aria-describedby={`${uid}-${f.key}-h`} rows={3} maxLength={4000} value={d[f.key]} placeholder={`For example: ${f.example}`} onChange={(e) => setD({ ...d, [f.key]: e.target.value })} />
+        </div>
       ))}
-      <label className="field" data-needs-fill={holes(metrics) > 0 || undefined}><span>Numbers <span className="muted">(one per line)</span></span>
-        <textarea rows={2} maxLength={2000} value={metrics} placeholder={"Error rate 4% to 1.8%\n3 weeks"} onChange={(e) => setMetrics(e.target.value)} />
-      </label>
+      <div className="field" data-needs-fill={holes(metrics) > 0 || undefined}>
+        <label htmlFor={`${uid}-numbers`}><span>Numbers <span className="muted">(one per line)</span></span></label>
+        <small id={`${uid}-numbers-h`} className="story-hint">The figures from your Result. They show the impact was real.</small>
+        <textarea id={`${uid}-numbers`} aria-describedby={`${uid}-numbers-h`} rows={2} maxLength={2000} value={metrics} placeholder={"For example:\nFailed checkouts 4% to 1.8%\n3 weeks"} onChange={(e) => setMetrics(e.target.value)} />
+      </div>
       <fieldset className="story-tags">
-        <legend>Competencies</legend>
+        <legend>Skills it shows</legend>
+        <p className="story-hint">Pick every skill this story proves. Mock uses these to choose your questions.</p>
         <div className="chips">
           {tags.map((c) => <button key={c} type="button" className="chip" aria-pressed={d.competencies.includes(c)} onClick={() => toggle(c)}>{c}</button>)}
         </div>
         <div className="story-tag-add">
-          <label className="sr-only" htmlFor="story-tag">Add a competency</label>
-          <input id="story-tag" type="text" maxLength={40} value={tag} placeholder="Add your own" onChange={(e) => setTag(e.target.value)}
+          <label className="sr-only" htmlFor={`${uid}-tag`}>Add your own skill</label>
+          <input id={`${uid}-tag`} type="text" maxLength={40} value={tag} placeholder="Add your own, then press Enter" onChange={(e) => setTag(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); const t = tag.trim().toLowerCase(); if (t && !d.competencies.includes(t)) toggle(t); setTag(""); } }} />
         </div>
       </fieldset>

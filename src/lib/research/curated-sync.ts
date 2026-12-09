@@ -45,7 +45,7 @@ export async function insertCurated(items: RawItem[]): Promise<number> {
         batch.map((it) => it.type),
         batch.map((it) => canonicalUrl(it.url)),
         batch.map((it) => stripEmoji(it.title)),
-        batch.map((it) => stripEmoji(it.text)),
+        batch.map((it) => stripEmoji(it.summary ?? it.text)),
         batch.map((it) => it.source),
         batch.map((it) => (it.topicHint ? stripEmoji(it.topicHint) : null)),
         batch.map((it) => it.license ?? null),

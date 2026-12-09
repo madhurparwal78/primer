@@ -13,16 +13,28 @@ import { VideoProgress, videoBusy, type VideoInfo, type VideoStatus } from "./vi
 
 export interface PlayerSlide { title: string; points: string[]; visual: "none" | "flow" | "scene"; focus?: number }
 
+// Drops list markers the writer left in ("1.", "- ") and points that are nothing but a marker or punctuation.
+const pointsOf = (list: string[]) => cleanAll(list.map((p) => String(p ?? "").replace(/^\s*(?:\d+[.)]|[-*+•])(?:\s+|$)/, ""))).filter((p) => /[\p{L}\p{N}]/u.test(p));
+
 // Reading-time based: ~60ms per character on top of a 3.5s base, kept between 4.5s and 13s.
 const durationOf = (s: PlayerSlide, extra: string) =>
   Math.min(13_000, Math.max(4_500, 3_500 + 60 * (s.title.length + s.points.join(" ").length + extra.length)));
 
 function FlowStage({ steps, focus }: { steps: string[]; focus: number }) {
+  const current = useRef<HTMLLIElement>(null);
+  // Long chains scroll inside the slide body; bring the current step into view without scrolling the page.
+  useEffect(() => {
+    const li = current.current, body = li?.closest(".slide-body");
+    if (!li || !body) return;
+    const b = body.getBoundingClientRect(), r = li.getBoundingClientRect();
+    if (r.bottom > b.bottom) body.scrollTop += r.bottom - b.bottom;
+    else if (r.top < b.top) body.scrollTop -= b.top - r.top;
+  }, [focus]);
   return (
     <div className="flow-stage">
-      <ol className="chain" aria-label={`Step ${focus + 1} of ${steps.length}`}>
+      <ol className="chain" aria-label={`Step ${focus + 1} of ${steps.length}`} style={{ "--n": steps.length } as React.CSSProperties}>
         {steps.map((s, i) => (
-          <li key={i} data-state={i < focus ? "done" : i === focus ? "current" : "next"} style={{ "--k": i } as React.CSSProperties}>
+          <li key={i} ref={i === focus ? current : undefined} data-state={i < focus ? "done" : i === focus ? "current" : "next"} style={{ "--k": i } as React.CSSProperties}>
             <span className="chain-node" aria-hidden="true">{i < focus ? <Check strokeWidth={3} /> : i + 1}</span>
             <span className="chain-label">{s}</span>
           </li>
@@ -55,7 +67,7 @@ export function SlidePlayer({ slides: raw, flow, scene, videoUrl, video, title, 
   const steps = cleanAll(flow ?? []);
   const sceneSteps = scene && Array.isArray(scene.steps) ? scene.steps : [];
   const slides = raw
-    .map((s) => ({ ...s, title: clean(s.title), points: cleanAll(s.points ?? []).slice(0, 3) }))
+    .map((s) => ({ ...s, title: clean(s.title), points: pointsOf(Array.isArray(s.points) ? s.points : []).slice(0, 3) }))
     .map((s) => ({ ...s, visual: s.visual === "flow" && steps.length < 2 ? "none" as const : s.visual === "scene" && !sceneSteps.length ? "none" as const : s.visual }))
     .filter((s) => s.title || s.points.length);
   const n = slides.length;
@@ -80,6 +92,9 @@ export function SlidePlayer({ slides: raw, flow, scene, videoUrl, video, title, 
     const t = setTimeout(() => setToast(false), 6000);
     return () => clearTimeout(t);
   }, [toast]);
+  // The first slide is shown at rest so it is readable the moment the player mounts; any later slide change animates.
+  const [still, setStill] = useState(true);
+  if (still && (i !== 0 || token !== 0)) setStill(false);
   const [fs, setFs] = useState<"off" | "native" | "pseudo">("off");
   const root = useRef<HTMLDivElement>(null);
   const touch = useRef<{ x: number; y: number } | null>(null);
@@ -176,7 +191,7 @@ export function SlidePlayer({ slides: raw, flow, scene, videoUrl, video, title, 
                 </i>
               ))}
             </div>
-            <div className={`slide slide-${s.visual}${i === 0 && s.visual === "none" ? " slide-cover" : ""}`} key={`${i}-${token}`}>
+            <div className={`slide slide-${s.visual}${i === 0 && s.visual === "none" ? " slide-cover" : ""}${still ? " is-still" : ""}`} key={`${i}-${token}`}>
               <p className="slide-num">{String(i + 1).padStart(2, "0")}<span>/ {String(n).padStart(2, "0")}</span></p>
               <h3 className="slide-title" data-testid="slide-title">{s.title}</h3>
               <div className="slide-body">
