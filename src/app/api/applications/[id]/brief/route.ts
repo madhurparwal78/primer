@@ -1,8 +1,9 @@
+import { config } from "@/lib/config";
 import { z } from "zod";
 import { q } from "@/lib/db";
 import { apiError, authed, notFound } from "@/lib/http";
 import { getResume } from "@/lib/resume";
-import { BRIEF_DAILY_CAP, getBrief, requestBrief } from "@/lib/brief";
+import { getBrief, requestBrief } from "@/lib/brief";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -18,7 +19,7 @@ export const POST = authed(async (user, _req, { params }: Ctx) => {
   const { resume } = await getResume(user.id);
   if (!resume) return apiError("no_resume", 404, "Add your resume first, then prepare the brief.");
   const r = await requestBrief(user.id, id, resume);
-  if (r === "daily_limit") return apiError("daily_limit", 429, `You can prepare up to ${BRIEF_DAILY_CAP} company briefs a day. Try again tomorrow.`);
+  if (r === "daily_limit") return apiError("daily_limit", 429, `You can prepare up to ${config.BRIEF_DAILY_CAP} company briefs a day. Try again tomorrow.`);
   return Response.json(r, { status: 202 });
 });
 

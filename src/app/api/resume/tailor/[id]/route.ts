@@ -1,3 +1,4 @@
+import { jobView } from "@/lib/jobs";
 import { z } from "zod";
 import { q } from "@/lib/db";
 import { authed, notFound } from "@/lib/http";
@@ -12,5 +13,5 @@ export const GET = authed(async (user, _req, { params }: { params: Promise<{ id:
   const [row] = await q<{ status: string; error: string | null; result: TailorResult | null }>(
     `SELECT status, error, result FROM tailor_jobs WHERE id = $1 AND user_id = $2`, [id, user.id]);
   if (!row) return notFound();
-  return Response.json({ status: row.status, ...(row.error ? { error: row.error } : {}), ...(row.result ? { result: row.result } : {}) });
+  return Response.json(jobView(row, "result"));
 });

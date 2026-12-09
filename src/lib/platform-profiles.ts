@@ -3,15 +3,16 @@
 import { z } from "zod";
 import { config } from "@/lib/config";
 import { q } from "@/lib/db";
-import { cappedJob } from "@/lib/jobs";
+import { defineJob } from "@/lib/jobs";
 import { llmObject } from "@/lib/llm";
 import { getProfile } from "@/lib/profile";
-import { getResume, introducedTerms, resumeAllText } from "@/lib/resume";
+import { getResume, resumeAllText } from "@/lib/resume";
 import { parseMonth } from "@/lib/resume-checks";
-import { groundText, PLACEHOLDER, strongestResult } from "@/lib/jobsearch/prep";
+import { strongestResult } from "@/lib/jobsearch/prep";
 import { canonSkill, termPattern } from "@/lib/skills";
 import { jobTerms, rankKeywords } from "@/lib/tailor";
 import type { Platform, PlatformChecks, PlatformProfile, PlatformRewrite, Resume } from "@/lib/types";
+import { groundText, introducedTerms, PLACEHOLDER } from "@/lib/grounding";
 
 export const PLATFORMS = ["linkedin", "indeed", "naukri"] as const satisfies readonly Platform[];
 export const isPlatform = (p: string): p is Platform => (PLATFORMS as readonly string[]).includes(p);
@@ -258,33 +259,32 @@ export async function requestPlatformImport(userId: string, platform: Platform, 
       [userId, platform, draft, parsed.warnings]);
     return { id };
   }
-  return cappedJob({
-    userId, table: "platform_profile_imports", cap: config.IMPORT_DAILY_CAP, queue: "platform-import", failMsg: IMPORT_FAILED,
-    insert: async (c) => (await c.query<{ id: string }>(
-      `INSERT INTO platform_profile_imports (user_id, platform, text, draft, warnings) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
-      [userId, platform, parsed.leftovers.join("\n"), draft, parsed.warnings])).rows[0].id,
-  });
+  return platformImportJob.request(userId, async (c) => (await c.query<{ id: string }>(
+    `INSERT INTO platform_profile_imports (user_id, platform, text, draft, warnings) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+    [userId, platform, parsed.leftovers.join("\n"), draft, parsed.warnings])).rows[0].id);
 }
 
-/** Worker: one model call over the leftovers; on failure the deterministic draft is still returned. Text is cleared. */
-export async function runPlatformImport(id: string): Promise<void> {
-  const [job] = await q<{ platform: Platform; text: string | null; draft: PlatformProfile; warnings: string[] }>(
-    `UPDATE platform_profile_imports SET status = 'running', updated_at = now() WHERE id = $1 AND status = 'queued' RETURNING platform, text, draft, warnings`, [id]);
-  if (!job) return;
-  let draft = job.draft;
-  const warnings = [...job.warnings];
-  try {
-    const { output } = await llmObject(LeftoverSchema, IMPORT_SYSTEM, leftoverPrompt(job.platform, job.text ?? ""));
-    const m = mergeLeftovers(draft, output, job.text ?? "");
-    draft = m.profile;
-    if (m.dropped) warnings.push(`${m.dropped} detail${m.dropped > 1 ? "s" : ""} that weren't in your text were left out.`);
-  } catch (e) {
-    console.warn(`[platform-import] ${id}: model failed, keeping the parsed sections:`, e);
-    warnings.push("Some text outside the known sections wasn't read: check the draft before saving.");
-  }
-  await q(`UPDATE platform_profile_imports SET status = 'ready', draft = $2, warnings = $3, text = NULL, updated_at = now() WHERE id = $1`,
-    [id, JSON.stringify(draft), warnings]);
-}
+const MODEL_SKIPPED = "Some text outside the known sections wasn't read: check the draft before saving.";
+/** Leftover job: one model call over the leftovers; on failure (or a lost worker) the deterministic draft is still returned. Text is cleared. */
+export const platformImportJob = defineJob<{ platform: Platform; text: string | null; draft: PlatformProfile; warnings: string[] }>({
+  table: "platform_profile_imports", queue: "platform-import", tag: "platform-import", cap: () => config.IMPORT_DAILY_CAP, failMsg: IMPORT_FAILED,
+  claim: "platform, text, draft, warnings",
+  reapSet: `status = 'ready', text = NULL, warnings = warnings || '${MODEL_SKIPPED.replaceAll("'", "''")}'::text`,
+  work: async (job, id) => {
+    let draft = job.draft;
+    const warnings = [...job.warnings];
+    try {
+      const { output } = await llmObject(LeftoverSchema, IMPORT_SYSTEM, leftoverPrompt(job.platform, job.text ?? ""));
+      const m = mergeLeftovers(draft, output, job.text ?? "");
+      draft = m.profile;
+      if (m.dropped) warnings.push(`${m.dropped} detail${m.dropped > 1 ? "s" : ""} that weren't in your text were left out.`);
+    } catch (e) {
+      console.warn(`[platform-import] ${id}: model failed, keeping the parsed sections:`, e);
+      warnings.push(MODEL_SKIPPED);
+    }
+    return { draft: JSON.stringify(draft), warnings, text: null };
+  },
+});
 
 // ---------------------------------------------------------------------------------------------------------------
 // Checks (deterministic).
@@ -459,7 +459,7 @@ export async function checksForPlatform(userId: string, platform: Platform, goal
 // ---------------------------------------------------------------------------------------------------------------
 // Rewrite suggestions (worker, one LLM call, grounded like apply prep).
 
-export const REWRITE_FAILED = "Couldn't write suggestions right now. Try again in a few minutes.";
+const REWRITE_FAILED = "Couldn't write suggestions right now. Try again in a few minutes.";
 const RewriteSchema = z.object({
   headlines: z.array(z.string()).optional(),
   about: z.string().optional(),
@@ -596,32 +596,19 @@ export function fallbackHeadlines(i: RewriteInput): string[] {
   ].map((h) => h.replace(/\s*\|\s*$/, "")).filter((h) => h.length >= L.headlineMin);
 }
 
-/** Queue a rewrite (snapshot of profile + resume + job text), within PROFILE_REWRITE_DAILY_CAP. An active one is reused. */
-export async function requestRewrite(userId: string, platform: Platform, goalId: string | null, input: RewriteInput): Promise<{ id: string } | "daily_limit"> {
-  const [active] = await q<{ id: string }>(
-    `SELECT id FROM platform_profile_rewrites WHERE user_id = $1 AND platform = $2 AND status IN ('queued', 'running')`, [userId, platform]);
-  if (active) return { id: active.id };
-  return cappedJob({
-    userId, table: "platform_profile_rewrites", cap: config.PROFILE_REWRITE_DAILY_CAP, queue: "profile-rewrite", failMsg: REWRITE_FAILED,
-    insert: async (c) => (await c.query<{ id: string }>(
-      `INSERT INTO platform_profile_rewrites (user_id, platform, goal_id, input) VALUES ($1, $2, $3, $4) RETURNING id`,
-      [userId, platform, goalId, JSON.stringify(input)])).rows[0].id,
-  });
-}
-
-/** Worker job: one guarded LLM call. A duplicate delivery (row no longer queued) is a no-op. */
-export async function runRewrite(id: string): Promise<void> {
-  const [job] = await q<{ input: RewriteInput }>(
-    `UPDATE platform_profile_rewrites SET status = 'running', updated_at = now() WHERE id = $1 AND status = 'queued' RETURNING input`, [id]);
-  if (!job) return;
-  try {
+/** Rewrite job: one guarded LLM call over a snapshot of profile + resume + job text (cleared once done). */
+export const rewriteJob = defineJob<{ input: RewriteInput }>({
+  table: "platform_profile_rewrites", queue: "profile-rewrite", tag: "profile-rewrite", cap: () => config.PROFILE_REWRITE_DAILY_CAP, failMsg: REWRITE_FAILED, claim: "input",
+  work: async (job, id) => {
     const { output } = await llmObject(RewriteSchema, REWRITE_SYSTEM, rewritePrompt(job.input));
     const { result, dropped } = buildRewrite(job.input, output);
     console.log(`[profile-rewrite] ${id}: ${result.headlines.length} headlines, ${result.experience.length} roles, dropped ${dropped} ungrounded`);
-    await q(`UPDATE platform_profile_rewrites SET status = 'ready', result = $2, input = '{}'::jsonb, updated_at = now() WHERE id = $1`, [id, JSON.stringify(result)]);
-  } catch (e) {
-    console.error(`[profile-rewrite] ${id} failed:`, e);
-    await q(`UPDATE platform_profile_rewrites SET status = 'failed', error = $2, error_detail = $3, updated_at = now() WHERE id = $1`,
-      [id, REWRITE_FAILED, (e instanceof Error ? e.message : String(e)).slice(0, 2000)]);
-  }
-}
+    return { result: JSON.stringify(result), input: "{}" };
+  },
+});
+
+/** Queue a rewrite within PROFILE_REWRITE_DAILY_CAP. An active one for the platform is reused. */
+export const requestRewrite = (userId: string, platform: Platform, goalId: string | null, input: RewriteInput) =>
+  rewriteJob.request(userId, async (c) => (await c.query<{ id: string }>(
+    `INSERT INTO platform_profile_rewrites (user_id, platform, goal_id, input) VALUES ($1, $2, $3, $4) RETURNING id`,
+    [userId, platform, goalId, JSON.stringify(input)])).rows[0].id, { where: "platform = $2", params: [platform] });

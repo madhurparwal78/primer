@@ -1,3 +1,4 @@
+import { jobView } from "@/lib/jobs";
 import { z } from "zod";
 import { q } from "@/lib/db";
 import { apiError, authed, notFound, readJson } from "@/lib/http";
@@ -52,7 +53,7 @@ export const GET = authed(async (user, req) => {
   if (url.searchParams.get("latest")) {
     const r = rows[0];
     if (!r) return Response.json({ job: null });
-    return Response.json({ job: { ...head(r), ...(r.error ? { error: r.error } : {}), ...(r.result ? { result: r.result } : {}) } });
+    return Response.json({ job: { ...head(r), ...jobView(r, "result") } });
   }
   return Response.json({ jobs: rows.map((r) => ({ ...head(r), scoreBefore: r.result?.scoreBefore ?? null, scoreAfter: r.result?.scoreAfter ?? null })) });
 });

@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { q } from "@/lib/db";
-import { introducedTerms, keywords } from "@/lib/resume";
+import { keywords } from "@/lib/resume";
 import type { BlueprintRound, CareerLevel, InterviewBlueprint, InterviewQuestion, Level, QuestionCategory, StoredTopic } from "@/lib/types";
+import { introducedTerms } from "@/lib/grounding";
 
 export const CATEGORIES: QuestionCategory[] = ["technical", "system_design", "behavioral", "resume", "role"];
 const MIN_QUESTIONS = 8;

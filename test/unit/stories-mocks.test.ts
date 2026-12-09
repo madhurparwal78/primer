@@ -2,9 +2,9 @@ import { describe, it, expect } from "vitest";
 import { buildDrafts, coverageOf, StoryPatch } from "@/lib/stories";
 import { aggregate, buildRubric, pickQuestions, totalOf, COMPETENCY_QUESTIONS } from "@/lib/mock";
 import { buildBrief } from "@/lib/brief";
-import { PLACEHOLDER } from "@/lib/jobsearch/prep";
 import { RESUME } from "./resume.test";
 import type { Rubric } from "@/lib/types";
+import { PLACEHOLDER } from "@/lib/grounding";
 
 const rubric = (n: number, extra: Partial<Rubric> = {}): Rubric => {
   const dims = { structure: n, specifics: n, metrics: n, relevance: n, communication: n };

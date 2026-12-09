@@ -1,3 +1,4 @@
+import { config } from "@/lib/config";
 import { execSync } from "node:child_process";
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { PgBoss } from "pg-boss";
@@ -7,9 +8,9 @@ import { saveResume } from "@/lib/resume";
 import { saveProfile } from "@/lib/profile";
 import { wipeUser } from "@/lib/storage";
 import { stopBoss } from "@/lib/research/enqueue";
-import { runStoryDraft } from "@/lib/stories";
-import { runMockScore, MOCK_DAILY_CAP } from "@/lib/mock";
-import { runBrief, BRIEF_DAILY_CAP } from "@/lib/brief";
+import { storyDraftJob } from "@/lib/stories";
+import { scoreJob } from "@/lib/mock";
+import { briefJob } from "@/lib/brief";
 import { GET as storiesGet, POST as storiesPost } from "@/app/api/stories/route";
 import { PATCH as storyPatch, DELETE as storyDelete } from "@/app/api/stories/[id]/route";
 import { GET as coverageGet } from "@/app/api/stories/coverage/route";
@@ -105,7 +106,7 @@ describe("story bank", () => {
     expect(res.status).toBe(202);
     const { id } = await res.json();
     expect((await (await draftGet(get(A.cookie), ctx(id))).json()).status).toBe("queued");
-    await runStoryDraft(id);
+    await storyDraftJob.process(id);
     const body = await (await draftGet(get(A.cookie), ctx(id))).json() as { status: string; drafts: StoryDraft[] };
     expect(body.status).toBe("ready");
     expect(body.drafts.length).toBeGreaterThanOrEqual(3);
@@ -157,7 +158,7 @@ describe("mock interviews", () => {
     expect((await answer(A.cookie, s.id, { turn: 0, answer: long })).status).toBe(202);
     expect((await answer(A.cookie, s.id, { turn: 0, answer: long })).status).toBe(409); // still scoring
     expect((await answer(A.cookie, s.id, { turn: 0, answer: "x", isFollowUp: true })).status).toBe(409); // no follow-up yet
-    await runMockScore(await lastJob("mock_scorings"));
+    await scoreJob.process(await lastJob("mock_scorings"));
     let t = (await session(s.id)).turns[0];
     expect(t).toMatchObject({ answer: long, scoring: false, followUp: "What was the measurable result of your work?" });
     expect(t.score).toMatchObject({ structure: 4, metrics: 3, relevance: 5, total: 75, dimensions: ["structure", "specifics", "metrics", "relevance", "communication"] });
@@ -166,7 +167,7 @@ describe("mock interviews", () => {
     expect(m.kind).toBe("confident");
 
     expect((await answer(A.cookie, s.id, { turn: 0, answer: "Short.", isFollowUp: true })).status).toBe(202);
-    await runMockScore(await lastJob("mock_scorings"));
+    await scoreJob.process(await lastJob("mock_scorings"));
     t = (await session(s.id)).turns[0];
     expect(t.followUpScore?.total).toBe(25);
     expect(t.followUp).toBe("What was the measurable result of your work?"); // follow-ups don't chain
@@ -199,12 +200,12 @@ describe("mock interviews", () => {
 
     const strong = "Requirements first: shortener handles 100M URLs, reads dominate. API: POST /shorten returns a code. Store code to URL in a key-value table, cache hot codes, partition by code hash.";
     expect((await answer(A.cookie, sd.id, { turn: 0, answer: strong })).status).toBe(202);
-    await runMockScore(await lastJob("mock_scorings"));
+    await scoreJob.process(await lastJob("mock_scorings"));
     const good = (await session(sd.id)).turns[0].score!;
     expect(good.total).toBe(75);
     const offTopic = "Object oriented programming has four pillars: encapsulation, inheritance, polymorphism and abstraction, with classes.";
     expect((await answer(A.cookie, sd.id, { turn: 1, answer: offTopic })).status).toBe(202);
-    await runMockScore(await lastJob("mock_scorings"));
+    await scoreJob.process(await lastJob("mock_scorings"));
     const off = (await session(sd.id)).turns[1].score!;
     expect(off.total).toBeLessThanOrEqual(40);
     expect(off.offTopic).toBe(true);
@@ -228,7 +229,7 @@ describe("mock interviews", () => {
     const bs = (await res.json()).session as MockSession;
     expect(bs.turns).toHaveLength(5);
     expect((await finishPost(get(B.cookie), ctx(bs.id))).status).toBe(422);
-    await q(`INSERT INTO mock_scorings (user_id, session_id, turn, status) SELECT $1, $2, 0, 'ready' FROM generate_series(1, $3)`, [B.id, bs.id, MOCK_DAILY_CAP]);
+    await q(`INSERT INTO mock_scorings (user_id, session_id, turn, status) SELECT $1, $2, 0, 'ready' FROM generate_series(1, $3)`, [B.id, bs.id, config.MOCK_DAILY_CAP]);
     expect((await answer(B.cookie, bs.id, { turn: 0, answer: "Sell me this pen." })).status).toBe(429);
     const [{ turns }] = await q<{ turns: MockSession["turns"] }>(`SELECT turns FROM mock_sessions WHERE id = $1`, [bs.id]);
     expect(turns[0]).toMatchObject({ answer: null, scoring: false }); // rolled back
@@ -241,7 +242,7 @@ describe("company brief", () => {
     expect((await (await briefGet(get(A.cookie), ctx(app))).json()).status).toBe("none");
     const res = await briefPost(send(A.cookie, {}), ctx(app));
     expect(res.status).toBe(202);
-    await runBrief(await lastJob("company_briefs"));
+    await briefJob.process(await lastJob("company_briefs"));
     const body = await (await briefGet(get(A.cookie), ctx(app))).json() as { status: string; result: CompanyBrief };
     expect(body.status).toBe("ready");
     const r = body.result;
@@ -256,7 +257,7 @@ describe("company brief", () => {
     expect(r.questionsToAsk.length).toBeGreaterThanOrEqual(4);
     expect((await briefGet(get(B.cookie), ctx(app))).status).toBe(404);
 
-    await q(`INSERT INTO company_briefs (user_id, application_id, resume, status) SELECT $1, $2, '{}', 'ready' FROM generate_series(1, $3)`, [B.id, bApp, BRIEF_DAILY_CAP]);
+    await q(`INSERT INTO company_briefs (user_id, application_id, resume, status) SELECT $1, $2, '{}', 'ready' FROM generate_series(1, $3)`, [B.id, bApp, config.BRIEF_DAILY_CAP]);
     await saveResume(B.id, RESUME);
     expect((await briefPost(send(B.cookie, {}), ctx(bApp))).status).toBe(429);
   });

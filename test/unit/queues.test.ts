@@ -3,11 +3,12 @@ import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { BACKGROUND_QUEUES, INTERACTIVE_QUEUES, QUEUES } from "@/lib/research/enqueue";
 import { llmGate, llmLane } from "@/lib/llm";
+import { USER_JOBS } from "@/lib/user-jobs";
 
 const SRC = path.resolve(__dirname, "../../src");
 const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
   e.isDirectory() ? files(path.join(dir, e.name)) : /\.tsx?$/.test(e.name) ? [path.join(dir, e.name)] : []);
-// boss.send/insert/schedule/work("q"), cappedJob({queue: "q"}), worker's interactive("q")
+// boss.send/insert/schedule/work("q"), defineJob({queue: "q"}), worker's interactive("q")
 const USE = /\.(?:send|insert|schedule|work|createQueue)(?:<[^>]*>)?\(\s*"([\w-]+)"|\bqueue:\s*"([\w-]+)"|\binteractive(?:<[^>]*>)?\(\s*"([\w-]+)"/g;
 
 describe("pg-boss queues", () => {
@@ -22,7 +23,7 @@ describe("pg-boss queues", () => {
 
   it("the worker registers a handler for every queue", () => {
     const worker = readFileSync(path.join(SRC, "worker.ts"), "utf8");
-    const handled = new Set([...worker.matchAll(/\b(?:work|interactive)(?:<[^>]*>)?\(\s*"([\w-]+)"/g)].map((m) => m[1]));
+    const handled = new Set([...worker.matchAll(/\b(?:work|interactive)(?:<[^>]*>)?\(\s*"([\w-]+)"/g)].map((m) => m[1]).concat(USER_JOBS.map((j) => j.queue)));
     for (const name of QUEUES) expect(handled, `no worker for "${name}"`).toContain(name);
     expect(INTERACTIVE_QUEUES.filter((x) => (BACKGROUND_QUEUES as readonly string[]).includes(x))).toEqual([]);
   });

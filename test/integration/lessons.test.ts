@@ -8,7 +8,7 @@ import { describe, it, expect, beforeAll, afterAll, vi, afterEach } from "vitest
 import { PgBoss } from "pg-boss";
 import { q, pool, LOCAL_USER } from "@/lib/db";
 import { runResearch } from "@/lib/research/pipeline";
-import { REAP_STALE_JOBS_SQL, stopBoss } from "@/lib/research/enqueue";
+import { REAP_STALE_DEEPDIVES_SQL, stopBoss } from "@/lib/research/enqueue";
 import { renderAnimation, requeueStaleVideos, sidecar as animator, writeAnimation } from "@/lib/animate";
 import { runDeepDive } from "@/lib/research/deepdive-job";
 import { GET as videoRoute } from "@/app/api/animations/[id]/video/route";
@@ -336,7 +336,7 @@ describe("stale job reaper", () => {
     const [old] = await q<{ id: string }>(`INSERT INTO animations (item_id, topic, title, scene, manim_code, render_status, claimed_at) VALUES ($1, 't', 't', $2, 'code', 'rendering', now() - interval '2 hours') RETURNING id`, [items[0], scene]);
     const [lost] = await q<{ id: string }>(`INSERT INTO animations (item_id, topic, title, scene, render_status, render_error) VALUES ($1, 't', 't', $2, 'failed', 'worker lost') RETURNING id`, [items[2], scene]);
     const [fresh] = await q<{ id: string }>(`INSERT INTO animations (item_id, topic, title, scene, render_status, claimed_at, created_at) VALUES ($1, 't', 't', $2, 'rendering', now(), now() - interval '3 hours') RETURNING id`, [items[1], scene]);
-    for (const sql of REAP_STALE_JOBS_SQL) await q(sql);
+    await q(REAP_STALE_DEEPDIVES_SQL);
     send.mockClear();
     expect(await requeueStaleVideos()).toBe(2);
     expect(send.mock.calls.map((c) => [c[0], (c[1] as { animationId: string }).animationId]).sort())

@@ -6,8 +6,9 @@ import {
   parseJobSpy, parseLever, parseRemoteOk, parseRemotive, sourceList, type ListingIn,
 } from "@/lib/jobsearch/sources";
 import { dedupe, dedupeKey, fitScore, matchesSearch } from "@/lib/jobsearch/search";
-import { buildPrep, PLACEHOLDER } from "@/lib/jobsearch/prep";
+import { buildPrep } from "@/lib/jobsearch/prep";
 import { RESUME } from "./resume.test";
+import { PLACEHOLDER } from "@/lib/grounding";
 
 const fx = (f: string) => JSON.parse(readFileSync(path.join(__dirname, "../fixtures/jobs", f), "utf8"));
 const valid = (ls: ListingIn[]) => {

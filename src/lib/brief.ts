@@ -6,20 +6,19 @@ import { fetchHn } from "@/lib/connectors/hn";
 import { fetchSearxng } from "@/lib/connectors/searxng";
 import { fetchWikipedia } from "@/lib/connectors/wikipedia";
 import { q } from "@/lib/db";
-import { cappedJob } from "@/lib/jobs";
+import { defineJob, jobView } from "@/lib/jobs";
 import { llmObject } from "@/lib/llm";
 import { getProfile } from "@/lib/profile";
-import { introducedTerms, resumeAllText } from "@/lib/resume";
-import { groundText, PLACEHOLDER } from "@/lib/jobsearch/prep";
+import { resumeAllText } from "@/lib/resume";
 import { isBlockedUrl } from "@/lib/rag";
 import type { CompanyBrief, RawItem, Resume } from "@/lib/types";
+import { groundText, introducedTerms, PLACEHOLDER } from "@/lib/grounding";
 
 /**
  * Company brief + pitch for one application: public company info (Wikipedia, SearXNG, HN via the query cache), then ONE
  * LLM call. Company claims must cite a source and add nothing beyond it; the pitch never goes beyond the resume.
  */
-export const BRIEF_DAILY_CAP = Number(process.env.BRIEF_DAILY_CAP ?? 10);
-export const BRIEF_FAILED = "Couldn't prepare the company brief right now. Try again in a few minutes.";
+const BRIEF_FAILED = "Couldn't prepare the company brief right now. Try again in a few minutes.";
 
 export type Source = { n: number; title: string; url: string; text: string };
 
@@ -237,17 +236,10 @@ export function whyFromJob(company: string, jobText: string, resume: Resume): st
     (skills.length ? `It is work I can contribute to from day one with ${skills.join(", ")}, which I already use.` : `I want to work on exactly that problem.`);
 }
 
-export async function requestBrief(userId: string, applicationId: string, resume: Resume): Promise<{ id: string } | "daily_limit"> {
-  const [active] = await q<{ id: string }>(
-    `SELECT id FROM company_briefs WHERE application_id = $1 AND user_id = $2 AND status IN ('queued', 'running') AND updated_at > now() - interval '40 minutes'`, [applicationId, userId]);
-  if (active) return { id: active.id };
-  return cappedJob({
-    // ponytail: cast because cappedJob's table union lives in jobs.ts (not B2's file); widen it there when convenient.
-    userId, table: "company_briefs" as "tailor_jobs", cap: BRIEF_DAILY_CAP, queue: "company-brief", failMsg: BRIEF_FAILED,
-    insert: async (c) => (await c.query<{ id: string }>(
-      `INSERT INTO company_briefs (user_id, application_id, resume) VALUES ($1, $2, $3) RETURNING id`, [userId, applicationId, JSON.stringify(resume)])).rows[0].id,
-  });
-}
+export const requestBrief = (userId: string, applicationId: string, resume: Resume) =>
+  briefJob.request(userId, async (c) => (await c.query<{ id: string }>(
+    `INSERT INTO company_briefs (user_id, application_id, resume) VALUES ($1, $2, $3) RETURNING id`, [userId, applicationId, JSON.stringify(resume)])).rows[0].id,
+    { where: "application_id = $2", params: [applicationId] });
 
 /** The career profile as one line for the pitch ("" without a profile). */
 async function profileText(userId: string): Promise<string> {
@@ -257,11 +249,10 @@ async function profileText(userId: string): Promise<string> {
     p.targetCompanies.length ? `target companies: ${p.targetCompanies.join(", ")}` : ""].filter(Boolean).join("; ");
 }
 
-export async function runBrief(id: string): Promise<void> {
-  const [job] = await q<{ user_id: string; application_id: string; resume: Resume }>(
-    `UPDATE company_briefs SET status = 'running', updated_at = now() WHERE id = $1 AND status = 'queued' RETURNING user_id, application_id, resume`, [id]);
-  if (!job) return;
-  try {
+/** Company brief job: gather sources, one LLM call, every claim cited or dropped. */
+export const briefJob = defineJob<{ user_id: string; application_id: string; resume: Resume }>({
+  table: "company_briefs", queue: "company-brief", tag: "brief", cap: () => config.BRIEF_DAILY_CAP, failMsg: BRIEF_FAILED, claim: "user_id, application_id, resume",
+  work: async (job, id) => {
     const [app] = await q<{ company: string; role: string; url: string | null; job_text: string | null; notes: string }>(
       `SELECT company, role, url, job_text, notes FROM applications WHERE id = $1 AND user_id = $2`, [job.application_id, job.user_id]);
     if (!app) throw new Error("application deleted");
@@ -271,17 +262,11 @@ export async function runBrief(id: string): Promise<void> {
     const { output } = await llmObject(BriefSchema, SYSTEM, briefPrompt(ctx));
     const { brief, dropped } = buildBrief(output, ctx);
     console.log(`[brief] ${id}: ${sources.length} sources, dropped ${dropped} ungrounded claims`);
-    await q(`UPDATE company_briefs SET status = 'ready', result = $2, updated_at = now() WHERE id = $1`, [id, JSON.stringify(brief)]);
-  } catch (e) {
-    console.error(`[brief] ${id} failed:`, e);
-    await q(`UPDATE company_briefs SET status = 'failed', error = $2, error_detail = $3, updated_at = now() WHERE id = $1`,
-      [id, BRIEF_FAILED, (e instanceof Error ? e.message : String(e)).slice(0, 2000)]);
-  }
-}
-
+    return { result: JSON.stringify(brief) };
+  },
+});
 export async function getBrief(userId: string, applicationId: string): Promise<{ status: string; error?: string; result?: CompanyBrief }> {
   const [row] = await q<{ status: string; error: string | null; result: CompanyBrief | null }>(
     `SELECT status, error, result FROM company_briefs WHERE application_id = $1 AND user_id = $2 ORDER BY created_at DESC LIMIT 1`, [applicationId, userId]);
-  if (!row) return { status: "none" };
-  return { status: row.status, ...(row.error ? { error: row.error } : {}), ...(row.result ? { result: row.result } : {}) };
+  return row ? jobView(row, "result") : { status: "none" };
 }

@@ -141,30 +141,3 @@ export const resumeAllText = (r: Resume) =>
     ...r.projects.flatMap((p) => [p.name, ...p.bullets]),
     ...(r.certifications ?? []),
   ].join("\n");
-
-const WORD = /[\p{L}\p{N}][\p{L}\p{N}+#.]*/gu;
-const words = (t: string) => (t.match(WORD) ?? []).map((w) => w.replace(/\.+$/, ""));
-
-/**
- * Fabrication guard: the terms `after` introduces that `reference` (the user's own resume) never mentions — any new
- * number, any capitalized term (except an ordinary word opening a sentence), any job keyword (a tool/skill). [] = safe.
- */
-export function introducedTerms(after: string, reference: string, jobKeywords: string[] = []): string[] {
-  const ref = new Set(words(reference).map((w) => w.toLowerCase()));
-  const refNums = new Set(reference.match(/\d+(?:\.\d+)?/g) ?? []);
-  const jobWords = new Set(jobKeywords.flatMap((k) => k.split(" ")));
-  const out: string[] = [];
-  for (const m of after.matchAll(WORD)) {
-    const w = m[0].replace(/\.+$/, "");
-    const lw = w.toLowerCase();
-    if (/\d/.test(w)) {
-      if ((w.match(/\d+(?:\.\d+)?/g) ?? []).some((n) => !refNums.has(n))) out.push(w);
-      continue;
-    }
-    if (ref.has(lw)) continue;
-    const sentenceStart = /(^|[.!?:;\n]\s*|^\s*[-•*]\s*)$/.test(after.slice(0, m.index));
-    const capitalized = /[A-Z]/.test(sentenceStart ? w.slice(1) : w);
-    if (capitalized || jobWords.has(lw)) out.push(w);
-  }
-  return [...new Set(out)];
-}

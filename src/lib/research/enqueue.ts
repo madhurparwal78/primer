@@ -10,27 +10,12 @@ export const REAP_STALE_RUNS_SQL = `UPDATE research_runs SET status = 'failed', 
   WHERE status IN ('queued', 'running') AND created_at < now() - interval '1 hour'`;
 
 /**
- * Deep dives / tailor / import jobs claimed by a worker that died (container recreated mid-job) never finish: past the jobs' 30 min
- * expiry they are failed so a later request (or pregen) can retry them (videos: requeueStaleVideos). Queued rows are left alone (their job waits).
+ * Deep dives claimed by a worker that died (container recreated mid-job) never finish: past the job's 30 min expiry they
+ * are failed so a later request (or pregen) can retry them. Queued rows are left alone (their job waits). Videos:
+ * requeueStaleVideos; per-user jobs: defineJob's reapSql.
  */
-export const REAP_STALE_JOBS_SQL = [
-  `UPDATE deepdives SET status = 'failed', error = 'Couldn''t write this article right now. Try again in a few minutes.', error_detail = 'worker lost', updated_at = now()
-    WHERE status = 'running' AND updated_at < now() - interval '40 minutes'`,
-  `UPDATE tailor_jobs SET status = 'failed', error = 'Couldn''t tailor your resume right now. Try again in a few minutes.', error_detail = 'worker lost', updated_at = now()
-    WHERE status IN ('queued', 'running') AND updated_at < now() - interval '40 minutes'`,
-  `UPDATE resume_imports SET status = 'failed', text = NULL, error = 'Couldn''t read your resume right now. Try again in a few minutes.', error_detail = 'worker lost', updated_at = now()
-    WHERE status IN ('queued', 'running') AND updated_at < now() - interval '40 minutes'`,
-  `UPDATE job_search_runs SET status = 'failed', error = 'Couldn''t reach any job source right now. Try again in a few minutes.', error_detail = 'worker lost', updated_at = now()
-    WHERE status IN ('queued', 'running') AND updated_at < now() - interval '40 minutes'`,
-  `UPDATE question_gens SET status = 'failed', error = 'Couldn''t write new questions right now. Try again in a few minutes.', error_detail = 'worker lost', updated_at = now()
-    WHERE status IN ('queued', 'running') AND updated_at < now() - interval '40 minutes'`,
-  `UPDATE apply_preps SET status = 'failed', error = 'Couldn''t prepare this application right now. Try again in a few minutes.', error_detail = 'worker lost', updated_at = now()
-    WHERE status IN ('queued', 'running') AND updated_at < now() - interval '40 minutes'`,
-  `UPDATE platform_profile_rewrites SET status = 'failed', error = 'Couldn''t write suggestions right now. Try again in a few minutes.', error_detail = 'worker lost', updated_at = now()
-    WHERE status IN ('queued', 'running') AND updated_at < now() - interval '40 minutes'`,
-  `UPDATE platform_profile_imports SET status = 'ready', text = NULL, warnings = warnings || 'Some text outside the known sections wasn''t read: check the draft before saving.'::text, updated_at = now()
-    WHERE status IN ('queued', 'running') AND updated_at < now() - interval '40 minutes'`,
-];
+export const REAP_STALE_DEEPDIVES_SQL = `UPDATE deepdives SET status = 'failed', error = 'Couldn''t write this article right now. Try again in a few minutes.', error_detail = 'worker lost', updated_at = now()
+  WHERE status = 'running' AND updated_at < now() - interval '40 minutes'`;
 
 /**
  * Every pg-boss queue, created by getBoss() in both the app and the worker (pg-boss v10+: sending to a missing queue

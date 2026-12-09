@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { __setArxivGapMs, fetchArxiv, parseArxiv, parseArxivRss } from "@/lib/connectors/arxiv";
+import { __setArxivGapMs, fetchArxiv, parseArxiv } from "@/lib/connectors/arxiv";
 
 const fixture = (f: string) => readFileSync(new URL(`../fixtures/${f}`, import.meta.url), "utf8");
 
@@ -24,14 +24,6 @@ describe("arxiv", () => {
     const one = fixture("arxiv.xml").replace(/<entry>[\s\S]*?<\/entry>/, "");
     expect(parseArxiv(one)).toHaveLength(1);
     expect(parseArxiv("<feed></feed>")).toEqual([]);
-  });
-
-  it("parses RSS items", () => {
-    const items = parseArxivRss(fixture("arxiv-rss.xml"));
-    expect(items).toHaveLength(2);
-    expect(items[0]).toMatchObject({ externalId: "2405.00001", text: "We study scaling laws for sparse MoE models.", attribution: "Alice Smith, Bob Jones" });
-    expect(items[1].attribution).toBe("Carol White, Dan Brown, Eve Black et al.");
-    expect(items[0].publishedAt).toBe("2024-05-01T04:00:00.000Z");
   });
 
   it("spaces request starts by the gap", async () => {

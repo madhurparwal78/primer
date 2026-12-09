@@ -29,17 +29,6 @@ export function parseArxiv(raw: string): RawItem[] {
   });
 }
 
-interface RssItem { title: string; link: string; description?: string; pubDate?: string; "dc:creator"?: string }
-
-export function parseArxivRss(raw: string): RawItem[] {
-  return arr<RssItem>(xml.parse(raw)?.rss?.channel?.item).map((it) => {
-    const id = clean(it.link).replace(/^https?:\/\/arxiv\.org\/abs\//, "").replace(/v\d+$/, "");
-    const abstract = clean(it.description).replace(/^arXiv:\S+\s+Announce Type:\s*\S+\s*/i, "").replace(/^Abstract:\s*/i, "");
-    const date = it.pubDate ? new Date(clean(it.pubDate)) : undefined;
-    return paper(id, clean(it.title), abstract, clean(it["dc:creator"]).split(/,\s*/).filter(Boolean), date && !isNaN(+date) ? date.toISOString() : undefined);
-  });
-}
-
 // Serialize every arXiv request with >= gapMs between starts (arXiv asks for 1 req / 3 s).
 let gapMs = 3000;
 let chain: Promise<unknown> = Promise.resolve();
@@ -78,8 +67,4 @@ export async function fetchArxiv(q: string, limit = 10, opts?: { fresh?: boolean
 export async function fetchArxivById(id: string): Promise<RawItem | null> {
   const params = new URLSearchParams({ id_list: id, max_results: "1" });
   return parseArxiv(await limited(`https://export.arxiv.org/api/query?${params}`))[0] ?? null;
-}
-
-export async function fetchArxivNew(category: string): Promise<RawItem[]> {
-  return parseArxivRss(await limited(`https://rss.arxiv.org/rss/${encodeURIComponent(category)}`));
 }

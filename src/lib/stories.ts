@@ -1,15 +1,15 @@
 import { z } from "zod";
 import { q } from "@/lib/db";
-import { cappedJob } from "@/lib/jobs";
+import { config } from "@/lib/config";
+import { defineJob, jobView } from "@/lib/jobs";
 import { llmObject } from "@/lib/llm";
-import { introducedTerms, resumeAllText } from "@/lib/resume";
-import { groundText, PLACEHOLDER } from "@/lib/jobsearch/prep";
+import { resumeAllText } from "@/lib/resume";
 import { COMPETENCIES, type Competency, type Resume, type Story, type StoryDraft } from "@/lib/types";
+import { groundText, introducedTerms, PLACEHOLDER } from "@/lib/grounding";
 
 /** Story bank: STAR stories tagged to competencies, PRIVATE per user. Drafts from the resume never invent facts. */
-export const STORY_DRAFT_DAILY_CAP = Number(process.env.STORY_DRAFT_DAILY_CAP ?? 5);
 export const MAX_STORIES = 50;
-export const DRAFT_FAILED = "Couldn't draft stories right now. Try again in a few minutes.";
+const DRAFT_FAILED = "Couldn't draft stories right now. Try again in a few minutes.";
 
 /** "ownership ." -> "ownership.": no space before punctuation, single spaces. */
 export const tidy = (t: string) => t.replace(/[ \t]+([.,;:!?)])/g, "$1").replace(/\( +/g, "(").replace(/[ \t]{2,}/g, " ").trim();
@@ -218,36 +218,25 @@ export function buildDrafts(resume: Resume, raw: z.infer<typeof DraftSchema>["st
   return { drafts: [...first, ...drafts.filter((d) => !first.includes(d))].slice(0, 8), dropped };
 }
 
-export async function requestStoryDraft(userId: string, resume: Resume): Promise<{ id: string } | "daily_limit"> {
-  const [active] = await q<{ id: string }>(`SELECT id FROM story_drafts WHERE user_id = $1 AND status IN ('queued', 'running') AND updated_at > now() - interval '40 minutes'`, [userId]);
-  if (active) return { id: active.id };
-  return cappedJob({
-    // ponytail: cast because cappedJob's table union lives in jobs.ts (not B2's file); widen it there when convenient.
-    userId, table: "story_drafts" as "tailor_jobs", cap: STORY_DRAFT_DAILY_CAP, queue: "story-draft", failMsg: DRAFT_FAILED,
-    insert: async (c) => (await c.query<{ id: string }>(`INSERT INTO story_drafts (user_id, resume) VALUES ($1, $2) RETURNING id`, [userId, JSON.stringify(resume)])).rows[0].id,
-  });
-}
+/** Story draft job: one LLM call → guarded drafts (not saved as stories until the user saves them). */
+export const storyDraftJob = defineJob<{ resume: Resume }>({
+  table: "story_drafts", queue: "story-draft", tag: "stories", cap: () => config.STORY_DRAFT_DAILY_CAP, failMsg: DRAFT_FAILED, claim: "resume",
+  work: async (job, id) => {
+    const { output } = await llmObject(DraftSchema, SYSTEM, storiesPrompt(job.resume));
+    const { drafts, dropped } = buildDrafts(job.resume, output.stories);
+    console.log(`[stories] ${id}: ${drafts.length} drafts, dropped ${dropped} ungrounded parts`);
+    return { drafts: JSON.stringify(drafts) };
+  },
+});
+
+/** Queue drafting (an active one is reused). */
+export const requestStoryDraft = (userId: string, resume: Resume) =>
+  storyDraftJob.request(userId, async (c) => (await c.query<{ id: string }>(`INSERT INTO story_drafts (user_id, resume) VALUES ($1, $2) RETURNING id`, [userId, JSON.stringify(resume)])).rows[0].id,
+    { where: "true", params: [] });
 
 export async function getStoryDraft(userId: string, id: string): Promise<{ status: string; error?: string; drafts?: StoryDraft[] } | null> {
   const [row] = await q<{ status: string; error: string | null; drafts: StoryDraft[] | null }>(
     `SELECT status, error, drafts FROM story_drafts WHERE id = $1 AND user_id = $2`, [id, userId]);
-  if (!row) return null;
-  return { status: row.status, ...(row.error ? { error: row.error } : {}), ...(row.drafts ? { drafts: row.drafts } : {}) };
+  return row ? jobView(row, "drafts") : null;
 }
 
-/** Worker job: one LLM call → guarded drafts (not saved as stories until the user saves them). */
-export async function runStoryDraft(id: string): Promise<void> {
-  const [job] = await q<{ resume: Resume }>(
-    `UPDATE story_drafts SET status = 'running', updated_at = now() WHERE id = $1 AND status = 'queued' RETURNING resume`, [id]);
-  if (!job) return;
-  try {
-    const { output } = await llmObject(DraftSchema, SYSTEM, storiesPrompt(job.resume));
-    const { drafts, dropped } = buildDrafts(job.resume, output.stories);
-    console.log(`[stories] ${id}: ${drafts.length} drafts, dropped ${dropped} ungrounded parts`);
-    await q(`UPDATE story_drafts SET status = 'ready', drafts = $2, updated_at = now() WHERE id = $1`, [id, JSON.stringify(drafts)]);
-  } catch (e) {
-    console.error(`[stories] ${id} failed:`, e);
-    await q(`UPDATE story_drafts SET status = 'failed', error = $2, error_detail = $3, updated_at = now() WHERE id = $1`,
-      [id, DRAFT_FAILED, (e instanceof Error ? e.message : String(e)).slice(0, 2000)]);
-  }
-}

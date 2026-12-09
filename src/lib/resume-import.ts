@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { config } from "@/lib/config";
 import { q } from "@/lib/db";
-import { cappedJob } from "@/lib/jobs";
+import { defineJob } from "@/lib/jobs";
 import { llmObject } from "@/lib/llm";
 import { ResumeSchema } from "@/lib/resume";
 import type { Resume } from "@/lib/types";
@@ -201,20 +201,18 @@ export function keepDropped(resume: Resume, text: string): { resume: Resume; war
   return { resume: { ...resume, links, certifications }, warnings };
 }
 
-/** Queue a structuring job for already-extracted text (the file itself is never stored), within the daily cap. */
-export function requestImport(userId: string, text: string): Promise<{ id: string } | "daily_limit"> {
-  return cappedJob({
-    userId, table: "resume_imports", cap: config.IMPORT_DAILY_CAP, queue: "resume-import", failMsg: IMPORT_FAILED,
-    insert: async (c) => (await c.query<{ id: string }>(`INSERT INTO resume_imports (user_id, text) VALUES ($1, $2) RETURNING id`, [userId, text])).rows[0].id,
-  });
-}
+/** Structuring job: ONE LLM call, grounded; the fallback parser when it fails or finds nothing. The text is deleted after. */
+export const importJob = defineJob<{ text: string | null }>({
+  table: "resume_imports", queue: "resume-import", tag: "resume-import", cap: () => config.IMPORT_DAILY_CAP, failMsg: IMPORT_FAILED, claim: "text",
+  reapSet: `status = 'failed', text = NULL, error = '${IMPORT_FAILED.replaceAll("'", "''")}', error_detail = 'worker lost'`,
+  work: (job, id) => structure(job.text ?? "", id),
+});
 
-/** Worker job: ONE LLM call, grounded; the fallback parser when it fails or finds nothing. The text is deleted after. */
-export async function runImport(id: string): Promise<void> {
-  const [job] = await q<{ text: string | null }>(
-    `UPDATE resume_imports SET status = 'running', updated_at = now() WHERE id = $1 AND status = 'queued' RETURNING text`, [id]);
-  if (!job) return;
-  const text = job.text ?? "";
+/** Queue a structuring job for already-extracted text (the file itself is never stored), within the daily cap. */
+export const requestImport = (userId: string, text: string) =>
+  importJob.request(userId, async (c) => (await c.query<{ id: string }>(`INSERT INTO resume_imports (user_id, text) VALUES ($1, $2) RETURNING id`, [userId, text])).rows[0].id);
+
+async function structure(text: string, id: string) {
   const warnings: string[] = [];
   if (text.length > MAX_TEXT) warnings.push("Your resume is long: only its first part was read. Check the later sections.");
   let resume: Resume | null = null;
@@ -236,10 +234,6 @@ export async function runImport(id: string): Promise<void> {
   const parsed = ResumeSchema.safeParse(resume);
   if (!parsed.success) console.warn(`[resume-import] ${id}: draft failed validation`, parsed.error.issues[0]);
   if (!resume.experience.length) warnings.push("No work experience was found. Add it before saving.");
-  await q(
-    `UPDATE resume_imports SET status = $2, draft = $3, warnings = $4, text = NULL, error = $5, error_detail = $6, updated_at = now() WHERE id = $1`,
-    parsed.success
-      ? [id, "ready", JSON.stringify(parsed.data), warnings, null, null]
-      : [id, "failed", null, [], IMPORT_FAILED, JSON.stringify(parsed.error.issues[0]).slice(0, 2000)],
-  );
+  if (!parsed.success) return { status: "failed", text: null, warnings: [], error: IMPORT_FAILED, error_detail: JSON.stringify(parsed.error.issues[0]).slice(0, 2000) };
+  return { draft: JSON.stringify(parsed.data), warnings, text: null };
 }

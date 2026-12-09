@@ -1,13 +1,14 @@
 import { z } from "zod";
 import { config } from "@/lib/config";
 import { q } from "@/lib/db";
-import { cappedJob } from "@/lib/jobs";
+import { defineJob } from "@/lib/jobs";
 import { llmObject } from "@/lib/llm";
-import { introducedTerms, keywords, resumeAllText } from "@/lib/resume";
+import { keywords, resumeAllText } from "@/lib/resume";
 import { canonSkill, lexiconSkills, listingSkills, termPattern, type SkillTerm } from "@/lib/skills";
 import type { Resume, TailorResult } from "@/lib/types";
+import { introducedTerms } from "@/lib/grounding";
 
-export const TAILOR_FAILED = "Couldn't tailor your resume right now. Try again in a few minutes.";
+const TAILOR_FAILED = "Couldn't tailor your resume right now. Try again in a few minutes.";
 
 const TailorSchema = z.object({
   summaryLines: z.array(z.string()).nullable().optional(),
@@ -238,32 +239,19 @@ export async function tailorResume(resume: Resume, jobText: string): Promise<{ r
   return buildTailorResult(resume, jobText, output);
 }
 
-/** Worker job: one LLM call, guarded. A duplicate delivery (row no longer queued) is a no-op. */
-export async function runTailor(id: string): Promise<void> {
-  const [job] = await q<{ job_text: string; resume: Resume }>(
-    `UPDATE tailor_jobs SET status = 'running', updated_at = now() WHERE id = $1 AND status = 'queued' RETURNING job_text, resume`,
-    [id],
-  );
-  if (!job) return;
-  try {
+/** Tailoring job: one guarded LLM call over a snapshot of the job text + resume. */
+export const tailorJob = defineJob<{ job_text: string; resume: Resume }>({
+  table: "tailor_jobs", queue: "tailor", tag: "tailor", cap: () => config.TAILOR_DAILY_CAP, failMsg: TAILOR_FAILED, claim: "job_text, resume",
+  work: async (job, id) => {
     const { result, dropped } = await tailorResume(job.resume, job.job_text);
     console.log(`[tailor] ${id}: kept ${result.bullets.length} bullet rewrites${result.summary ? " + summary" : ""}, dropped ${dropped} unsafe`);
-    await q(`UPDATE tailor_jobs SET status = 'ready', result = $2, updated_at = now() WHERE id = $1`, [id, JSON.stringify(result)]);
-  } catch (e) {
-    console.error(`[tailor] ${id} failed:`, e);
-    await q(`UPDATE tailor_jobs SET status = 'failed', error = $2, error_detail = $3, updated_at = now() WHERE id = $1`, [
-      id, TAILOR_FAILED, (e instanceof Error ? e.message : String(e)).slice(0, 2000),
-    ]);
-  }
-}
+    return { result: JSON.stringify(result) };
+  },
+});
 
 /** Queue a tailoring job (snapshots job text + resume), within the per-user daily cap. */
-export function requestTailor(userId: string, input: { goalId: string | null; jobText: string; resume: Resume }): Promise<{ id: string } | "daily_limit"> {
-  return cappedJob({
-    userId, table: "tailor_jobs", cap: config.TAILOR_DAILY_CAP, queue: "tailor", failMsg: TAILOR_FAILED,
-    insert: async (c) => (await c.query<{ id: string }>(
-      `INSERT INTO tailor_jobs (user_id, goal_id, job_text, resume) VALUES ($1, $2, $3, $4) RETURNING id`,
-      [userId, input.goalId, input.jobText, JSON.stringify(input.resume)],
-    )).rows[0].id,
-  });
-}
+export const requestTailor = (userId: string, input: { goalId: string | null; jobText: string; resume: Resume }) =>
+  tailorJob.request(userId, async (c) => (await c.query<{ id: string }>(
+    `INSERT INTO tailor_jobs (user_id, goal_id, job_text, resume) VALUES ($1, $2, $3, $4) RETURNING id`,
+    [userId, input.goalId, input.jobText, JSON.stringify(input.resume)],
+  )).rows[0].id);

@@ -1,19 +1,19 @@
 import { z } from "zod";
 import { config } from "@/lib/config";
 import { q } from "@/lib/db";
-import { cappedJob } from "@/lib/jobs";
+import { defineJob } from "@/lib/jobs";
 import { llmObject } from "@/lib/llm";
-import { introducedTerms, resumeAllText } from "@/lib/resume";
+import { resumeAllText } from "@/lib/resume";
 import { recruiterSearchMatch } from "@/lib/resume-checks";
 import { applyTailor, tailorResume } from "@/lib/tailor";
 import type { ApplyPrepResult, Resume } from "@/lib/types";
+import { groundText, introducedTerms, PLACEHOLDER } from "@/lib/grounding";
 
 /**
  * Apply prep: a cover letter, screening answers and a tailored resume copy for one tracked application. The user
  * reviews them and applies on the employer's site; nothing is ever submitted for them.
  */
-export const PREP_FAILED = "Couldn't prepare this application right now. Try again in a few minutes.";
-export const PLACEHOLDER = "[add detail]";
+const PREP_FAILED = "Couldn't prepare this application right now. Try again in a few minutes.";
 
 const PrepSchema = z.object({
   coverLetter: z.string(),
@@ -62,20 +62,6 @@ export function prepPrompt(resume: Resume, jobText: string): string {
   );
 }
 
-// Letter words that aren't facts: allowed even though the resume doesn't contain them.
-const LETTER_WORDS = "Dear Hiring Manager Team Sincerely Regards Best Kind Thank Thanks Yours I I'm I've I'd My Hello Hi";
-
-/** Keep only sentences that introduce nothing outside the resume + listing (placeholders allowed). */
-export function groundText(text: string, reference: string): { text: string; dropped: number } {
-  const ref = `${reference}\n${LETTER_WORDS}`;
-  let dropped = 0;
-  const paras = text.split(/\n+/).map((p) => p.split(/(?<=[.!?])\s+/).filter((s) => {
-    const ok = !introducedTerms(s.replaceAll(PLACEHOLDER, ""), ref).length;
-    if (!ok) dropped++;
-    return ok;
-  }).join(" ").trim()).filter(Boolean);
-  return { text: paras.join("\n\n"), dropped };
-}
 
 /** The letter must carry the strongest result: if the model left out its numbers, add the bullet (verbatim) after the opening. */
 function withResult(letter: string, best: string | null): string {
@@ -118,27 +104,11 @@ export function buildPrep(resume: Resume, jobText: string, out: z.infer<typeof P
   return { coverLetter, answers: answers.slice(0, 6), dropped };
 }
 
-/** Queue prep for an application (snapshots job text + resume), within APPLY_PREP_DAILY_CAP. An active one is reused. */
-export async function requestPrep(userId: string, input: { applicationId: string; jobText: string; resume: Resume; applyUrl: string }): Promise<{ id: string } | "daily_limit"> {
-  const [active] = await q<{ id: string }>(
-    `SELECT id FROM apply_preps WHERE application_id = $1 AND user_id = $2 AND status IN ('queued', 'running')`, [input.applicationId, userId]);
-  if (active) return { id: active.id };
-  return cappedJob({
-    userId, table: "apply_preps", cap: config.APPLY_PREP_DAILY_CAP, queue: "apply-prep", failMsg: PREP_FAILED,
-    insert: async (c) => (await c.query<{ id: string }>(
-      `INSERT INTO apply_preps (user_id, application_id, job_text, resume, apply_url) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
-      [userId, input.applicationId, input.jobText, JSON.stringify(input.resume), input.applyUrl],
-    )).rows[0].id,
-  });
-}
-
-/** Worker job: one LLM call (letter + answers) + one tailoring call → a tailored resume copy linked to the application. */
-export async function runApplyPrep(id: string): Promise<void> {
-  const [job] = await q<{ user_id: string; application_id: string; job_text: string; resume: Resume; apply_url: string }>(
-    `UPDATE apply_preps SET status = 'running', updated_at = now() WHERE id = $1 AND status = 'queued'
-     RETURNING user_id, application_id, job_text, resume, apply_url`, [id]);
-  if (!job) return;
-  try {
+/** Apply prep job: one LLM call (letter + answers) + one tailoring call → a tailored resume copy linked to the application. */
+export const prepJob = defineJob<{ user_id: string; application_id: string; job_text: string; resume: Resume; apply_url: string }>({
+  table: "apply_preps", queue: "apply-prep", tag: "prep", cap: () => config.APPLY_PREP_DAILY_CAP, failMsg: PREP_FAILED,
+  claim: "user_id, application_id, job_text, resume, apply_url",
+  work: async (job, id) => {
     const [app] = await q<{ company: string; role: string }>(`SELECT company, role FROM applications WHERE id = $1 AND user_id = $2`, [job.application_id, job.user_id]);
     if (!app) throw new Error("application deleted");
     // Same number as /resume's "Recruiter search match" for this resume + job text.
@@ -160,10 +130,13 @@ export async function runApplyPrep(id: string): Promise<void> {
       ...(match.missing.length ? [`Not shown on your resume: ${match.missing.slice(0, 5).join(", ")}.`] : [])];
     const result: ApplyPrepResult = { fitScore: match.score, searchMatch: match, reasons, resumeVersionId, coverLetter, answers, applyUrl: job.apply_url };
     console.log(`[prep] ${id}: ${answers.length} answers, dropped ${dropped} ungrounded sentences, resume version ${resumeVersionId ?? "none"}`);
-    await q(`UPDATE apply_preps SET status = 'ready', result = $2, updated_at = now() WHERE id = $1`, [id, JSON.stringify(result)]);
-  } catch (e) {
-    console.error(`[prep] ${id} failed:`, e);
-    await q(`UPDATE apply_preps SET status = 'failed', error = $2, error_detail = $3, updated_at = now() WHERE id = $1`,
-      [id, PREP_FAILED, (e instanceof Error ? e.message : String(e)).slice(0, 2000)]);
-  }
-}
+    return { result: JSON.stringify(result) };
+  },
+});
+
+/** Queue prep for an application (snapshots job text + resume), within APPLY_PREP_DAILY_CAP. An active one is reused. */
+export const requestPrep = (userId: string, input: { applicationId: string; jobText: string; resume: Resume; applyUrl: string }) =>
+  prepJob.request(userId, async (c) => (await c.query<{ id: string }>(
+    `INSERT INTO apply_preps (user_id, application_id, job_text, resume, apply_url) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+    [userId, input.applicationId, input.jobText, JSON.stringify(input.resume), input.applyUrl],
+  )).rows[0].id, { where: "application_id = $2", params: [input.applicationId] });

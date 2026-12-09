@@ -1,14 +1,15 @@
 import { q, toVec } from "@/lib/db";
 import { config } from "@/lib/config";
 import { embed } from "@/lib/embed";
-import { cappedJob } from "@/lib/jobs";
+import type { PoolClient } from "pg";
+import { defineJob } from "@/lib/jobs";
 import { getResume, resumeText } from "@/lib/resume";
 import { canonSkill, listingSkills, resumeHas } from "@/lib/skills";
 import { getProfile } from "@/lib/profile";
 import type { CareerLevel, CareerProfile, Resume } from "@/lib/types";
 import { INDIA_COMPANIES, SOURCES, usable, type ListingIn, type SearchInput } from "./sources";
 
-export const SEARCH_FAILED = "Couldn't reach any job source right now. Try again in a few minutes.";
+const SEARCH_FAILED = "Couldn't reach any job source right now. Try again in a few minutes.";
 const MAX_PER_RUN = 300;
 
 // ---- filtering (sources without a query param return whole feeds): title relevance + location/region, before scoring ----
@@ -184,28 +185,22 @@ type SearchRow = SearchInput & { id: string; userId: string; sources: string[] }
 
 /** Queue a run (one active run per search: an active one is returned as is), within JOB_SEARCH_DAILY_CAP. */
 export async function requestJobSearch(userId: string, searchId: string): Promise<{ runId: string } | "daily_limit"> {
-  const active = async () => (await q<{ id: string }>(`SELECT id FROM job_search_runs WHERE search_id = $1 AND status IN ('queued', 'running')`, [searchId]))[0];
-  const existing = await active();
-  if (existing) return { runId: existing.id };
+  const active = { where: "search_id = $2", params: [searchId] };
+  const insert = async (c: PoolClient) => (await c.query<{ id: string }>(`INSERT INTO job_search_runs (user_id, search_id) VALUES ($1, $2) RETURNING id`, [userId, searchId])).rows[0].id;
   try {
-    const r = await cappedJob({
-      userId, table: "job_search_runs", cap: config.JOB_SEARCH_DAILY_CAP, queue: "job-search", failMsg: SEARCH_FAILED,
-      insert: async (c) => (await c.query<{ id: string }>(`INSERT INTO job_search_runs (user_id, search_id) VALUES ($1, $2) RETURNING id`, [userId, searchId])).rows[0].id,
-    });
+    const r = await searchJob.request(userId, insert, active);
     return r === "daily_limit" ? r : { runId: r.id };
   } catch (e) {
-    const raced = await active(); // unique index: a concurrent request won
+    const [raced] = await q<{ id: string }>(`SELECT id FROM job_search_runs WHERE search_id = $1 AND status IN ('queued', 'running')`, [searchId]); // unique index: a concurrent request won
     if (raced) return { runId: raced.id };
     throw e;
   }
 }
 
-/** Worker job: fetch every usable source, filter, dedupe, cache listings, score for the user. No LLM. */
-export async function runJobSearch(runId: string): Promise<void> {
-  const [run] = await q<{ search_id: string; user_id: string }>(
-    `UPDATE job_search_runs SET status = 'running', updated_at = now() WHERE id = $1 AND status = 'queued' RETURNING search_id, user_id`, [runId]);
-  if (!run) return;
-  try {
+/** Run job: fetch every usable source, filter, dedupe, cache listings, score for the user. No LLM. */
+export const searchJob = defineJob<{ search_id: string; user_id: string }>({
+  table: "job_search_runs", queue: "job-search", tag: "jobs", cap: () => config.JOB_SEARCH_DAILY_CAP, failMsg: SEARCH_FAILED, claim: "search_id, user_id",
+  work: async (run, runId) => {
     const [search] = await q<SearchRow>(
       `SELECT id, user_id AS "userId", query, location, remote, sources, companies FROM job_searches WHERE id = $1`, [run.search_id]);
     if (!search) throw new Error("search deleted");
@@ -233,14 +228,10 @@ export async function runJobSearch(runId: string): Promise<void> {
     const ids = await upsertListings(listings);
     const newCount = await scoreFor(run.user_id, search, ids, profile && { ...profile, region: (region ?? profile.region) as CareerProfile["region"] });
     await q(`UPDATE job_searches SET last_run_at = now(), new_count = $2 WHERE id = $1`, [search.id, newCount]);
-    await q(`UPDATE job_search_runs SET status = 'ready', counts = $2, updated_at = now() WHERE id = $1`, [runId, JSON.stringify({ ...counts, new: newCount })]);
     console.log(`[jobs] run ${runId}: ${JSON.stringify(counts)}, ${newCount} new`);
-  } catch (e) {
-    console.error(`[jobs] run ${runId} failed:`, e);
-    await q(`UPDATE job_search_runs SET status = 'failed', error = $2, error_detail = $3, updated_at = now() WHERE id = $1`,
-      [runId, SEARCH_FAILED, (e instanceof Error ? e.message : String(e)).slice(0, 2000)]);
-  }
-}
+    return { counts: JSON.stringify({ ...counts, new: newCount }) };
+  },
+});
 
 /** Upsert into the global cache (embedding new ones); returns the canonical listing id per dedupe key (oldest row). */
 export async function upsertListings(ls: ListingIn[]): Promise<string[]> {

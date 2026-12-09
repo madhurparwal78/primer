@@ -1,10 +1,11 @@
 import { describe, it, expect } from "vitest";
-import { introducedTerms, resumeAllText, resumeText } from "@/lib/resume";
+import { resumeAllText, resumeText } from "@/lib/resume";
 import { applyTailor, buildTailorResult } from "@/lib/tailor";
 import { finalizeQuestions, groundOutline, normalizeQuestions, requiredCategories } from "@/lib/interview";
 import { withQuestions } from "@/lib/feed";
 import type { FeedCandidate, FeedCard, InterviewQuestion } from "@/lib/types";
 import { RESUME } from "./resume.test";
+import { introducedTerms } from "@/lib/grounding";
 
 export const JOB = "Senior Backend Engineer\nWe build distributed systems in Python with Kafka and machine learning.\n" +
   "Required: Kubernetes, PostgreSQL, Go, Python.\nNice to have: Rust.";

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { interleave, interviewFirst, offRole, roleRelevant, withAnimations, withQuestions } from "@/lib/feed";
+import { interleave, interviewFirst, offRole, roleRelevant, SPECIALTIES, withAnimations, withQuestions } from "@/lib/feed";
 import { cosine, embed } from "@/lib/embed";
 import type { Animation, ContentType, FeedCandidate, FeedCard, InterviewQuestion } from "@/lib/types";
 
@@ -106,14 +106,24 @@ describe("role-relevance gate (job goals)", () => {
   const backend = { title: "Prepare for: Backend Engineer, Payments", job: "Backend Engineer, Payments\nBuild payment APIs in Go and PostgreSQL. Ledgers, idempotency, reconciliation. You will work with the frontend team." };
   const frontend = { title: "Prepare for: Frontend Developer", job: "Frontend Developer\nReact, TypeScript and CSS. Build accessible UI with React." };
 
-  it("drops items from a contradicting specialisation", () => {
-    expect(offRole("Front end interview preparation", backend)).toBe("frontend");
-    expect(offRole("LedgerSMB: open-source accounting software", backend)).toBe("accounting software");
-    expect(offRole("Android interview questions", backend)).toBe("mobile");
-    expect(offRole("Designing idempotent payment APIs", backend)).toBeNull();
-    expect(offRole("Back end interview questions", backend)).toBeNull(); // the role names it
-    expect(offRole("Front end interview preparation", frontend)).toBeNull();
-    expect(offRole("Back-end interview questions", frontend)).toBe("backend");
+  // One title per specialisation (each matches only its own entry).
+  const SAMPLE: Record<string, string> = {
+    frontend: "Front end interview preparation", backend: "Back-end interview questions", mobile: "Android interview questions",
+    "accounting software": "Open-source accounting software tour", "game development": "Unreal Engine basics", embedded: "Firmware basics",
+    "visual design": "Figma for beginners",
+  };
+  const neutral = { title: "Prepare for: Data Engineer", job: "Data Engineer\nBuild batch pipelines in Python and SQL." };
+
+  it("every specialisation contradicts a role unless the role names it (title, or twice in the job text)", () => {
+    expect(Object.keys(SAMPLE).sort()).toEqual(SPECIALTIES.map(([name]) => name).sort());
+    for (const [name, title] of Object.entries(SAMPLE)) {
+      expect(offRole(title, neutral), title).toBe(name);
+      expect(offRole(title, { ...neutral, title: `Prepare for: ${title}` }), title).toBeNull();
+      expect(offRole(title, { ...neutral, job: `${neutral.job}\nYou will work with the ${title} team.` }), title).toBe(name); // mentioned once
+      expect(offRole(title, { ...neutral, job: `${neutral.job}\n${title}.\nMore ${title}.` }), title).toBeNull();
+    }
+    expect(offRole("Designing idempotent payment APIs", backend)).toBeNull(); // no specialisation at all
+    expect(offRole("Front end interview preparation", backend)).toBe("frontend"); // backend job says "frontend team" once
   });
 
   it("drops non-curated items far from the job description (embedding similarity)", async () => {
@@ -122,7 +132,7 @@ describe("role-relevance gate (job goals)", () => {
     expect(roleRelevant({ title: "Payment APIs: idempotency keys", curated: false, jdSim: sim(near) }, backend)).toBe(true);
     expect(roleRelevant({ title: "Medieval tapestry weaving", curated: false, jdSim: sim(far) }, backend)).toBe(false);
     expect(roleRelevant({ title: "system-design-primer: Caching", curated: true, jdSim: sim(far) }, backend)).toBe(true); // bare titles
-    expect(roleRelevant({ title: "LedgerSMB: accounting software", curated: true, jdSim: 0.9 }, backend)).toBe(false);
+    expect(roleRelevant({ title: SAMPLE["accounting software"], curated: true, jdSim: 0.9 }, backend)).toBe(false); // off-role beats similarity
     expect(roleRelevant({ title: "Front end interview preparation", curated: true, jdSim: null }, backend)).toBe(false);
   });
 });

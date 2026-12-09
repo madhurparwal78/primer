@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { config } from "@/lib/config";
 import { q } from "@/lib/db";
-import { cappedJob } from "@/lib/jobs";
+import { defineJob } from "@/lib/jobs";
 import { llmObject } from "@/lib/llm";
 import { MCQ_RULES, groundedQuiz, nameTheSource } from "@/lib/rag";
 
@@ -53,23 +53,13 @@ export function groundGenerated(items: Src[], out: z.infer<typeof GenSchema>) {
   });
 }
 
-/** Queue a top-up for a goal the caller owns, within QUESTION_GEN_DAILY_CAP. */
-export function requestQuestionGen(userId: string, goalId: string): Promise<{ id: string } | "daily_limit"> {
-  return cappedJob({
-    userId, table: "question_gens", cap: config.QUESTION_GEN_DAILY_CAP, queue: "question-gen", failMsg: GEN_FAILED,
-    insert: async (c) => (await c.query<{ id: string }>(`INSERT INTO question_gens (user_id, goal_id) VALUES ($1, $2) RETURNING id`, [userId, goalId])).rows[0].id,
-  });
-}
-
-/** Worker job: one LLM call over up to 10 of the goal's best items that have no quiz yet; grounded ones are stored. */
-export async function runQuestionGen(id: string): Promise<void> {
-  const [job] = await q<{ goal_id: string; kind: string }>(
-    `UPDATE question_gens qg SET status = 'running', updated_at = now() FROM goals g
-      WHERE qg.id = $1 AND qg.status = 'queued' AND g.id = qg.goal_id RETURNING qg.goal_id, g.kind`, [id]);
-  if (!job) return;
-  try {
+/** MCQ top-up job: one LLM call over up to 10 of the goal's best items that have no quiz yet; grounded ones are stored. */
+export const questionGenJob = defineJob<{ goal_id: string }>({
+  table: "question_gens", queue: "question-gen", tag: "questions", cap: () => config.QUESTION_GEN_DAILY_CAP, failMsg: GEN_FAILED, claim: "goal_id",
+  work: async (job, id) => {
+    const [{ kind }] = await q<{ kind: string }>(`SELECT kind FROM goals WHERE id = $1`, [job.goal_id]);
     // Job/interview goals: CS fundamentals and DSA items first (topic or title), as concept questions.
-    const hiring = job.kind !== "learn";
+    const hiring = kind !== "learn";
     const items = await q<Src & { fundamentals: boolean }>(
       `SELECT ci.id, ci.title, concat_ws(' ', ci.summary, array_to_string(ci.key_points, ' ')) AS text,
               ($3 AND (coalesce(gi.topic, '') ~* $4 OR ci.title ~* $4)) AS fundamentals
@@ -92,10 +82,10 @@ export async function runQuestionGen(id: string): Promise<void> {
       added = quizzes.length;
     }
     console.log(`[questions] ${id}: ${added}/${items.length} grounded MCQs added`);
-    await q(`UPDATE question_gens SET status = 'ready', added = $2, updated_at = now() WHERE id = $1`, [id, added]);
-  } catch (e) {
-    console.error(`[questions] ${id} failed:`, e);
-    await q(`UPDATE question_gens SET status = 'failed', error = $2, error_detail = $3, updated_at = now() WHERE id = $1`,
-      [id, GEN_FAILED, (e instanceof Error ? e.message : String(e)).slice(0, 2000)]);
-  }
-}
+    return { added };
+  },
+});
+
+/** Queue a top-up for a goal the caller owns, within QUESTION_GEN_DAILY_CAP. */
+export const requestQuestionGen = (userId: string, goalId: string) =>
+  questionGenJob.request(userId, async (c) => (await c.query<{ id: string }>(`INSERT INTO question_gens (user_id, goal_id) VALUES ($1, $2) RETURNING id`, [userId, goalId])).rows[0].id);

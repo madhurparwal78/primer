@@ -6,7 +6,7 @@ import { q, pool } from "@/lib/db";
 import { getAuth } from "@/lib/auth";
 import { wipeUser } from "@/lib/storage";
 import { stopBoss } from "@/lib/research/enqueue";
-import { runPlatformImport, runRewrite } from "@/lib/platform-profiles";
+import { platformImportJob, rewriteJob } from "@/lib/platform-profiles";
 import { GET as getProfile, PUT as putProfile } from "@/app/api/platform-profiles/[platform]/route";
 import { POST as importPost } from "@/app/api/platform-profiles/[platform]/import/route";
 import { GET as importGet } from "@/app/api/platform-profiles/[platform]/import/[id]/route";
@@ -84,7 +84,7 @@ describe("platform profiles", () => {
     const text = "Backend Engineer with Go and Kafka experience\nPune, Maharashtra\nThings I use daily:\n- Go\n- Kafka\nNotice Period: 15 Days";
     const { id } = await (await upload(A, "naukri", text)).json();
     await expect((await importGet(get(A), ctx("naukri", id))).json()).resolves.toMatchObject({ status: "queued" });
-    await runPlatformImport(id);
+    await platformImportJob.process(id);
     const body = await (await importGet(get(A), ctx("naukri", id))).json();
     expect(body.status).toBe("ready");
     expect(body.draft).toMatchObject({ headline: "Backend Engineer with Go and Kafka experience", location: "Pune, Maharashtra", extras: { noticePeriod: "15 Days" } });
@@ -112,7 +112,7 @@ describe("platform profiles", () => {
     expect(res.status).toBe(202);
     const { id } = await res.json();
     await expect((await rewritePost(json(A, "POST", {}), ctx("linkedin"))).json()).resolves.toEqual({ id }); // active one reused
-    await runRewrite(id);
+    await rewriteJob.process(id);
     const body = await (await rewriteGet(get(A, `http://x?id=${id}`), ctx("linkedin"))).json();
     expect(body.status).toBe("ready");
     const r = body.result;
@@ -131,7 +131,7 @@ describe("platform profiles", () => {
     try {
       await putProfile(json(A, "PUT", PROFILE), ctx("naukri"));
       const first = await (await rewritePost(json(A, "POST", {}), ctx("naukri"))).json();
-      await runRewrite(first.id);
+      await rewriteJob.process(first.id);
       const over = await rewritePost(json(A, "POST", {}), ctx("naukri"));
       expect([over.status, (await over.json()).code]).toEqual([429, "daily_limit"]);
       const n = await (await rewriteGet(get(A), ctx("naukri"))).json();

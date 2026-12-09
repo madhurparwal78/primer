@@ -1,3 +1,4 @@
+import { jobView } from "@/lib/jobs";
 import { z } from "zod";
 import { q } from "@/lib/db";
 import { config } from "@/lib/config";
@@ -44,5 +45,5 @@ export const GET = authed(async (user, req, { params }: Ctx) => {
     `SELECT id, status, error, result FROM platform_profile_rewrites WHERE user_id = $1 AND platform = $2 AND ($3::uuid IS NULL OR id = $3)
       ORDER BY created_at DESC LIMIT 1`, [user.id, platform, id]);
   if (!row) return id ? notFound() : Response.json({ status: null });
-  return Response.json({ id: row.id, status: row.status, ...(row.error ? { error: row.error } : {}), ...(row.result ? { result: row.result } : {}) });
+  return Response.json({ id: row.id, ...jobView(row, "result") });
 });

@@ -22,16 +22,18 @@ export function lessonSlot(c: FeedCandidate): number {
 // ---- role relevance for job/interview goals ----
 // Specialisations that contradict a role unless the role names them: in its title, or at least twice in the job text (a
 // backend posting that says "work with the frontend team" once is still a backend role). Matched on item titles only.
-const SPECIALTIES: [string, RegExp][] = [
+// Domain data: one entry per role family, written as the family's own words plus its defining tools; extend it here.
+export const SPECIALTIES: [string, RegExp][] = [
   ["frontend", /\b(front[- ]?end|css|html5?|react(?:\.?js)?|angular(?:js)?|vue(?:\.?js)?|web design|ui developer)\b/gi],
   ["backend", /\b(back[- ]?end|server[- ]side)\b/gi],
   ["mobile", /\b(android|ios|swiftui|kotlin|flutter|react native|mobile app\w*)\b/gi],
-  ["accounting software", /\b(ledgersmb|gnucash|quickbooks|tally(?:\s?erp)?|bookkeeping|accounting software|odoo|erp)\b/gi],
+  ["accounting software", /\b(accounting (?:software|package|system)s?|bookkeeping|quickbooks|tally(?:\s?erp)?|erp)\b/gi],
   ["game development", /\b(unity3d|unity (?:game|engine)|unreal engine|game develop\w*|godot)\b/gi],
   ["embedded", /\b(embedded|firmware|microcontrollers?|arduino|fpga|verilog)\b/gi],
   ["visual design", /\b(figma|photoshop|illustrator|graphic design)\b/gi],
 ];
-// ponytail: fixed cosine floor vs the goal's JD embedding (MiniLM); tune per model if good items get dropped.
+// ponytail: fixed cosine floor vs the goal's JD embedding (MiniLM: unrelated texts score ~0-0.15, same-field ones > 0.3);
+// tune per model if good items get dropped.
 export const ROLE_MIN_SIM = 0.2;
 
 /** The specialisation an item's title belongs to that this role (title + job text) doesn't, else null. Pure. */

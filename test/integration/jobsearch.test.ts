@@ -11,8 +11,8 @@ import { getAuth } from "@/lib/auth";
 import { saveResume } from "@/lib/resume";
 import { wipeUser } from "@/lib/storage";
 import { stopBoss } from "@/lib/research/enqueue";
-import { dailyJobSearches, runJobSearch } from "@/lib/jobsearch/search";
-import { runApplyPrep } from "@/lib/jobsearch/prep";
+import { dailyJobSearches, searchJob } from "@/lib/jobsearch/search";
+import { prepJob } from "@/lib/jobsearch/prep";
 import { GET as sourcesGet } from "@/app/api/job-sources/route";
 import { GET as searchesGet, POST as searchesPost } from "@/app/api/job-searches/route";
 import { PATCH as searchPatch, DELETE as searchDelete } from "@/app/api/job-searches/[id]/route";
@@ -100,7 +100,7 @@ describe("job sources + searches", () => {
     const { runId } = await r1.json();
     expect((await (await runPost(send(A.cookie), ctx("id", search.id))).json()).runId).toBe(runId);
     expect((await (await resultsGet(get(A.cookie), ctx("id", search.id))).json()).running).toBe(true);
-    await runJobSearch(runId);
+    await searchJob.process(runId);
     const [run] = await q<{ status: string; counts: Record<string, number> }>(`SELECT status, counts FROM job_search_runs WHERE id = $1`, [runId]);
     expect(run.status).toBe("ready");
     expect(run.counts).toMatchObject({ ashby: 2, remotive: 3, remoteok: 3 });
@@ -123,7 +123,7 @@ describe("job sources + searches", () => {
   it("a rerun finds nothing new; cached sources aren't refetched", async () => {
     const before = calls.length;
     const { runId } = await (await runPost(send(A.cookie), ctx("id", search.id))).json();
-    await runJobSearch(runId);
+    await searchJob.process(runId);
     expect(calls.length).toBe(before);
     expect((await (await searchesGet(get(A.cookie))).json()).searches[0].newCount).toBe(0);
   });
@@ -165,7 +165,7 @@ describe("save → tracker → prep → mark applied", () => {
     const { id } = await res.json();
     expect((await (await prepPost(send(A.cookie), ctx("id", applicationId))).json()).id).toBe(id); // active one reused
     expect((await (await prepGet(get(A.cookie), ctx("id", applicationId))).json()).status).toBe("queued");
-    await runApplyPrep(id);
+    await prepJob.process(id);
     const body = await (await prepGet(get(A.cookie), ctx("id", applicationId))).json();
     expect(body.status).toBe("ready");
     const r: ApplyPrepResult = body.result;
@@ -185,7 +185,7 @@ describe("save → tracker → prep → mark applied", () => {
   it("prep is capped per user per day", async () => {
     const second = await prepPost(send(A.cookie), ctx("id", applicationId));
     expect(second.status).toBe(202);
-    await runApplyPrep((await second.json()).id);
+    await prepJob.process((await second.json()).id);
     const third = await prepPost(send(A.cookie), ctx("id", applicationId));
     expect(third.status).toBe(429);
     expect((await third.json()).code).toBe("daily_limit");
@@ -209,7 +209,7 @@ describe("daily job + caps + no submission", () => {
     expect(await q(`SELECT 1 FROM job_listings WHERE id = $1`, [old.id])).toHaveLength(0);
     const [run] = await q<{ id: string }>(`SELECT id FROM job_search_runs WHERE search_id = $1 AND status = 'queued'`, [search.id]);
     expect(run).toBeTruthy();
-    await runJobSearch(run.id);
+    await searchJob.process(run.id);
   });
 
   it("search runs are capped per user per day", async () => {

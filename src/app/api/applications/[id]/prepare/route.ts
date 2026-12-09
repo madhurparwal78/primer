@@ -1,10 +1,10 @@
+import { jobView } from "@/lib/jobs";
 import { z } from "zod";
-import { q } from "@/lib/db";
+import { pool, q } from "@/lib/db";
 import { config } from "@/lib/config";
 import { apiError, authed, notFound } from "@/lib/http";
 import { getResume } from "@/lib/resume";
 import { requestPrep } from "@/lib/jobsearch/prep";
-import { pool } from "@/lib/db";
 import { logEvents } from "@/lib/applications";
 import type { ApplyPrepResult } from "@/lib/types";
 
@@ -37,5 +37,5 @@ export const GET = authed(async (user, _req, { params }: Ctx) => {
   const [row] = await q<{ status: string; error: string | null; result: ApplyPrepResult | null }>(
     `SELECT status, error, result FROM apply_preps WHERE application_id = $1 AND user_id = $2 ORDER BY created_at DESC LIMIT 1`, [id, user.id]);
   if (!row) return Response.json({ status: "none" });
-  return Response.json({ status: row.status, ...(row.error ? { error: row.error } : {}), ...(row.result ? { result: row.result } : {}) });
+  return Response.json(jobView(row, "result"));
 });

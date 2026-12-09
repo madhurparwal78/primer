@@ -6,7 +6,7 @@ import { getAuth } from "@/lib/auth";
 import { saveResume } from "@/lib/resume";
 import { wipeUser } from "@/lib/storage";
 import { stopBoss } from "@/lib/research/enqueue";
-import { runQuestionGen } from "@/lib/question-gen";
+import { questionGenJob } from "@/lib/question-gen";
 import { GET as testsGet, POST as testsPost } from "@/app/api/tests/route";
 import { GET as testGet } from "@/app/api/tests/[id]/route";
 import { POST as submitRoute } from "@/app/api/tests/[id]/submit/route";
@@ -166,7 +166,7 @@ describe("tests", () => {
     const res = await genPost(send(A.cookie, {}), ctx(learnGoal));
     expect(res.status).toBe(202);
     const { id } = await res.json();
-    await runQuestionGen(id);
+    await questionGenJob.process(id);
     const status = await (await genGet(get(A.cookie), ctx(learnGoal))).json();
     expect(status).toMatchObject({ status: "ready", added: 1 }); // 2 quiz-less items; the mock's last answer is ungrounded
     const [{ n }] = await q<{ n: number }>(

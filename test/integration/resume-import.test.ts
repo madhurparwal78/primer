@@ -4,7 +4,7 @@ import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { PgBoss } from "pg-boss";
 import { q, pool } from "@/lib/db";
 import { getAuth } from "@/lib/auth";
-import { runImport } from "@/lib/resume-import";
+import { importJob } from "@/lib/resume-import";
 import { wipeUser } from "@/lib/storage";
 import { stopBoss } from "@/lib/research/enqueue";
 import { POST as importRoute } from "@/app/api/resume/import/route";
@@ -55,7 +55,7 @@ describe("resume import", () => {
       expect(res.status).toBe(202);
       const { id } = await res.json();
       expect((await (await importGet(new Request("http://x", { headers: { cookie: A.cookie } }), ctx(id))).json()).status).toBe("queued");
-      await runImport(id);
+      await importJob.process(id);
       const body = await (await importGet(new Request("http://x", { headers: { cookie: A.cookie } }), ctx(id))).json();
       expect(body.status).toBe("ready");
       expect(body.draft).toMatchObject({ name: "Sam Rivera", email: "sam@example.com", skills: ["Go", "PostgreSQL", "Docker", "Python"] });
@@ -75,7 +75,7 @@ describe("resume import", () => {
     const llm = await import("@/lib/llm");
     const spy = vi.spyOn(llm, "llmObject").mockRejectedValueOnce(new Error("model down"));
     const { id } = await (await upload(A.cookie, fx("resume.txt"), "resume.txt")).json();
-    await runImport(id);
+    await importJob.process(id);
     const body = await (await importGet(new Request("http://x", { headers: { cookie: A.cookie } }), ctx(id))).json();
     expect(body.draft.experience[0]).toMatchObject({ company: "Parcelly", start: "2022", end: "Present" });
     expect(body.warnings.join(" ")).toMatch(/simple parser/);

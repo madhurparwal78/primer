@@ -7,7 +7,7 @@ import { q, pool } from "@/lib/db";
 import { getAuth } from "@/lib/auth";
 import { saveResume } from "@/lib/resume";
 import { runResearch } from "@/lib/research/pipeline";
-import { runTailor } from "@/lib/tailor";
+import { tailorJob } from "@/lib/tailor";
 import { questionSources } from "@/lib/interview";
 import { wipeUser } from "@/lib/storage";
 import { stopBoss } from "@/lib/research/enqueue";
@@ -149,7 +149,7 @@ describe("resume tailoring", () => {
   });
 
   it("worker: fabricated rewrite (Kubernetes, 40%) dropped, grounded kept, gaps listed", async () => {
-    await runTailor(tailorId);
+    await tailorJob.process(tailorId);
     const body = await (await tailorGet(get(A.cookie), ctx(tailorId))).json();
     expect(body.status).toBe("ready");
     result = body.result;

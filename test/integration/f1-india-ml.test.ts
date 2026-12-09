@@ -7,9 +7,9 @@ import { saveResume } from "@/lib/resume";
 import { saveProfile } from "@/lib/profile";
 import { wipeUser } from "@/lib/storage";
 import { stopBoss } from "@/lib/research/enqueue";
-import { runJobSearch } from "@/lib/jobsearch/search";
+import { searchJob } from "@/lib/jobsearch/search";
 import { INDIA_COMPANIES } from "@/lib/jobsearch/sources";
-import { runTailor } from "@/lib/tailor";
+import { tailorJob } from "@/lib/tailor";
 import { POST as searchesPost } from "@/app/api/job-searches/route";
 import { POST as runPost } from "@/app/api/job-searches/[id]/run/route";
 import { GET as resultsGet } from "@/app/api/job-searches/[id]/results/route";
@@ -80,7 +80,7 @@ describe("India ML job search", () => {
     const { search } = await res.json();
     expect(search.sources).toEqual(expect.arrayContaining(["himalayas", "jobicy"]));
     const { runId } = await (await runPost(send(A.cookie), ctx("id", search.id))).json();
-    await runJobSearch(runId);
+    await searchJob.process(runId);
     const [run] = await q<{ status: string; counts: Record<string, number> }>(`SELECT status, counts FROM job_search_runs WHERE id = $1`, [runId]);
     expect(run.status).toBe("ready");
     for (const c of INDIA_COMPANIES) expect(urls.some((u) => u.includes(`/${c.slug}`)), c.slug).toBe(true);
@@ -96,7 +96,7 @@ describe("tailor results survive a reload", () => {
   it("GET lists recent tailorings; ?latest=1 returns the newest in full; apply reports the saved copy's score", async () => {
     expect(await (await tailorList(get(A.cookie, "http://localhost:3000/x?latest=1"))).json()).toEqual({ job: null });
     const { id } = await (await tailorPost(send(A.cookie, { jobText: JD }))).json();
-    await runTailor(id);
+    await tailorJob.process(id);
     const { jobs } = await (await tailorList(get(A.cookie))).json();
     expect(jobs).toHaveLength(1);
     expect(jobs[0]).toMatchObject({ id, status: "ready", title: "Machine Learning Engineer", goalId: null });

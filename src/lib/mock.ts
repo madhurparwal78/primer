@@ -1,17 +1,17 @@
 import { z } from "zod";
 import { pool, q } from "@/lib/db";
-import { cappedJob } from "@/lib/jobs";
+import { config } from "@/lib/config";
+import { defineJob } from "@/lib/jobs";
 import { llmObject } from "@/lib/llm";
 import { getResume, resumeAllText } from "@/lib/resume";
-import { groundText, PLACEHOLDER } from "@/lib/jobsearch/prep";
 import { listStories, coverageOf } from "@/lib/stories";
 import { getProfile } from "@/lib/profile";
 import { getBlueprint } from "@/lib/blueprints";
 import type { Competency, MockRoundType, MockSession, MockTurn, QuestionCategory, Rubric, Story } from "@/lib/types";
+import { groundText, PLACEHOLDER } from "@/lib/grounding";
 
 /** Rubric-scored mock interviews (text). The worker scores each answer; one follow-up per turn. PRIVATE per user. */
-export const MOCK_DAILY_CAP = Number(process.env.MOCK_DAILY_CAP ?? 30);
-export const SCORE_FAILED = "Couldn't score that answer right now. Send it again in a minute.";
+const SCORE_FAILED = "Couldn't score that answer right now. Send it again in a minute.";
 export const ROUND_TYPES = ["behavioral", "technical", "system_design", "hr", "product", "sales", "case"] as const;
 /** Rubric storage slots: every round's five dimensions are stored positionally in these keys; `dimensions` names them. */
 const DIMS = ["structure", "specifics", "metrics", "relevance", "communication"] as const;
@@ -241,7 +241,7 @@ export async function listMocks(userId: string, goalId: string | null): Promise<
 
 class Busy extends Error {}
 
-/** Store an answer and queue its scoring (within MOCK_DAILY_CAP scored answers per 24 h). */
+/** Store an answer and queue its scoring (within config.MOCK_DAILY_CAP scored answers per 24 h). */
 export async function submitAnswer(userId: string, id: string, b: z.infer<typeof AnswerBody>):
   Promise<{ id: string } | "not_found" | "done" | "bad_turn" | "no_follow_up" | "already_answered" | "busy" | "daily_limit"> {
   const s = await getMock(userId, id);
@@ -253,10 +253,7 @@ export async function submitAnswer(userId: string, id: string, b: z.infer<typeof
   if (b.isFollowUp ? t.followUpScore : t.score) return "already_answered";
   const patch = b.isFollowUp ? { followUpAnswer: b.answer, scoring: true } : { answer: b.answer, scoring: true };
   try {
-    return await cappedJob({
-      // ponytail: cast because cappedJob's table union lives in jobs.ts (not B2's file); widen it there when convenient.
-      userId, table: "mock_scorings" as "tailor_jobs", cap: MOCK_DAILY_CAP, queue: "mock-score", failMsg: SCORE_FAILED,
-      insert: async (c) => {
+    return await scoreJob.request(userId, async (c) => {
         const { rowCount } = await c.query(
           `UPDATE mock_sessions SET turns = jsonb_set(turns, ARRAY[$3::text], ((turns->$3::int) - 'error') || $4::jsonb), updated_at = now()
             WHERE id = $1 AND user_id = $2 AND status = 'active' AND NOT EXISTS (
@@ -266,7 +263,6 @@ export async function submitAnswer(userId: string, id: string, b: z.infer<typeof
         if (!rowCount) throw new Busy();
         return (await c.query<{ id: string }>(
           `INSERT INTO mock_scorings (user_id, session_id, turn, is_follow_up) VALUES ($1, $2, $3, $4) RETURNING id`, [userId, id, b.turn, b.isFollowUp])).rows[0].id;
-      },
     });
   } catch (e) {
     if (e instanceof Busy) return "busy";
@@ -354,12 +350,12 @@ export function buildRubric(out: ScoreOut, reference: string, allowFollowUp: boo
 
 const storyText = (s: Story) => [s.title, s.situation, s.task, s.action, s.result, ...s.metrics].join("\n");
 
-/** Worker job: score one answer; a primary answer may get a follow-up; primary scores feed topic mastery. */
-export async function runMockScore(id: string): Promise<void> {
-  const [job] = await q<{ user_id: string; session_id: string; turn: number; is_follow_up: boolean }>(
-    `UPDATE mock_scorings SET status = 'running', updated_at = now() WHERE id = $1 AND status = 'queued' RETURNING user_id, session_id, turn, is_follow_up`, [id]);
-  if (!job) return;
-  try {
+type ScoringRow = { user_id: string; session_id: string; turn: number; is_follow_up: boolean };
+/** Scoring job: score one answer; a primary answer may get a follow-up; primary scores feed topic mastery. */
+export const scoreJob = defineJob<ScoringRow>({
+  table: "mock_scorings", queue: "mock-score", tag: "mock", cap: () => config.MOCK_DAILY_CAP, failMsg: SCORE_FAILED, claim: "user_id, session_id, turn, is_follow_up",
+  onFail: (job) => patchTurn(job.session_id, job.turn, { scoring: false, error: SCORE_FAILED }),
+  work: async (job, id) => {
     const s = await getMock(job.user_id, job.session_id);
     const t = s?.turns[job.turn];
     const answer = job.is_follow_up ? t?.followUpAnswer : t?.answer;
@@ -377,14 +373,9 @@ export async function runMockScore(id: string): Promise<void> {
         [job.user_id, s.goalId, t.questionId, rubric.total >= 70 ? "confident" : "practice_again"]);
     }
     console.log(`[mock] ${id}: total ${rubric.total}, follow-up ${followUp ? "yes" : "no"}, dropped ${dropped} ungrounded sentences`);
-    await q(`UPDATE mock_scorings SET status = 'ready', updated_at = now() WHERE id = $1`, [id]);
-  } catch (e) {
-    console.error(`[mock] ${id} failed:`, e);
-    await patchTurn(job.session_id, job.turn, { scoring: false, error: SCORE_FAILED }).catch(() => {});
-    await q(`UPDATE mock_scorings SET status = 'failed', error = $2, error_detail = $3, updated_at = now() WHERE id = $1`,
-      [id, SCORE_FAILED, (e instanceof Error ? e.message : String(e)).slice(0, 2000)]);
-  }
-}
+    return {};
+  },
+});
 
 const norm = (x: string) => x.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 const wordSet = (x: string) => new Set(norm(x).split(" ").filter((w) => w.length > 2));

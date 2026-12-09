@@ -10,7 +10,7 @@ import { saveProfile } from "@/lib/profile";
 import { runResearch } from "@/lib/research/pipeline";
 import { getBoss, stopBoss } from "@/lib/research/enqueue";
 import { createTest, submitTest } from "@/lib/tests";
-import { requestQuestionGen, runQuestionGen } from "@/lib/question-gen";
+import { requestQuestionGen, questionGenJob } from "@/lib/question-gen";
 import { llmGate, llmLane } from "@/lib/llm";
 import { POST as generateRoute } from "@/app/api/goals/[id]/questions/generate/route";
 import { config } from "@/lib/config";
@@ -99,7 +99,7 @@ describe("question-gen queue", () => {
     const res = await generateRoute(new Request("http://t", { method: "POST" }), { params: Promise.resolve({ id: g.id }) });
     expect(res.status).toBe(202);
     const { id } = await res.json();
-    await runQuestionGen(id);
+    await questionGenJob.process(id);
     expect((await q<{ status: string }>(`SELECT status FROM question_gens WHERE id = $1`, [id]))[0].status).toBe("ready");
   });
 

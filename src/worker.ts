@@ -1,5 +1,5 @@
 import { q } from "@/lib/db";
-import { getBoss, INTERACTIVE_QUEUES, REAP_STALE_JOBS_SQL, REAP_STALE_RUNS_SQL } from "@/lib/research/enqueue";
+import { getBoss, INTERACTIVE_QUEUES, REAP_STALE_DEEPDIVES_SQL, REAP_STALE_RUNS_SQL } from "@/lib/research/enqueue";
 import { llmLane } from "@/lib/llm";
 import { runResearch } from "@/lib/research/pipeline";
 import { runInterviewQuestions } from "@/lib/research/questions-job";
@@ -10,15 +10,8 @@ import { runDeepDive } from "@/lib/research/deepdive-job";
 import { collectGarbage, sweepMedia } from "@/lib/storage";
 import { embed } from "@/lib/embed";
 import { rerankScores } from "@/lib/rerank";
-import { runTailor } from "@/lib/tailor";
-import { runImport } from "@/lib/resume-import";
-import { dailyJobSearches, runJobSearch } from "@/lib/jobsearch/search";
-import { runApplyPrep } from "@/lib/jobsearch/prep";
-import { runQuestionGen } from "@/lib/question-gen";
-import { runStoryDraft } from "@/lib/stories";
-import { runMockScore } from "@/lib/mock";
-import { runBrief } from "@/lib/brief";
-import { runPlatformImport, runRewrite } from "@/lib/platform-profiles";
+import { dailyJobSearches } from "@/lib/jobsearch/search";
+import { USER_JOBS } from "@/lib/user-jobs";
 
 const boss = await getBoss();
 // WORKER_ROLE: render = only the sidecar queue (no LLM, no research; e.g. in Docker next to the animator); llm = everything
@@ -26,7 +19,8 @@ const boss = await getBoss();
 const role = config.WORKER_ROLE;
 const reap = async (startup = false) => {
   await q(REAP_STALE_RUNS_SQL);
-  for (const sql of REAP_STALE_JOBS_SQL) await q(sql);
+  await q(REAP_STALE_DEEPDIVES_SQL);
+  for (const j of USER_JOBS) await q(j.reapSql);
   console.log(`[worker] requeued ${await requeueStaleVideos(startup && role !== "llm")} stale video job(s)`);
 };
 await reap(true);
@@ -38,17 +32,11 @@ if (role !== "render") {
   await boss.work<{ runId: string }>("research", async ([job]) => runResearch(job.data.runId));
   await boss.work<{ animationId: string }>("animate", async ([job]) => writeAnimation(job.data.animationId));
   await boss.work<{ itemId: string }>("deepdive", async ([job]) => runDeepDive(job.data.itemId));
-  await boss.work<{ id: string }>("job-search", async ([job]) => runJobSearch(job.data.id));
-  await interactive<{ id: string }>("tailor", (d) => runTailor(d.id));
-  await interactive<{ id: string }>("resume-import", (d) => runImport(d.id));
-  await interactive<{ id: string }>("apply-prep", (d) => runApplyPrep(d.id));
-  await interactive<{ id: string }>("question-gen", (d) => runQuestionGen(d.id));
   await interactive<{ goalId: string }>("interview-questions", (d) => runInterviewQuestions(d.goalId));
-  await interactive<{ id: string }>("story-draft", (d) => runStoryDraft(d.id));
-  await interactive<{ id: string }>("mock-score", (d) => runMockScore(d.id));
-  await interactive<{ id: string }>("company-brief", (d) => runBrief(d.id));
-  await interactive<{ id: string }>("platform-import", (d) => runPlatformImport(d.id));
-  await interactive<{ id: string }>("profile-rewrite", (d) => runRewrite(d.id));
+  for (const j of USER_JOBS) {
+    if ((INTERACTIVE_QUEUES as readonly string[]).includes(j.queue)) await interactive<{ id: string }>(j.queue as (typeof INTERACTIVE_QUEUES)[number], (d) => j.process(d.id));
+    else await boss.work<{ id: string }>(j.queue, async ([job]) => j.process(job.data.id));
+  }
   await boss.work("job-search-daily", async () => dailyJobSearches()); // reruns daily searches, purges 45-day-old listings
   await boss.work("curated-sync", async () => syncCurated());
   await boss.work("media-gc", async () => { await sweepMedia(); }); // the app's media mount is read-only
