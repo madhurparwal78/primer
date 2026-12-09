@@ -14,13 +14,14 @@ import { fetchWikipedia } from "@/lib/connectors/wikipedia";
 import {
   REL, terms, topicText, lexicalMatch, isRelevant, normalizeQuality, normalizeLevel, extractiveSummary, groundedQuiz, groundedSummary, groundedPoints, groundedFlow, fallbackCard, oneLine, fanOut, mmr, cleanTopicName,
   normalizeRole, cleanObjectives, isResearchyTopic, sourceBoost, cleanSourceText, gateCard, stripEmoji, humanSources, cleanTitle,
-  isBlockedUrl, nameTheSource,
+  isBlockedUrl, nameTheSource, topicFits, MCQ_RULES,
   type Quiz,
 } from "@/lib/rag";
 import { createTopicAnimations } from "@/lib/animate";
 import { pregenDeepDives } from "@/lib/deepdive";
 import { roleRelevant } from "@/lib/feed";
 import { createInterviewQuestions } from "@/lib/interview";
+import { withQuestionLock } from "@/lib/research/questions-job";
 import { blueprintPlanText, getBlueprint, inferProfile, prepTopics } from "@/lib/blueprints";
 import { getProfile } from "@/lib/profile";
 import type { CardRole, ConnectorName, Level, LlmUsage, RawItem, ResearchPlan, ResearchProgress, ResearchTrace, StoredTopic } from "@/lib/types";
@@ -104,7 +105,7 @@ export function enrichPrompt(goal: { title: string; level: string }, topics: Pic
       `HOW something happens or is done: a mechanism, cycle, sequence of stages, procedure, recipe, life cycle or chain of ` +
       `events — most science, engineering, cooking and history items do; null only if it has no sequence at all), role (concept = explains an idea; visual = mostly a diagram/video/animation; ` +
       `example = worked example or hands-on how-to; deep = long/advanced/reference; news = recent event or announcement), ` +
-      `and a multiple-choice quiz (2-5 choices) answerable from the text, or null. Ignore site navigation, login/account, ` +
+      `and a multiple-choice quiz (3-4 choices) whose facts come from the text, or null. ${MCQ_RULES} Ignore site navigation, login/account, ` +
       `cookie, newsletter, ads and marketing text; use only the learning content. If an item has no learning content, ` +
       `set its quality to 0.\n\n` +
       items.map((it, i) => `#${i} ${it.title}\n${it.text.replace(/\s+/g, " ")}`).join("\n\n")
@@ -176,7 +177,7 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
     // Job and interview goals plan interview-first from the role x level blueprint (the user's profile, else inferred).
     const hiring = goal.kind === "job" || goal.kind === "interview";
     const profile = hiring ? (await getProfile(goal.user_id)) ?? inferProfile(goal.context ?? goal.resume_text ?? goal.title, goal.level) : null;
-    const blueprint = profile && getBlueprint(profile.roleFamily, profile.level, profile.region);
+    const blueprint = profile && getBlueprint(profile.roleFamily, profile.level, profile.region, goal.context?.split("\n").find((l) => l.trim()), goal.title, profile.roleTitle);
     if (!hadPlan && !budgetLeft()) {
       trace.budgetExhausted = true;
       topics = blueprint
@@ -254,14 +255,16 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
       );
       return Object.fromEntries(topics.map((t) => [t.name, rows.find((r) => r.topic === t.name)?.n ?? 0]));
     };
+    // Only topics the item passes the per-topic gate for (core term, homonyms, supervised/unsupervised) compete.
     const bestTopic = (vec: number[], text: string) => {
-      let best = topics[0];
+      let best: StoredTopic | undefined;
       let sim = -Infinity;
       for (const t of topics) {
+        if (!topicFits(t, text)) continue;
         const s = cosine(vec, t.embedding!);
         if (s > sim) [best, sim] = [t, s];
       }
-      return isRelevant(sim, lexicalMatch(terms(topicText(best)), text)) ? { topic: best.name, sim } : null;
+      return best && isRelevant(sim, lexicalMatch(terms(topicText(best)), text)) ? { topic: best.name, sim } : null;
     };
     // New web cards are verified against their assigned topic: cosine >= HYBRID_VEC AND a shared topic term (name,
     // phrases, objectives). Stricter than library retrieval, where curated items are bare titles.
@@ -281,15 +284,15 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
       // ponytail: exact KNN scan (deterministic recall); fine to ~100k rows, then switch to SET LOCAL hnsw.ef_search/iterative_scan.
       await client.query("SET LOCAL enable_indexscan = off");
       for (const t of topics) {
-        const { rows } = await client.query<{ id: string; sim: number; lex: boolean }>(
-          `SELECT id, 1 - (embedding <=> $1::vector) AS sim,
+        const { rows } = await client.query<{ id: string; sim: number; lex: boolean; text: string }>(
+          `SELECT id, 1 - (embedding <=> $1::vector) AS sim, title || ' ' || coalesce(summary, '') AS text,
                   search_tsv @@ replace(plainto_tsquery('english', $2)::text, '&', '|')::tsquery AS lex
              FROM content_items WHERE embedding IS NOT NULL
             ORDER BY embedding <=> $1::vector, canonical_url LIMIT $3`,
           [toVec(t.embedding!), topicText(t), REL.LIBRARY_K],
         );
         for (const r of rows) {
-          if (isRelevant(r.sim, r.lex) && r.sim > (lib.get(r.id)?.sim ?? -1)) lib.set(r.id, { id: r.id, topic: t.name, sim: r.sim });
+          if (isRelevant(r.sim, r.lex) && topicFits(t, r.text) && r.sim > (lib.get(r.id)?.sim ?? -1)) lib.set(r.id, { id: r.id, topic: t.name, sim: r.sim });
         }
       }
       await client.query("COMMIT");
@@ -323,7 +326,7 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
       trace.coverageAfter = cov;
       await maybePregen(true);
       // Job goals researched before they got interview questions: write them now (a no-op once the goal has some).
-      if (hiring) trace.questions = await createInterviewQuestions({ goal, blueprint, userId: goal.user_id, topics, callsLeft: () => config.MAX_LLM_CALLS - usage.calls, llm });
+      if (hiring) trace.questions = await withQuestionLock(goal.id, () => createInterviewQuestions({ goal, blueprint, userId: goal.user_id, topics, callsLeft: () => config.MAX_LLM_CALLS - usage.calls, llm }));
       trace.llmCalls = usage.calls;
       await report("done", `Linked ${linked} items from the library`);
       await q(
@@ -627,7 +630,8 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
     if (hiring) {
       await report("summarizing", "Writing likely interview questions");
       try {
-        trace.questions = await createInterviewQuestions({ goal, blueprint, userId: goal.user_id, topics, callsLeft: () => config.MAX_LLM_CALLS - usage.calls, llm });
+        // Usually a no-op: the interview-questions job queued at goal creation wrote them already (it holds the same lock).
+        trace.questions = await withQuestionLock(goal.id, () => createInterviewQuestions({ goal, blueprint, userId: goal.user_id, topics, callsLeft: () => config.MAX_LLM_CALLS - usage.calls, llm }));
       } catch (e) {
         console.warn("[research] interview questions failed:", e);
       }

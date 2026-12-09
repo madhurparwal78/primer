@@ -1,5 +1,5 @@
 import { q } from "@/lib/db";
-import { REL, mmr } from "@/lib/rag";
+import { REL, mmr, quizProblems, topicFits } from "@/lib/rag";
 import { QUESTION_COLS } from "@/lib/interview";
 import type { Animation, FeedCandidate, FeedCard, InterviewQuestion, Scene, StoredTopic } from "@/lib/types";
 
@@ -50,6 +50,13 @@ export function offRole(itemTitle: string, role: { title: string; job: string | 
  */
 export const roleRelevant = (it: { title: string; curated: boolean; jdSim: number | null }, role: { title: string; job: string | null }) =>
   !offRole(it.title, role) && (it.curated || it.jdSim === null || it.jdSim >= ROLE_MIN_SIM);
+
+/** A card with no learning content: no about/learn/key points and a summary that is empty or just repeats the title. Pure. */
+export const isStub = (c: Pick<FeedCandidate, "title" | "summary" | "about" | "learn" | "keyPoints">) => {
+  const summary = (c.summary ?? "").replace(/^curated list:?/i, "").replace(/[\s…:.\-–—]+/g, " ").trim().toLowerCase();
+  const title = c.title.replace(/[\s…:.\-–—]+/g, " ").trim().toLowerCase();
+  return !c.about && !c.learn && !(c.keyPoints?.length) && (summary.split(" ").filter(Boolean).length < 4 || summary === title);
+};
 
 const DAY_MS = 86_400_000;
 const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
@@ -349,8 +356,15 @@ export async function getFeed(goalId: string, rng = Math.random, filter: FeedFil
   );
   const embeddings = new Map<string, number[]>();
   const hiring = goal?.kind === "job" || goal?.kind === "interview";
-  // Items linked before the role gate existed: off-role specialisations never show for a job goal.
-  const cands = rows.filter((c) => !hiring || !goal.context || !offRole(c.title, { title: goal.title, job: goal.context })).map(({ emb, ...c }) => {
+  // Items linked before the role/topic gates existed: off-role specialisations, items that fail their topic's gate
+  // (homonyms, generic-word matches) and stub cards with nothing to learn never show.
+  const topicOf = new Map((goal?.topics ?? []).map((t) => [t.name, t]));
+  const cands = rows.filter((c) => {
+    if (hiring && goal.context && offRole(c.title, { title: goal.title, job: goal.context })) return false;
+    const t = c.topic === null ? undefined : topicOf.get(c.topic);
+    if (t && !topicFits(t, `${c.summary ?? ""} ${c.about ?? ""}`, c.title)) return false;
+    return !isStub(c);
+  }).map(({ emb, ...c }) => {
     if (emb) embeddings.set(c.id, JSON.parse(emb));
     return c;
   });
@@ -377,7 +391,9 @@ export async function getFeed(goalId: string, rng = Math.random, filter: FeedFil
     [owner, goalId, items.map((c) => c.item.id), filter.review ?? false],
   );
   quizzes.sort((a, b) => Number(b.seen != null) - Number(a.seen != null)); // older reviews ahead of new recall
-  const quizCards = quizzes.map((x): QuizCard => ({ kind: "quiz", quizId: x.id, itemId: x.item_id, question: x.question, choices: x.choices }));
+  // Quizzes stored before the MCQ rules (text-bound, multi-answer, meta distractors) never show; the answer index isn't
+  // selected here, so only the question/choice checks apply.
+  const quizCards = quizzes.filter((x) => !quizProblems({ question: x.question, choices: x.choices, answerIndex: -1 }).length).map((x): QuizCard => ({ kind: "quiz", quizId: x.id, itemId: x.item_id, question: x.question, choices: x.choices }));
   const anims = animations.filter((a) => !filter.topic || a.topic === filter.topic);
   // Job and interview goals practise first (retrieval before explanation); learning goals keep the lesson order.
   if (hiring) return interviewFirst(items, anims, quizCards, questions, size);

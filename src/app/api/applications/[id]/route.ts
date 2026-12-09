@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { pool } from "@/lib/db";
 import { authed, notFound, readJson } from "@/lib/http";
-import { APP_COLS, ApplicationBody, APP_FIELDS, logEvents, refsOwned, statusSet, type AppEvent } from "@/lib/applications";
+import { APP_COLS, ApplicationBody, APP_FIELDS, INTERVIEW_STATUS, logEvents, refsOwned, statusSet, type AppEvent } from "@/lib/applications";
 import type { ApplicationStatus, JobApplication } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -14,7 +14,10 @@ const COLUMN = {
 } as const;
 type Prev = { prevStatus: ApplicationStatus; prevNotes: string; prevInterview: Date | null };
 
-/** Partial update; any status → any status. Status/notes/interview changes are logged as events. */
+/**
+ * Partial update; any status → any status. Setting an interview date without a status moves saved/applied to
+ * interviewing. Status/notes/interview changes are logged as events.
+ */
 export const PATCH = authed(async (user, req, { params }: Ctx) => {
   const { id } = await params;
   if (!z.guid().safeParse(id).success) return notFound();
@@ -29,7 +32,7 @@ export const PATCH = authed(async (user, req, { params }: Ctx) => {
   if (b.status) {
     params_.push(b.status);
     set.push(statusSet(`$${params_.length}::text`, b.followUpAt === undefined));
-  }
+  } else if (b.interviewAt) set.push(statusSet(INTERVIEW_STATUS, b.followUpAt === undefined));
   const c = await pool.connect();
   try {
     await c.query("BEGIN");

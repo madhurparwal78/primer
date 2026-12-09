@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { authed, notFound, readJson } from "@/lib/http";
-import { deleteStory, STORY_FIELDS, StoryPatch, updateStory } from "@/lib/stories";
+import { deleteStory, STORY_FIELDS, StoryPatch, unresolvedError, updateStory } from "@/lib/stories";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -13,6 +13,7 @@ export const PATCH = authed(async (user, req, { params }: Ctx) => {
   const body = await readJson(req, StoryPatch, STORY_FIELDS);
   if ("response" in body) return body.response;
   const story = await updateStory(user.id, id, body.data);
+  if (story && "unresolved" in story) return unresolvedError(story.unresolved);
   return story ? Response.json({ story }) : notFound();
 });
 

@@ -21,6 +21,7 @@ export const ResumeSchema: z.ZodType<Resume> = z.object({
   skills: z.array(str(60)).max(100),
   projects: z.array(z.object({ name: str(120), url: z.union([httpUrl, z.literal("")]), bullets: z.array(str(400)).max(8) })).max(20),
   skillGroups: z.object({ functional: z.array(str(60)).max(50), technical: z.array(str(60)).max(50) }).optional(),
+  certifications: z.array(str(200)).max(20).optional(),
 });
 
 export async function getResume(userId: string): Promise<{ resume: Resume | null; updatedAt: string | null }> {
@@ -86,6 +87,7 @@ export function resumeText(r: Resume): string {
     ...r.experience.flatMap((e) => [e.title, e.company, ...e.bullets]),
     ...r.education.flatMap((e) => [e.degree, e.details]),
     ...r.projects.flatMap((p) => [p.name, ...p.bullets]),
+    ...(r.certifications ?? []),
   ].join("\n");
 }
 
@@ -137,6 +139,7 @@ export const resumeAllText = (r: Resume) =>
     ...r.experience.flatMap((e) => [e.title, e.company, e.location, e.start, e.end, ...e.bullets]),
     ...r.education.flatMap((e) => [e.school, e.degree, e.start, e.end, e.details]),
     ...r.projects.flatMap((p) => [p.name, ...p.bullets]),
+    ...(r.certifications ?? []),
   ].join("\n");
 
 const WORD = /[\p{L}\p{N}][\p{L}\p{N}+#.]*/gu;

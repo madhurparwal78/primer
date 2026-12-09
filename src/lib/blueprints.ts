@@ -97,6 +97,65 @@ function data(level: CareerLevel): R[] {
     ["Scope and impact", "Technical judgment", "Influence"], ["Leading data projects", "Modeling and platform trade-offs"], ["behavioral", "resume"], 3)] : [])];
 }
 
+// ---- ML variants of data/software (detected from the job or profile title) ----
+export type BlueprintVariant = "ml_engineer" | "data_scientist";
+const MLE_RE = /\b(machine[- ]learning engineer\w*|ml engineer\w*|mle|ai(?:\/ml)? engineer|ml\/ai engineer|mlops|applied (?:ml |ai )?scientist|deep[- ]learning engineer|nlp engineer|computer vision engineer|ml platform|research engineer|llm engineer|genai engineer)\b/i;
+const DS_RE = /\b(data scientist|decision scientist|product data scien\w*|data science)\b/i;
+const ROLE_NOUN = /\b(analyst|engineer|developer|manager|designer|scientist|consultant|associate|executive|lead|architect|specialist)\b/i;
+
+/** ML variant named by the first title that names a role (goal/job title first, then the profile's target title). */
+export function blueprintVariant(...titles: (string | null | undefined)[]): BlueprintVariant | null {
+  for (const t of titles) {
+    if (!t?.trim()) continue;
+    if (MLE_RE.test(t)) return "ml_engineer";
+    if (DS_RE.test(t)) return "data_scientist";
+    if (ROLE_NOUN.test(t)) return null;
+  }
+  return null;
+}
+
+function mlEngineer(level: CareerLevel): R[] {
+  const oa = r("online_assessment", "Online assessment (coding)", "Timed DSA problems on a platform like HackerRank or CodeSignal before the onsite loop.",
+    ["Correctness on hidden tests", "Time and space complexity", "Speed"],
+    ["Arrays, hashing and two pointers", "Trees and graphs", "Dynamic programming"], ["technical"], level === "fresher" ? 3 : 2);
+  const fundamentals = r("ml_fundamentals", "ML fundamentals", "Core machine learning theory: bias-variance, regularisation, metrics, tree ensembles, deep learning basics.",
+    ["Correct concepts", "Knowing when a method fails", "Choosing metrics for the problem"],
+    ["Bias-variance and regularisation", "Model evaluation metrics (precision/recall, AUC)", "Tree ensembles (XGBoost, LightGBM)", "Imbalanced classification", "Neural network basics"], ["technical"], 3);
+  const mlCoding = r("ml_coding", "ML coding", "Implement an algorithm from scratch (logistic regression, k-means, a decision tree split) or a pandas/NumPy data task.",
+    ["Working code", "Vectorised NumPy/pandas", "Testing on a small example"],
+    ["Implement logistic regression from scratch", "K-means and k-NN from scratch", "pandas data wrangling"], ["technical"], 3);
+  const design = r("ml_system_design", "ML system design", level === "mid" ? "Design an ML system end to end (e.g. fraud detection, recommendations): data, features, model, serving, monitoring."
+    : "Open-ended ML system design at scale: problem framing, data and labels, features, model choice, offline/online evaluation, serving, monitoring and iteration.",
+    ["Problem framing and metrics", "Data, labels and features", "Model choice and trade-offs", "Serving, latency and monitoring"],
+    ["ML system design framework", "Feature stores and training/serving skew", "Online vs offline evaluation and A/B tests", "Recommendation and ranking systems"], ["system_design"], level === "mid" ? 2 : 3);
+  const project = r("ml_project", "ML project deep dive", "Walk through an ML project you built: problem, data, model choices, evaluation, impact and what you would change.",
+    ["Your own decisions", "Evaluation rigour", "Measured impact"], ["Your ML projects end to end", "Explaining model trade-offs"], ["resume", "technical"], 2);
+  const mlops = r("mlops", "MLOps and production", "Taking models to production: pipelines, experiment tracking, deployment, monitoring and retraining.",
+    ["Reproducibility", "Deployment and monitoring", "Handling drift"],
+    ["MLflow and experiment tracking", "Docker and Kubernetes for model serving", "Model monitoring and drift", "Airflow / Spark pipelines"], ["technical"], level === "fresher" ? 1 : 2);
+  if (level === "fresher") return [oa, fundamentals, mlCoding, project, mlops];
+  if (level === "manager") return [...peopleRounds("ML"), { ...design, name: "ML architecture" }, project];
+  return [oa, fundamentals, mlCoding, design, project, mlops,
+    ...(level === "staff" ? [r("tech_leadership", "Technical leadership", "ML initiatives you led: platform and modeling strategy with cross-team impact.",
+      ["Scope and impact", "Technical judgment", "Influence"], ["Leading ML projects", "ML platform trade-offs"], ["behavioral", "resume"], 3)] : [])];
+}
+
+function dataScientist(level: CareerLevel): R[] {
+  const sql = r("sql", "SQL and Python", "SQL (joins, aggregations, window functions) and Python/pandas for analysis.",
+    ["Correct queries", "Edge cases (NULLs, duplicates)", "Readable code"], ["SQL joins and aggregations", "Window functions", "Python and pandas"], ["technical"], 3);
+  const stats = r("stats", "Statistics and probability", "Probability puzzles, distributions, hypothesis testing, confidence intervals and experiment design.",
+    ["Correct reasoning", "Assumptions and limits", "Explaining simply"],
+    ["Probability and distributions", "Hypothesis testing and p-values", "Confidence intervals and power"], ["technical"], 3);
+  const ml = r("ml", "Machine learning", "Applied modeling: choosing a model, features, validation, metrics and interpreting results.",
+    ["Sound modeling choices", "Validation and leakage", "Metric choice"],
+    ["Machine learning fundamentals", "Model evaluation metrics", "Feature engineering", "Tree ensembles (XGBoost, LightGBM)"], ["technical"], 3);
+  const kase = r("product_case", "Product / case", "A product question: define success metrics, design an A/B test, diagnose a metric change and recommend.",
+    ["Metric choice", "Experiment design", "Business judgment"], ["Product metrics", "A/B testing and experimentation", "Diagnosing metric changes"], ["role", "technical"], level === "fresher" ? 2 : 3);
+  if (level === "manager") return [...peopleRounds("data science"), kase, ml];
+  return [sql, stats, ml, kase, ...(level === "staff" ? [r("tech_leadership", "Technical leadership", "Data science work you led with cross-team impact.",
+    ["Scope and impact", "Technical judgment", "Influence"], ["Leading data science projects", "Experimentation strategy"], ["behavioral", "resume"], 3)] : [])];
+}
+
 function product(level: CareerLevel): R[] {
   const sense = r("product_sense", "Product sense", "Design or improve a product for a user group: users, problems, solutions, prioritisation.",
     ["User empathy", "Structured thinking", "Creative but grounded solutions", "Prioritisation"],
@@ -183,16 +242,28 @@ const NOTES = (f: RoleFamily, level: CareerLevel, region: Region): string[] => [
   ...(region === "global" ? ["Be ready to state your location and work authorization early, usually in the recruiter screen."] : []),
 ];
 
-/** The blueprint for a role family x level x region. Rounds are in interview order; `weight` (1-3) ranks importance. */
-export function getBlueprint(roleFamily: RoleFamily, level: CareerLevel, region: Region): InterviewBlueprint {
-  const core = FAMILY[roleFamily](level);
+const ML_FAMILIES = new Set<RoleFamily>(["data", "software", "other"]);
+const ML_NOTES: Record<BlueprintVariant, string> = {
+  ml_engineer: "ML engineer loops test coding, ML theory and production: expect a DSA online assessment, ML coding from scratch and, from mid-level, ML system design.",
+  data_scientist: "Data scientist loops weigh SQL, statistics and product sense: practise A/B test design and metric questions as much as modeling.",
+};
+
+/**
+ * The blueprint for a role family x level x region. Rounds are in interview order; `weight` (1-3) ranks importance.
+ * `title` (job or target title, most specific first) picks the ML engineer / data scientist variant for data,
+ * software and other families.
+ */
+export function getBlueprint(roleFamily: RoleFamily, level: CareerLevel, region: Region, ...titles: (string | null | undefined)[]): InterviewBlueprint {
+  const variant = ML_FAMILIES.has(roleFamily) ? blueprintVariant(...titles) : null;
+  const core = variant === "ml_engineer" ? mlEngineer(level) : variant === "data_scientist" ? dataScientist(level) : FAMILY[roleFamily](level);
   const rounds = [
     ...(level === "fresher" && region === "india" && APTITUDE_FAMILIES.has(roleFamily) ? [aptitude] : [screen(region)]),
     ...core,
     ...(core.some((x) => x.id === "behavioral") ? [] : [behavioral(level, region)]),
     ...(level === "fresher" || roleFamily === "other" ? [] : [roleFit]),
   ];
-  return { roleFamily, level, region, rounds, notes: NOTES(roleFamily, level, region) };
+  const notes = NOTES(roleFamily, level, region);
+  return { roleFamily, level, region, rounds, notes: variant ? [ML_NOTES[variant], ...notes] : notes, ...(variant ? { variant } : {}) };
 }
 
 /** Prep topics, most important rounds first (stable within a weight), deduped. */
@@ -221,18 +292,19 @@ const LEVEL_RE: [CareerLevel, RegExp][] = [
 const INDIA = /\b(india|bengaluru|bangalore|hyderabad|pune|chennai|gurgaon|gurugram|noida|mumbai|delhi|kolkata|lpa|naukri)\b|₹/i;
 
 /** A best-guess profile from a goal's job title/text and level (no LLM); used only when the user has no profile. */
-export function inferProfile(text: string, goalLevel: "beginner" | "intermediate" | "advanced"): Pick<CareerProfile, "roleFamily" | "level" | "region"> {
+export function inferProfile(text: string, goalLevel: "beginner" | "intermediate" | "advanced"): Pick<CareerProfile, "roleFamily" | "level" | "region"> & { roleTitle?: string } {
   const title = text.split("\n").map((l) => l.trim()).find(Boolean) ?? "";
   const family = (t: string) => FAMILY_RE.find(([, re]) => re.test(t))?.[0];
   const roleFamily = family(title) ?? family(text.slice(0, 2000)) ?? "other";
   const level = LEVEL_RE.find(([, re]) => re.test(title))?.[0] ?? (goalLevel === "beginner" ? "fresher" : goalLevel === "advanced" ? "senior" : "mid");
-  return { roleFamily, level, region: INDIA.test(text.slice(0, 4000)) ? "india" : "global" };
+  return { roleFamily, level, region: INDIA.test(text.slice(0, 4000)) ? "india" : "global", ...(blueprintVariant(title) ? { roleTitle: title.slice(0, 120) } : {}) };
 }
 
 /** PLAN prompt block for job/interview goals: the rounds to expect, most important first, and their prep topics. */
 export function blueprintPlanText(b: InterviewBlueprint): string {
   const rounds = b.rounds.map((x, i) => ({ x, i })).sort((a, c) => c.x.weight - a.x.weight || a.i - c.i).map((y) => y.x);
-  return `Interview rounds for a ${b.level} ${b.roleFamily} role (${b.region}), most important first:\n` +
+  const role = b.variant === "ml_engineer" ? "machine learning engineer" : b.variant === "data_scientist" ? "data scientist" : b.roleFamily;
+  return `Interview rounds for a ${b.level} ${role} role (${b.region}), most important first:\n` +
     rounds.map((x) => `- ${x.name} (scored on: ${x.scoredOn.join(", ")}): ${x.prepTopics.join("; ")}`).join("\n") + "\n" +
     `Plan interview-first: build the topics from these rounds' prep topics, most important rounds first, merged with the ` +
     `skills the job requires (name a topic after the job's own technology when the job names one).`;

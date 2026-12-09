@@ -32,12 +32,30 @@ const COMMON = [
   "What are your salary expectations?",
 ];
 
+const METRIC = /\d[\d,.]*\s*(%|x\b|k\b|m\b|\+)?|[$€£₹]\s?\d|\b(doubled|tripled|halved)\b/gi;
+/** Numbers that measure something ("40%", "₹2 crore", "3x", "1,200"); bare years ("2021") don't count. */
+const metricsOf = (t: string) => (t.match(METRIC) ?? []).map((m) => m.trim()).filter((m) => !/^(19|20)\d\d$/.test(m));
+const words = (t: string) => new Set((t.toLowerCase().match(/[a-z][a-z0-9+#.-]{2,}/g) ?? []).filter((w) => w.length > 3 || /[+#]/.test(w)));
+/**
+ * The candidate's strongest quantified result for this job: a resume bullet with a number, ranked by how many of the
+ * JD's words it shares (then by how many numbers it has). null when no bullet has a number. Pure.
+ */
+export function strongestResult(resume: Resume, jobText: string): string | null {
+  const jd = words(jobText);
+  const bullets = [...resume.experience.flatMap((e) => e.bullets), ...resume.projects.flatMap((p) => p.bullets)]
+    .map((b) => b.trim()).filter((b) => metricsOf(b).length > 0);
+  const score = (b: string) => [...words(b)].filter((w) => jd.has(w)).length * 10 + Math.min(3, metricsOf(b).length);
+  return bullets.map((b, i) => ({ b, i, s: score(b) })).sort((x, y) => y.s - x.s || x.i - y.i)[0]?.b ?? null;
+}
+
 export function prepPrompt(resume: Resume, jobText: string): string {
+  const best = strongestResult(resume, jobText);
   return (
     `[[APPLY_PREP]]\nJob listing:\n"""\n${jobText.slice(0, 4000)}\n"""\nResume:\n"""\n${resumeAllText(resume).slice(0, 5000)}\n"""\n` +
     `1. coverLetter: 3 short paragraphs (under 250 words) for this job, built only on facts in the resume, naming the ` +
     `company and role from the listing. Where a specific detail would help but the resume lacks it, write the literal ` +
-    `placeholder "${PLACEHOLDER}" instead of inventing it.\n` +
+    `placeholder "${PLACEHOLDER}" instead of inventing it.` +
+    (best ? ` It MUST include this result from the resume, with its numbers exactly as written: "${best}".` : "") + `\n` +
     `2. answers: 4-6 screening questions this employer is likely to ask (work authorization, experience with the main ` +
     `required skill, why this company, notice period, salary expectations) with a short first-person answer each, from ` +
     `the resume only; use "${PLACEHOLDER}" for anything the resume doesn't say.`
@@ -59,13 +77,32 @@ export function groundText(text: string, reference: string): { text: string; dro
   return { text: paras.join("\n\n"), dropped };
 }
 
+/** The letter must carry the strongest result: if the model left out its numbers, add the bullet (verbatim) after the opening. */
+function withResult(letter: string, best: string | null): string {
+  if (!best) return letter;
+  const nums = metricsOf(best).map((n) => n.toLowerCase());
+  if (nums.every((n) => letter.toLowerCase().includes(n))) return letter;
+  const sentence = `One result I'm proud of: ${best.charAt(0).toLowerCase()}${best.slice(1).replace(/[.;\s]+$/, "")}.`;
+  const paras = letter.split(/\n\n+/);
+  // After the greeting + first paragraph; a one-block letter gets it before its sign-off line.
+  const at = paras.length >= 3 ? 2 : paras.length === 2 ? 1 : 0;
+  if (paras.length === 1) {
+    const lines = letter.split("\n");
+    const sign = lines.findIndex((l) => /^(sincerely|regards|best|kind regards|thank you|thanks)\b/i.test(l.trim()));
+    if (sign > 0) return [...lines.slice(0, sign), sentence, ...lines.slice(sign)].join("\n");
+    return `${letter}\n\n${sentence}`;
+  }
+  return [...paras.slice(0, at), sentence, ...paras.slice(at)].join("\n\n");
+}
+
 /** Pure: guard the model output into the final letter + 4-6 answers. Exported for tests. */
 export function buildPrep(resume: Resume, jobText: string, out: z.infer<typeof PrepSchema>, names: { company: string; role: string }): { coverLetter: string; answers: ApplyPrepResult["answers"]; dropped: number } {
   const ref = `${resumeAllText(resume)}\n${jobText}\n${names.company}\n${names.role}`;
   const letter = groundText(out.coverLetter, ref);
   let dropped = letter.dropped;
-  const coverLetter = letter.text.length >= 80 ? letter.text
+  const base = letter.text.length >= 80 ? letter.text
     : `Dear Hiring Manager,\n\nI'm applying for the ${names.role} role at ${names.company}. ${PLACEHOLDER}\n\nSincerely,\n${resume.name || PLACEHOLDER}`;
+  const coverLetter = withResult(base, strongestResult(resume, jobText));
   const answers: ApplyPrepResult["answers"] = [];
   for (const a of out.answers ?? []) {
     const question = a.question.replace(/\s+/g, " ").trim().slice(0, 300);

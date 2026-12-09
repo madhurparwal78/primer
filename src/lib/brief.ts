@@ -11,6 +11,7 @@ import { llmObject } from "@/lib/llm";
 import { getProfile } from "@/lib/profile";
 import { introducedTerms, resumeAllText } from "@/lib/resume";
 import { groundText, PLACEHOLDER } from "@/lib/jobsearch/prep";
+import { isBlockedUrl } from "@/lib/rag";
 import type { CompanyBrief, RawItem, Resume } from "@/lib/types";
 
 /**
@@ -57,7 +58,9 @@ export function companyHost(company: string, appUrl: string | null, candidates: 
  * Public sources about the company (numbered from 1): the company's own about/careers pages first (crawl4ai, when
  * configured), then Wikipedia, web and recent news. Old (> 3 years) and negative/comparison items are left out.
  */
-export async function gatherCompany(company: string, appUrl: string | null = null): Promise<{ sources: Source[]; news: CompanyBrief["company"]["recentNews"]; thin: boolean }> {
+export async function gatherCompany(
+  company: string, appUrl: string | null = null, search: ((q: string) => Promise<RawItem[]>) | null = config.SEARXNG_URL ? (x) => fetchSearxng(x, 5) : null,
+): Promise<{ sources: Source[]; news: CompanyBrief["company"]["recentNews"]; thin: boolean }> {
   const about = mentions(company);
   const [wiki, web, interview, hn, site] = await Promise.all([
     safe("wikipedia", () => cached("wikipedia", `company:${company}`, () => fetchWikipedia(`${company} company`, 3))),
@@ -70,11 +73,29 @@ export async function gatherCompany(company: string, appUrl: string | null = nul
   const seen = new Set<string>();
   const items = [...site, ...wiki.filter(about).slice(0, 2), ...web.filter(about), ...interview.filter(about), ...hn.filter(about).slice(0, 3)]
     .filter((it) => ok(it) && it.text.trim() && !seen.has(it.url) && !!seen.add(it.url)).slice(0, 10);
+  // Small companies: nothing found yet -> their own site and other open pages via web search (never LinkedIn/social).
+  if (!items.length && search) items.push(...(await smallCompanyPages(company, appUrl, (x) => cached("searxng", x, () => search(x)))).filter((it) => ok(it) && !seen.has(it.url) && !!seen.add(it.url)));
   const sources = items.map((it, i) => ({ n: i + 1, title: it.title.slice(0, 200), url: it.url, text: it.text.replace(/\s+/g, " ").slice(0, 1200) }));
   const news = [...hn, ...web].filter((h) => about(h) && h.publishedAt && ok(h)).slice(0, 5)
     .map((h) => ({ title: h.title.slice(0, 200), url: h.url, date: String(h.publishedAt).slice(0, 10) }));
   // Thin: no own-site page and at most one other source.
   return { sources, news, thin: !site.length && sources.length < 2 };
+}
+
+/**
+ * Fallback for a company no source covered: "<company> about / careers / products" web results that name the company,
+ * its own site first; social networks, Q&A farms and job boards are skipped.
+ */
+export async function smallCompanyPages(company: string, appUrl: string | null, search: (q: string) => Promise<RawItem[]>): Promise<RawItem[]> {
+  const token = company.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const host = (u: string) => { try { return new URL(u).hostname.replace(/^www\./, "").toLowerCase(); } catch { return ""; } };
+  const results = (await Promise.all(["about", "careers", "products"].map((k) => safe("searxng", () => search(`${company} ${k}`))))).flat();
+  const own = companyHost(company, appUrl, results.map((r) => r.url));
+  const named = (it: RawItem) => mentions(company)(it) || host(it.url).replace(/[^a-z0-9]/g, "").includes(token);
+  return results
+    .filter((it) => it.text.trim() && named(it) && !isBlockedUrl(it.url) && !JOB_HOSTS.test(host(it.url)))
+    .sort((a, b) => Number(host(b.url) === own) - Number(host(a.url) === own))
+    .slice(0, 5);
 }
 
 /** About and careers pages from the company's own site (crawl4ai). Primary source for mission and values. */
@@ -163,6 +184,9 @@ export function buildBrief(out: z.infer<typeof BriefSchema>, ctx: {
   const whySources = ctx.sources.filter((s) => !NEGATIVE.test(`${s.title}`));
   const whyText = sentences((out.whyUs ?? "").replace(CITE, "")).filter((x) => !NEGATIVE.test(x)).join(" ");
   const why = groundText(whyText, `${me}\n${ctx.jobText}\n${whySources.map((s) => `${s.title}\n${s.text}`).join("\n")}`);
+  // A why-us that names nothing about the company or the job ("I want to help.") is a placeholder: build it from the JD.
+  const specific = specificTo(why.text, `${ctx.jobText}\n${whySources.map((s) => `${s.title}\n${s.text}`).join("\n")}`);
+  const fromJd = specific ? null : whyFromJob(ctx.company, ctx.jobText, ctx.resume);
   const questionRef = `${ctx.company}\n${ctx.role}\n${ctx.jobText}\n${ctx.sources.map((s) => s.text).join("\n")}`;
   const qs: string[] = [];
   for (const x of new Set((out.questionsToAsk ?? []).map((x) => x.replace(CITE, "").replace(/\s+/g, " ").trim().slice(0, 300)))) {
@@ -173,16 +197,44 @@ export function buildBrief(out: z.infer<typeof BriefSchema>, ctx: {
   for (const g of GENERIC_QUESTIONS) if (qs.length < 4 && !qs.includes(g)) qs.push(g);
   dropped += tell.dropped + why.dropped;
   const thin = ctx.thin ?? ctx.sources.length < 2;
-  const notice = thin || !summary ? thinNotice(ctx.company) : null;
+  const missing = [!summary && "company overview", !products.length && "products", !values.length && "mission and values",
+    !interviewNotes.length && "interview process", !ctx.news.length && "recent news"].filter((x): x is string => !!x);
+  const notice = thin || !summary
+    ? `${thinNotice(ctx.company)}${missing.length ? ` Not found in public sources: ${missing.join(", ")}. Ask the recruiter about these.` : ""}`
+    : null;
   return {
     brief: {
-      company: { summary: summary || notice || "", notice, products, values, recentNews: ctx.news, interviewNotes, sources: ctx.sources.filter((s) => used.has(s.n)).map(({ title, url }) => ({ title, url })) },
+      company: { summary: summary || notice || "", notice, products, values, recentNews: ctx.news, interviewNotes, sources: ctx.sources.filter((s) => used.has(s.n)).map(({ title, url }) => ({ title, url })), missing },
       tellMeAboutYourself: tell.text.slice(0, 2000) || `I'm ${ctx.resume.headline || PLACEHOLDER}. ${PLACEHOLDER}`,
-      whyUs: why.text.slice(0, 1500) || `${PLACEHOLDER}: link one fact about ${ctx.company} to one thing from your own work.`,
+      whyUs: specific ? why.text.slice(0, 1500) : fromJd ?? `${PLACEHOLDER}: link one fact about ${ctx.company} to one thing from your own work.`,
+      whyUsBasis: specific ? "sources" : fromJd ? "job_description" : "none",
       questionsToAsk: qs,
     },
     dropped,
   };
+}
+
+const contentWords = (t: string) => new Set((t.toLowerCase().match(/[\p{L}\p{N}][\p{L}\p{N}+#.-]{3,}/gu) ?? []).filter((w) => !WHY_STOP.has(w)));
+const WHY_STOP = new Set(["want", "help", "would", "love", "join", "team", "company", "role", "work", "working", "with", "this", "that", "your", "their", "they", "them", "here", "because", "about", "really", "excited", "great", "good", "opportunity", "believe"]);
+/** Says something concrete about the company or job: >= 2 content words from the job text or sources. */
+const specificTo = (text: string, ref: string) => {
+  const r = contentWords(ref);
+  return [...contentWords(text)].filter((w) => r.has(w)).length >= 2;
+};
+// JD sentences that say what the team builds, for whom, or which problem it solves.
+const JD_WHY = /\b(we|we're|we are|our|team|product|platform|customers?|users?|clients?|mission|problem|build\w*|help\w*|scale|you will|you'll|impact)\b/i;
+/**
+ * "Why us" from the job description alone (thin company sources): its sentences about the team, product or problem,
+ * quoted, plus the resume skills the JD asks for. Grounded by construction (only JD and resume words). Null without a JD.
+ */
+export function whyFromJob(company: string, jobText: string, resume: Resume): string | null {
+  const lines = jobText.split(/\n+|(?<=[.!?])\s+/).map((l) => l.replace(/^[\s\-•*▪◦●\d.)]+/, "").trim()).filter((l) => l.split(/\s+/).length >= 4 && l.length <= 220);
+  const picks = [...lines.filter((l) => JD_WHY.test(l)), ...lines.filter((l) => !JD_WHY.test(l))].slice(0, 2).map((l) => l.replace(/[.;:!]+$/, ""));
+  if (!picks.length) return null;
+  const jd = jobText.toLowerCase();
+  const skills = resume.skills.filter((s) => s.length > 1 && new RegExp(`(^|[^a-z0-9])${s.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}([^a-z0-9]|$)`).test(jd)).slice(0, 3);
+  return `What draws me to this role at ${company} is what the job description says the team is doing: "${picks.join('" and "')}". ` +
+    (skills.length ? `It is work I can contribute to from day one with ${skills.join(", ")}, which I already use.` : `I want to work on exactly that problem.`);
 }
 
 export async function requestBrief(userId: string, applicationId: string, resume: Resume): Promise<{ id: string } | "daily_limit"> {

@@ -194,12 +194,14 @@ function mockJson(prompt: string): unknown {
     const question = prompt.match(/^Question: (.*)$/m)?.[1] ?? "";
     const bg = (prompt.match(/background \(resume and stories\):\n"""\n([\s\S]*?)\n"""/)?.[1] ?? "").split("\n").find((l) => l.trim().length > 10)?.trim() ?? "";
     const s = answer.length > 80 ? 4 : 2;
-    const content = (t: string) => new Set(t.toLowerCase().match(/[a-z]{5,}/g) ?? []);
+    const common = new Set(["would", "could", "should", "about", "which", "there", "their", "these", "those", "where", "explain", "describe", "difference", "between", "using", "other"]);
+    const content = (t: string) => new Set((t.toLowerCase().match(/[a-z]{5,}/g) ?? []).filter((w) => !common.has(w)));
     const qw = content(question);
     const offTopic = answer.length > 80 && ![...content(answer)].some((w) => qw.has(w));
     const dims = (mock[2] ?? "structure,specifics,metrics,relevance,communication").split(",");
     return {
-      ...Object.fromEntries(dims.map((k) => [k, k === "metrics" ? s - 1 : s])), relevance: offTopic ? 1 : s + 1,
+      // Off-topic answers still get a confident correctness 5 (the real bug: the server's relevance gate must cap it).
+      ...Object.fromEntries(dims.map((k) => [k, k === "metrics" ? s - 1 : offTopic && k === "correctness" ? 5 : s])), relevance: offTopic ? 1 : s + 1,
       strengths: ["Clear structure"], improve: ["Add a measurable result", "Say what you did yourself"],
       betterAnswer: `In my work as described: ${bg}. I then focused on the outcome for the team. I led 40 engineers at Netflix.`,
       followUp: mock[1] === "yes" ? "What was the measurable result of your work?" : null,

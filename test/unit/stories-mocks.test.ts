@@ -104,6 +104,7 @@ describe("company brief guard", () => {
   it("no sources: empty company section, never invented", () => {
     const { brief } = buildBrief({ summary: "Acme is huge [1].", products: ["Skates [1]"] }, { ...ctx, sources: [] });
     expect(brief.company).toMatchObject({ summary: expect.stringMatching(/^Primer found little recent public information about Acme/), products: [], sources: [] });
-    expect(brief.whyUs).toContain(PLACEHOLDER);
+    expect(brief.whyUs).toContain(PLACEHOLDER); // a 2-word JD has nothing to quote
+    expect(brief.whyUsBasis).toBe("none");
   });
 });

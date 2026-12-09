@@ -45,3 +45,26 @@ describe("resume import", () => {
     expect(r.education).toEqual([{ school: "University of Porto, BSc Computer Science", degree: "", start: "2016", end: "2020", details: "" }]);
   });
 });
+
+describe("import keeps links and certifications, warns about dropped fields (QA)", () => {
+  const text = [
+    "Asha Rao", "Data Scientist", "asha@example.com | linkedin.com/in/asha-rao | https://github.com/asharao",
+    "Experience", "Data Scientist at Acme, 2021 - present", "- Built a churn model in Python (scikit-learn), cutting churn 8%",
+    "Certifications", "- AWS Certified Machine Learning – Specialty (2024)", "- TensorFlow Developer Certificate",
+    "Languages", "English, Hindi", "Notice period: 30 days",
+  ].join("\n");
+  it("puts back lost links and certifications, verbatim", async () => {
+    const { keepDropped, fallbackParse } = await import("@/lib/resume-import");
+    const lost = { ...fallbackParse(text), links: [], certifications: [] };
+    const { resume, warnings } = keepDropped(lost, text);
+    expect(resume.links.map((l) => l.url)).toEqual(["https://github.com/asharao", "https://linkedin.com/in/asha-rao"].sort((a, b) => text.indexOf(a.replace("https://", "")) - text.indexOf(b.replace("https://", ""))));
+    expect(resume.certifications).toEqual(["AWS Certified Machine Learning – Specialty (2024)", "TensorFlow Developer Certificate"]);
+    expect(warnings.join(" ")).toMatch(/Notice period \("30 days"\)/);
+    expect(warnings.join(" ")).toMatch(/Languages/);
+    expect(fallbackParse(text).skills).not.toContain("English"); // "Languages" is its own (dropped) section
+  });
+  it("certifications are part of the resume model", async () => {
+    const { ResumeSchema } = await import("@/lib/resume");
+    expect(ResumeSchema.safeParse({ name: "A", headline: "", email: "", phone: "", location: "", links: [], summary: "", experience: [], education: [], skills: [], projects: [], certifications: ["CKA"] }).success).toBe(true);
+  });
+});

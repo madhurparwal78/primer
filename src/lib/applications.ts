@@ -16,6 +16,17 @@ export const statusSet = (p: string, followUp = true) =>
   `status = ${p}, applied_at = CASE WHEN ${p} = 'applied' THEN coalesce(applied_at, now()) ELSE applied_at END` +
   (followUp ? `, follow_up_at = CASE WHEN ${p} = status THEN follow_up_at WHEN ${p} = 'applied' THEN coalesce(applied_at, now()) + interval '7 days' ELSE NULL END` : "");
 
+/** An interview date moves a saved/applied application to interviewing (a SQL status expression on the row's old values). */
+export const INTERVIEW_STATUS = `(CASE WHEN status IN ('saved', 'applied') THEN 'interviewing' ELSE status END)`;
+
+/** GET ?status= filter: one status, a comma list, or "active" (saved + applied + interviewing). null = invalid. */
+export function statusFilter(v: string | null): ApplicationStatus[] | null | "all" {
+  if (!v) return "all";
+  const all: ApplicationStatus[] = ["saved", "applied", "interviewing", "offer", "rejected"];
+  const out = v.split(",").map((x) => x.trim().toLowerCase()).flatMap((x) => (x === "active" ? ["saved", "applied", "interviewing"] : [x]));
+  return out.every((x): x is ApplicationStatus => (all as string[]).includes(x)) ? [...new Set(out)] : null;
+}
+
 type Db = Pool | PoolClient;
 export type AppEvent = { kind: ApplicationEventKind; from?: string | null; to?: string | null; note?: string | null };
 

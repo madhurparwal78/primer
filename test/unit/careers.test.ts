@@ -40,7 +40,7 @@ describe("tailoring result", () => {
     expect(result.gaps).toEqual(expect.arrayContaining(["kubernetes", "go"]));
     expect(result.gaps).not.toContain("rust");
     expect(result.missingKeywords).toContain("rust");
-    expect(result.skillsToAdd).toEqual(["kafka", "postgresql"]); // named in the job, in the resume text, not in Skills
+    expect(result.skillsToAdd.sort()).toEqual(["kafka", "machine learning", "postgresql"]); // named in the job, in the resume text, not in Skills
     expect(result.skillsToAdd).not.toContain("python");
     expect(result.scoreAfter).toBeGreaterThanOrEqual(result.scoreBefore);
   });
@@ -48,7 +48,7 @@ describe("tailoring result", () => {
     const copy = applyTailor(RESUME, result, [0], false, true);
     expect(copy.experience[0].bullets[1]).toBe("Operated Kafka for Python data pipelines");
     expect(copy.summary).toBe(RESUME.summary);
-    expect(copy.skills).toEqual(expect.arrayContaining(["Python", "kafka"]));
+    expect(copy.skills).toEqual(expect.arrayContaining(["Python", "Kafka"])); // the resume's own spelling
     expect(RESUME.experience[0].bullets[1]).toBe("Ran Kafka");
   });
 });

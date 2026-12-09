@@ -258,15 +258,15 @@ export default function ResumePage() {
   }, [openVersion]);
 
   // Import review: the draft sits in the editor unsaved (autosave paused) until "Save as my resume" or "Discard".
-  const [review, setReview] = useState<{ prev: Resume; prevSkills: string; replaces: boolean; warnings: string[] } | null>(null);
+  const [review, setReview] = useState<{ prev: Resume; prevSkills: string; replaces: boolean; warnings: string[]; pasted: boolean } | null>(null);
   const [scratch, setScratch] = useState(false);
   const cur = useRef({ r, skillsText });
   cur.current = { r, skillsText };
   const hasContent = (x: Resume) => !!(x.name || x.summary || x.experience.length || x.education.length || x.skills.length || x.projects.length);
-  const onDraft = useCallback((draft: unknown, warnings: string[]) => {
+  const onDraft = useCallback((draft: unknown, warnings: string[], pasted: boolean) => {
     const { r: prev, skillsText: prevSkills } = cur.current;
     const n = normalize(draft);
-    setReview({ prev, prevSkills, replaces: hasContent(prev), warnings });
+    setReview({ prev, prevSkills, replaces: hasContent(prev), warnings, pasted });
     setR(n);
     setSkillsText(n.skills.join(", "));
     setStatus("idle");
@@ -332,7 +332,7 @@ export default function ResumePage() {
       {loaded === "ok" && review && (
         <div className="import-review no-print" role="region" aria-label="Imported resume" data-testid="import-review">
           <strong>Check everything before saving</strong>
-          <p>We filled the editor from your file. Read each section, fix anything we got wrong, then save.{review.replaces ? " Saving replaces your current resume; tailored versions are not touched." : ""}</p>
+          <p>We filled the editor from your {review.pasted ? "text" : "file"}. Read each section, fix anything we got wrong, then save.{review.replaces ? " Saving replaces your current resume; tailored versions are not touched." : ""}</p>
           {review.warnings.length > 0 && <ul>{review.warnings.slice(0, 6).map((w, i) => <li key={i}>{w}</li>)}</ul>}
           <div className="row">
             <button type="button" className="btn primary" data-testid="resume-import-save" onClick={async () => { await save(r); setReview(null); }}>Save as my resume</button>

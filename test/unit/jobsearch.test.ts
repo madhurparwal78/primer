@@ -153,7 +153,7 @@ describe("sources registry + no automatic submission", () => {
       delete process.env.ENABLE_JOBSPY;
       delete process.env.JOBSPY_URL;
     }
-    expect(user.filter((s) => s.enabled).map((s) => s.id)).toEqual(["greenhouse", "lever", "ashby", "remotive", "remoteok", "arbeitnow", "hn"]);
+    expect(user.filter((s) => s.enabled).map((s) => s.id)).toEqual(["greenhouse", "lever", "ashby", "remotive", "remoteok", "arbeitnow", "hn", "himalayas", "jobicy"]);
   });
   it("job-search code only GETs job data; the only write request goes to our own jobspy sidecar's /search", () => {
     const root = path.join(__dirname, "../../src");

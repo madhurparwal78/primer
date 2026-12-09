@@ -115,6 +115,22 @@ describe("story bank", () => {
     expect((await draftGet(get(B.cookie), ctx(id))).status).toBe(404);
     expect((await (await storiesGet(get(A.cookie))).json()).stories).toHaveLength(1); // drafts not auto-saved
   });
+  it("unresolved prompts block saving; a draft keeps them and survives a reload", async () => {
+    const holey = { title: "Churn model", action: "I chose XGBoost. [what did you decide and why?]", competencies: ["customer focus", "customer", "teamwork"] };
+    const refused = await storiesPost(send(A.cookie, holey));
+    expect(refused.status).toBe(400);
+    expect(await refused.json()).toMatchObject({ code: "unresolved_placeholders", fields: ["action"] });
+    const res = await storiesPost(send(A.cookie, { ...holey, draft: true }));
+    expect(res.status).toBe(201);
+    const draft = (await res.json()).story as Story;
+    expect(draft).toMatchObject({ draft: true, competencies: ["customer", "collaboration"] });
+    const reloaded = (await (await storiesGet(get(A.cookie))).json()).stories as Story[];
+    expect(reloaded.find((s) => s.id === draft.id)?.action).toContain("[what did you decide and why?]");
+    expect((await storyPatch(send(A.cookie, { draft: false }, "PATCH"), ctx(draft.id))).status).toBe(400); // still has a hole
+    const done = await storyPatch(send(A.cookie, { action: "I chose XGBoost because it handled missing values .", draft: false }, "PATCH"), ctx(draft.id));
+    expect((await done.json()).story).toMatchObject({ draft: false, action: "I chose XGBoost because it handled missing values." });
+    await storyDelete(get(A.cookie), ctx(draft.id));
+  });
 });
 
 describe("mock interviews", () => {

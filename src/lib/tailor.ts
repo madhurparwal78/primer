@@ -3,7 +3,8 @@ import { config } from "@/lib/config";
 import { q } from "@/lib/db";
 import { cappedJob } from "@/lib/jobs";
 import { llmObject } from "@/lib/llm";
-import { introducedTerms, keywords, resumeAllText, scoreResume, skillTerms } from "@/lib/resume";
+import { introducedTerms, keywords, resumeAllText } from "@/lib/resume";
+import { canonSkill, lexiconSkills, listingSkills, termPattern, type SkillTerm } from "@/lib/skills";
 import type { Resume, TailorResult } from "@/lib/types";
 
 export const TAILOR_FAILED = "Couldn't tailor your resume right now. Try again in a few minutes.";
@@ -29,22 +30,76 @@ const bulletRefs = (r: Resume): BulletRef[] => [
   ...r.projects.flatMap((p, entry) => p.bullets.map((text, index) => ({ section: "projects" as const, entry, index, text }))),
 ];
 
-/** Job lines that aren't "nice to have": the keywords a missing one counts as a gap. */
-const requiredText = (job: string) => job.split("\n").filter((l) => !/nice to have|bonus|\bplus\b|preferred|ideally/i.test(l)).join("\n");
+// ---- job terms: the recruiter-search skill terms (skills.ts), never places, employers, degrees or filler ----
+const LOCATIONS = new Set(("india bengaluru bangalore hyderabad pune chennai mumbai delhi ncr noida gurgaon gurugram kolkata ahmedabad kochi jaipur " +
+  "karnataka maharashtra telangana usa us uk europe emea apac asia remote hybrid onsite london berlin singapore dubai").split(" "));
+const DEGREES = new Set("b.e b.e. be b.tech btech b.sc bsc m.e m.tech mtech m.sc msc mca bca mba phd ph.d bachelor bachelors master masters degree graduate postgraduate diploma".split(" "));
+const GENERIC = new Set(("learning risk data team work ml/ai ai/ml models model analytics insights business product products problem problems impact " +
+  "stakeholders experience years skills tools platform platforms solutions systems system science engineer engineering scientist analyst").split(" "));
+
+/** Employer names a job text names: "Company: X", "About X", "at/join X", "X is hiring", the title line's "... at X". */
+export function jobCompanies(jobText: string): string[] {
+  const NAME = "([A-Z][\\w&.'-]*(?:\\s+[A-Z][\\w&.'-]*){0,2})";
+  const pats = [new RegExp(`^(?:company|employer|organi[sz]ation)\\s*[:\\-]\\s*${NAME}`, "gm"), new RegExp(`\\bAbout\\s+${NAME}`, "g"),
+    new RegExp(`\\b(?:[Aa]t|[Jj]oin|@)\\s+${NAME}`, "g"), new RegExp(`${NAME}\\s+(?:is hiring|is looking|is seeking|is a |is an |was founded)`, "g")];
+  const out = new Set<string>();
+  for (const re of pats) for (const m of jobText.slice(0, 6000).matchAll(re)) {
+    const name = m[1].replace(/[.,]+$/, "").trim();
+    if (name.length >= 2 && !/^(Us|Our|The|We|This|Least|Scale|Home|Work|Every|A|An|Least)$/.test(name.split(/\s+/)[0]) && !lexiconSkills(name).has(canonSkill(name))) out.add(name);
+  }
+  return [...out];
+}
+
+/** Noise a keyword list must never show: places, degrees, filler words, the job's own employer. */
+function isNoise(term: string, companyWords: Set<string>): boolean {
+  const t = term.toLowerCase();
+  return LOCATIONS.has(t) || DEGREES.has(t) || DEGREES.has(t.replace(/\.$/, "")) || GENERIC.has(t) || companyWords.has(t) || /^\d/.test(t) ||
+    t.split(" ").every((w) => LOCATIONS.has(w) || DEGREES.has(w) || GENERIC.has(w) || companyWords.has(w));
+}
+
+/** The job's skill terms (weighted; lexicon + the resume's own skills + named tools the resume mentions), noise removed. */
+export function jobTerms(resume: Resume, jobText: string): SkillTerm[] {
+  const companies = jobCompanies(jobText);
+  const companyWords = new Set(companies.flatMap((c) => c.toLowerCase().split(/\s+/)));
+  const lower = ` ${resumeAllText(resume).toLowerCase().replace(/[^\p{L}\p{N}+#.]+/gu, " ")} `;
+  return listingSkills(jobText, companies.join(" | "), resume.skills, lower).filter((t) => !isNoise(t.term, companyWords));
+}
 
 /**
- * Top 15 job keywords by importance: mentions + named skill/tool (x2) + in the title line (x2) + in a required (not
- * nice-to-have) line. Deterministic; priority 1 = most important.
+ * Recruiter search match for tailoring (0-100): weighted share of the job's terms the resume shows, where a term shown
+ * both in the Skills list and in the experience/projects/summary counts 1, and in only one of them 0.7 (recruiters
+ * filter on the skills field, then read the roles for evidence). Curved ^0.7 like the resume checks' search match.
  */
-export function rankKeywords(jobText: string, have: string[]): NonNullable<TailorResult["keywords"]> {
-  const kws = keywords(jobText, 40, 10);
-  const skills = new Set(skillTerms(jobText, kws));
-  const required = ` ${requiredText(jobText).toLowerCase()} `;
-  const title = ` ${jobText.split("\n")[0].toLowerCase()} `;
-  const count = (k: string) => (jobText.toLowerCase().match(new RegExp(`(?<![\\p{L}\\p{N}])${k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}])`, "gu")) ?? []).length;
-  const has = (hay: string, k: string) => new RegExp(`(?<![\\p{L}\\p{N}])${k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}])`, "u").test(hay);
-  return kws
-    .map((term, i) => ({ term, i, s: count(term) + (skills.has(term) ? 2 : 0) + (has(title, term) ? 2 : 0) + (has(required, term) ? 1 : 0) }))
+export function tailorScore(resume: Resume, terms: SkillTerm[]): { score: number; matched: string[]; missing: string[] } {
+  const skills = new Set(resume.skills.map(canonSkill));
+  const skillsText = resume.skills.join(", ");
+  const body = [resume.headline, resume.summary, ...resume.experience.flatMap((e) => [e.title, ...e.bullets]), ...resume.projects.flatMap((p) => [p.name, ...p.bullets]),
+    ...resume.education.map((e) => e.details)].join("\n");
+  let got = 0;
+  const matched: string[] = [];
+  for (const t of terms) {
+    const re = termPattern(t.term);
+    const inSkills = skills.has(t.term) || re.test(skillsText);
+    const inBody = re.test(body);
+    if (inSkills || inBody) matched.push(t.term);
+    got += t.weight * (inSkills && inBody ? 1 : inSkills || inBody ? 0.7 : 0);
+  }
+  const total = terms.reduce((n, t) => n + t.weight, 0);
+  return { score: total ? Math.round(100 * Math.pow(got / total, 0.7)) : 0, matched, missing: terms.map((t) => t.term).filter((t) => !matched.includes(t)) };
+}
+
+/** Score of the tailored copy with exactly these suggestions accepted (the apply route reports it). */
+export const scoreAccepted = (resume: Resume, jobText: string, r: Pick<TailorResult, "summary" | "bullets" | "skillsToAdd" | "skillsSection">, accept: number[], summary: boolean, skills: boolean) =>
+  tailorScore(applyTailor(resume, r, accept, summary, skills), jobTerms(resume, jobText)).score;
+
+/**
+ * Top 15 job terms by importance: weight (required 1, nice-to-have 0.5, title x1.5) x2, + mentions, + lexicon skill.
+ * Deterministic; priority 1 = most important.
+ */
+export function rankKeywords(jobText: string, terms: SkillTerm[], have: string[]): NonNullable<TailorResult["keywords"]> {
+  const count = (t: string) => jobText.split("\n").filter((l) => termPattern(t).test(l)).length;
+  return terms
+    .map((t, i) => ({ term: t.term, i, s: 2 * t.weight + Math.min(count(t.term), 4) + (t.lexicon ? 1 : 0) }))
     .sort((a, b) => b.s - a.s || a.i - b.i)
     .slice(0, 15)
     .map((x, i) => ({ term: x.term, priority: i + 1, inResume: have.includes(x.term) }));
@@ -83,13 +138,14 @@ export function tailorPrompt(resume: Resume, jobText: string, evidenced: string[
 export function buildTailorResult(resume: Resume, jobText: string, out: z.infer<typeof TailorSchema>): { result: TailorResult; dropped: number } {
   const ref = resumeAllText(resume);
   const refLower = ` ${ref.toLowerCase().replace(/[^\p{L}\p{N}+#.]+/gu, " ")} `;
-  const jobKw = keywords(jobText);
-  const before = scoreResume(resume, jobText);
-  const evidenced = skillTerms(jobText, before.matched);
+  const terms = jobTerms(resume, jobText);
+  const jobKw = [...keywords(jobText), ...terms.map((t) => t.term)];
+  const before = tailorScore(resume, terms);
+  const evidenced = before.matched;
   const refs = bulletRefs(resume);
   let dropped = 0;
   const lower = (s: string) => ` ${s.toLowerCase().replace(/[^\p{L}\p{N}+#.]+/gu, " ")} `;
-  const added = (b: string, a: string) => before.matched.filter((k) => lower(a).includes(` ${k} `) && !lower(b).includes(` ${k} `));
+  const added = (b: string, a: string) => before.matched.filter((k) => termPattern(k).test(a) && !termPattern(k).test(b));
   // A bullet without a number may carry the exact metric placeholder; everything else must already be in the resume.
   const safeBullet = (b: string, a: string) => {
     if (!a || a === b.trim()) return false;
@@ -114,10 +170,11 @@ export function buildTailorResult(resume: Resume, jobText: string, out: z.infer<
   const grounded = lines.length === 3 && lines.every((l) => l.length <= 200 && !introducedTerms(l, ref, jobKw).length && facts.some((f) => lower(l).includes(` ${f} `) || l.toLowerCase().includes(f) && /\d/.test(f)));
   if (lines.length && !grounded) dropped++;
   const summary = grounded ? { before: resume.summary, after: lines.join("\n") } : null;
-  const skillWords = lower(resume.skills.join(" , "));
-  const skillsToAdd = evidenced.filter((k) => !skillWords.includes(` ${k} `));
-  const required = new Set(skillTerms(jobText, keywords(requiredText(jobText))));
-  const keywordsRanked = rankKeywords(jobText, before.matched);
+  const skillSet = new Set(resume.skills.map(canonSkill));
+  const skillsToAdd = evidenced.filter((k) => !skillSet.has(k) && !termPattern(k).test(resume.skills.join(", ")));
+  const required = new Set(terms.filter((t) => t.weight >= 1 && t.lexicon).map((t) => t.term));
+  const keywordsRanked = rankKeywords(jobText, terms, before.matched);
+  const companyWords = new Set(jobCompanies(jobText).flatMap((c) => c.toLowerCase().split(/\s+/)));
   const result: TailorResult = {
     scoreBefore: before.score,
     scoreAfter: 0,
@@ -127,9 +184,10 @@ export function buildTailorResult(resume: Resume, jobText: string, out: z.infer<
     skillsToAdd,
     gaps: before.missing.filter((k) => required.has(k)),
     keywords: keywordsRanked,
-    skillsSection: skillsSection(resume, out.skills ?? null, evidenced, keywordsRanked.map((k) => k.term), refLower),
+    skillsSection: skillsSection(ref, resume, out.skills ?? null, evidenced, keywordsRanked.map((k) => k.term), refLower, companyWords),
   };
-  result.scoreAfter = scoreResume(applyTailor(resume, result, bullets.map((_, i) => i), true, true), jobText).score;
+  // Everything accepted: the best this tailoring can reach without inventing anything.
+  result.scoreAfter = Math.max(before.score, tailorScore(applyTailor(resume, result, bullets.map((_, i) => i), true, true), terms).score);
   return { result, dropped };
 }
 
@@ -138,15 +196,15 @@ export function buildTailorResult(resume: Resume, jobText: string, out: z.infer<
  * the model's technical list + job tools the resume shows + the resume's skills; functional = the model's list. null
  * when empty. Unevidenced job skills never appear here (they're gaps).
  */
-function skillsSection(resume: Resume, model: { functional?: string[]; technical?: string[] } | null, evidenced: string[], priority: string[], refLower: string): TailorResult["skillsSection"] {
+function skillsSection(ref: string, resume: Resume, model: { functional?: string[]; technical?: string[] } | null, evidenced: string[], priority: string[], refLower: string, companyWords: Set<string>): TailorResult["skillsSection"] {
   const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}+#.]+/gu, " ").trim();
   const inResume = (s: string) => !!norm(s) && refLower.includes(` ${norm(s)} `);
   const spelling = new Map(resume.skills.map((s) => [norm(s), s]));
   const rank = (s: string) => { const i = priority.findIndex((p) => norm(s) === p || norm(s).includes(p)); return i < 0 ? 99 : i; };
   const pick = (xs: string[], skip = new Set<string>()) => {
     const seen = new Set(skip);
-    return xs.map((x) => x.replace(/\s+/g, " ").trim().slice(0, 60)).filter((x) => x && inResume(x) && !seen.has(norm(x)) && !!seen.add(norm(x)))
-      .map((x) => spelling.get(norm(x)) ?? x)
+    return xs.map((x) => x.replace(/\s+/g, " ").trim().slice(0, 60)).filter((x) => x && inResume(x) && !isNoise(norm(x), companyWords) && !seen.has(norm(x)) && !!seen.add(norm(x)))
+      .map((x) => spelling.get(norm(x)) ?? (x === x.toLowerCase() ? termPattern(x).exec(ref)?.[0] ?? x : x)) // the resume's own spelling
       .map((x, i) => ({ x, i })).sort((a, b) => rank(a.x) - rank(b.x) || a.i - b.i).map((v) => v.x);
   };
   const technical = pick([...(model?.technical ?? []), ...evidenced, ...resume.skills]).slice(0, 20);
@@ -174,8 +232,8 @@ export function applyTailor(resume: Resume, r: Pick<TailorResult, "summary" | "b
 
 /** One guarded tailoring LLM call (also used by apply prep). */
 export async function tailorResume(resume: Resume, jobText: string): Promise<{ result: TailorResult; dropped: number }> {
-  const before = scoreResume(resume, jobText);
-  const evidenced = rankKeywords(jobText, before.matched).filter((k) => k.inResume).map((k) => k.term);
+  const terms = jobTerms(resume, jobText);
+  const evidenced = rankKeywords(jobText, terms, tailorScore(resume, terms).matched).filter((k) => k.inResume).map((k) => k.term);
   const { output } = await llmObject(TailorSchema, SYSTEM, tailorPrompt(resume, jobText, evidenced, bulletRefs(resume)));
   return buildTailorResult(resume, jobText, output);
 }

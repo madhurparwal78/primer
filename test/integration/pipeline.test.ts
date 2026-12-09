@@ -383,7 +383,7 @@ describe("requestResearch", () => {
     expect("runId" in first).toBe(true);
     const [{ progress }] = await q<{ progress: ResearchProgress }>(`SELECT progress FROM research_runs WHERE goal_id = $1`, [goalId]);
     expect(progress).toMatchObject({ stage: "queued", llmCalls: 0, round: 0, fetched: {} });
-    expect(send).toHaveBeenLastCalledWith("research", { runId: "runId" in first ? first.runId : "" }, { retryLimit: 0, expireInSeconds: 3600 });
+    expect(send).toHaveBeenLastCalledWith("research", { runId: "runId" in first ? first.runId : "" }, { retryLimit: 0, expireInSeconds: 3600, priority: 0 });
     expect(await requestResearch(goalId)).toMatchObject({ status: 409 });
     await q(`UPDATE research_runs SET status = 'succeeded', finished_at = now() WHERE goal_id = $1`, [goalId]);
     expect(await requestResearch(goalId)).toMatchObject({ status: 429 });

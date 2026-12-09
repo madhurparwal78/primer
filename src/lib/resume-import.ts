@@ -49,6 +49,7 @@ const DraftSchema = z.object({
   education: z.array(z.object({ school: s, degree: s, start: s, end: s, details: s })).nullable().optional(),
   skills: z.array(z.string()).nullable().optional(),
   projects: z.array(z.object({ name: s, url: s, bullets: z.array(z.string()).nullable().optional() })).nullable().optional(),
+  certifications: z.array(z.string()).nullable().optional(),
 });
 type Draft = z.infer<typeof DraftSchema>;
 
@@ -59,7 +60,7 @@ const SYSTEM =
 export const importPrompt = (text: string) =>
   `[[IMPORT]]\nPut this resume into the JSON fields: name, headline, email, phone, location, summary, links [{label, url}], ` +
   `experience [{company, title, location, start, end, bullets}], education [{school, degree, start, end, details}], skills, ` +
-  `projects [{name, url, bullets}]. Copy text exactly; one bullet per bullet point.\n\nResume text:\n"""\n${text}\n"""`;
+  `projects [{name, url, bullets}], certifications (one string per certification/licence). Copy text exactly; one bullet per bullet point.\n\nResume text:\n"""\n${text}\n"""`;
 
 /**
  * Model output → Resume, keeping only what the file says: this is copying, so a value with any word absent from the
@@ -96,6 +97,7 @@ export function groundDraft(d: Draft, text: string): { resume: Resume; dropped: 
     skills: [...new Set(list(splitSkills(d.skills ?? []), 100, 80))],
     projects: (d.projects ?? []).map((p) => ({ name: keep(p.name, 120), url: url(p.url), bullets: list(p.bullets, 8, 400) }))
       .filter((p) => p.name || p.bullets.length).slice(0, 20),
+    certifications: list(d.certifications, 20, 200),
   };
   return { resume, dropped };
 }
@@ -105,12 +107,14 @@ export function splitSkills(lines: string[]): string[] {
   return lines.flatMap((l) => l.split(/[,;|•·](?![^()]*\))/)).map((x) => x.replace(/^[^:()]{1,30}:\s*/, "").trim()).filter(Boolean);
 }
 
-const HEADINGS: [RegExp, "summary" | "experience" | "education" | "skills" | "projects"][] = [
+const HEADINGS: [RegExp, "summary" | "experience" | "education" | "skills" | "projects" | "certifications" | "other"][] = [
   [/^(summary|profile|about( me)?|objective)$/i, "summary"],
   [/^(work |professional )?(experience|employment|work history)$/i, "experience"],
   [/^(education|academics?)$/i, "education"],
   [/^((technical |core )?skills|technologies|tech stack)$/i, "skills"],
   [/^(personal |side )?projects$/i, "projects"],
+  [/^(licen[cs]es (&|and) )?certifications?( (&|and) licen[cs]es)?$|^certificates?$/i, "certifications"],
+  [/^(languages|interests|hobbies|achievements|awards|publications|references|declaration|personal (details|information))$/i, "other"],
 ];
 const BULLET = /^\s*[-•*▪◦●]\s+/;
 const DATES = /((?:[A-Z][a-z]{2,8}\.? )?\d{4})\s*[-–—]+\s*((?:[A-Z][a-z]{2,8}\.? )?\d{4}|present|current|now)/i;
@@ -118,10 +122,10 @@ const DATES = /((?:[A-Z][a-z]{2,8}\.? )?\d{4})\s*[-–—]+\s*((?:[A-Z][a-z]{2,8
 /** Deterministic fallback (no LLM): contact lines, then section headings and bullets. Values are verbatim text. */
 export function fallbackParse(text: string): Resume {
   const lines = text.split("\n").map((l) => l.trim()).filter(Boolean);
-  const r: Resume = { name: "", headline: "", email: "", phone: "", location: "", links: [], summary: "", experience: [], education: [], skills: [], projects: [] };
+  const r: Resume = { name: "", headline: "", email: "", phone: "", location: "", links: [], summary: "", experience: [], education: [], skills: [], projects: [], certifications: [] };
   r.email = text.match(/[\w.+-]+@[\w-]+\.[\w.-]+/)?.[0] ?? "";
   r.phone = (text.match(/\+?\d[\d ().-]{7,}\d/g) ?? []).find((p) => p.replace(/\D/g, "").length >= 9 && !DATES.test(p))?.trim() ?? "";
-  r.links = [...new Set(text.match(/https?:\/\/[^\s)>,]+/g) ?? [])].slice(0, 10).map((url) => ({ label: new URL(url).hostname.replace(/^www\./, ""), url }));
+  r.links = textLinks(text).slice(0, 10);
   let section: (typeof HEADINGS)[number][1] | "head" = "head";
   for (let raw of lines) {
     let line = raw.replace(/^#+\s*/, "").replace(/:$/, "").trim();
@@ -151,6 +155,8 @@ export function fallbackParse(text: string): Resume {
         const d = line.match(DATES);
         r.education.push({ school: line.replace(DATES, "").replace(/[\s,|–—-]+$/, "").trim().slice(0, 160), degree: "", start: d?.[1] ?? "", end: d?.[2] ?? "", details: "" });
       }
+    } else if (section === "certifications") {
+      r.certifications!.push((bullet ?? line).slice(0, 200));
     } else if (section === "projects") {
       if (bullet && r.projects.length) r.projects.at(-1)!.bullets.push(bullet.slice(0, 400));
       else if (!bullet) r.projects.push({ name: line.slice(0, 120), url: "", bullets: [] });
@@ -160,7 +166,39 @@ export function fallbackParse(text: string): Resume {
   r.experience = r.experience.slice(0, 20).map((e) => ({ ...e, bullets: e.bullets.slice(0, 12) }));
   r.projects = r.projects.slice(0, 20).map((p) => ({ ...p, bullets: p.bullets.slice(0, 8) }));
   r.education = r.education.slice(0, 10);
+  r.certifications = [...new Set(r.certifications)].slice(0, 20);
   return r;
+}
+
+// Bare profile links ("linkedin.com/in/asha") count too; stored with https:// (the text's own address).
+const LINK = /\bhttps?:\/\/[^\s)>,|]+|\b(?:www\.)?(?:linkedin\.com\/in|github\.com|gitlab\.com|kaggle\.com|medium\.com|behance\.net|huggingface\.co)\/[^\s)>,|]+/gi;
+const linkLabel = (url: string) => new URL(url).hostname.replace(/^www\./, "");
+/** Every link written in the resume text, as {label, url} (https:// added to bare ones), de-duplicated. Pure. */
+export function textLinks(text: string): { label: string; url: string }[] {
+  const urls = [...new Set((text.match(LINK) ?? []).map((u) => u.replace(/[.;:]+$/, "")).map((u) => (/^https?:\/\//i.test(u) ? u : `https://${u}`)))];
+  return urls.flatMap((url) => { try { return [{ label: linkLabel(url), url }]; } catch { return []; } });
+}
+
+const norm = (u: string) => u.toLowerCase().replace(/^https?:\/\/(www\.)?/, "").replace(/\/+$/, "");
+/**
+ * After structuring: put back links and certifications the text has but the draft lost (verbatim from the text, so
+ * nothing is invented), and warn about details a resume has no field for (notice period, …) so the user knows they
+ * were not imported. Pure.
+ */
+export function keepDropped(resume: Resume, text: string): { resume: Resume; warnings: string[] } {
+  const warnings: string[] = [];
+  const have = new Set([...resume.links.map((l) => norm(l.url)), ...resume.projects.map((p) => norm(p.url)).filter(Boolean)]);
+  const missing = textLinks(text).filter((l) => !have.has(norm(l.url)));
+  const links = [...resume.links, ...missing].slice(0, 10);
+  if (missing.length > links.length - resume.links.length) warnings.push(`Only 10 links fit: ${missing.slice(links.length - resume.links.length).map((l) => l.url).join(", ")} were left out.`);
+  const parsedCerts = fallbackParse(text).certifications ?? [];
+  const certifications = [...new Set([...(resume.certifications ?? []), ...parsedCerts])].slice(0, 20);
+  const notice = text.match(/\bnotice period\b\s*[:\-–]?\s*([^\n]{1,60})/i);
+  if (notice) warnings.push(`Notice period ("${notice[1].trim()}") isn't part of a resume, so it wasn't imported: add it when you apply.`);
+  for (const [re, what] of [[/^\s*(languages( known)?|spoken languages)\s*[:\n]/im, "Languages"], [/^\s*(date of birth|dob|marital status|nationality)\b/im, "Personal details (date of birth, marital status…)"], [/\b(current|expected) (ctc|salary)\b/i, "Salary details"]] as const) {
+    if (re.test(text)) warnings.push(`${what} weren't imported: the resume has no field for them.`);
+  }
+  return { resume: { ...resume, links, certifications }, warnings };
 }
 
 /** Queue a structuring job for already-extracted text (the file itself is never stored), within the daily cap. */
@@ -192,6 +230,9 @@ export async function runImport(id: string): Promise<void> {
     resume = fallbackParse(text);
     warnings.push("Read with a simple parser: please check every section before saving.");
   }
+  const kept = keepDropped(resume, text);
+  resume = kept.resume;
+  warnings.push(...kept.warnings);
   const parsed = ResumeSchema.safeParse(resume);
   if (!parsed.success) console.warn(`[resume-import] ${id}: draft failed validation`, parsed.error.issues[0]);
   if (!resume.experience.length) warnings.push("No work experience was found. Add it before saving.");

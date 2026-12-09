@@ -3,7 +3,7 @@ import { config } from "@/lib/config";
 import { q } from "@/lib/db";
 import { cappedJob } from "@/lib/jobs";
 import { llmObject } from "@/lib/llm";
-import { groundedQuiz, nameTheSource } from "@/lib/rag";
+import { MCQ_RULES, groundedQuiz, nameTheSource } from "@/lib/rag";
 
 export const GEN_FAILED = "Couldn't write new questions right now. Try again in a few minutes.";
 const MAX_NEW = 10;
@@ -31,8 +31,8 @@ const PG_FUNDAMENTALS = FUNDAMENTALS.source.replace(/\\b/g, "\\y");
 
 export const genPrompt = (items: Src[], fundamentals = false) =>
   `[[QUESTIONS n=${items.length}]]\nFor each item below write one multiple-choice question (3-4 choices, one correct) ` +
-  `answerable from that item's text only, with a one-sentence explanation. Return {items: [{index, question, choices, ` +
-  `answerIndex, explanation}]}.` +
+  `whose facts come from that item's text only, with a one-sentence explanation. ${MCQ_RULES} Return {items: [{index, ` +
+  `question, choices, answerIndex, explanation}]}.` +
   (fundamentals
     ? ` These are CS fundamentals / data structures and algorithms items for a technical interview: ask conceptual ` +
       `questions (what a structure or concept does, its time complexity, when to use it, how it behaves on an example), the ` +

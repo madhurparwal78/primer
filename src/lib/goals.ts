@@ -2,7 +2,23 @@ import { q, toVec } from "@/lib/db";
 import { config } from "@/lib/config";
 import { apiError } from "@/lib/http";
 import { embed } from "@/lib/embed";
-import type { Level } from "@/lib/types";
+import { yearsRequired } from "@/lib/jobsearch/search";
+import { getProfile } from "@/lib/profile";
+import type { CareerLevel, CareerProfile, Level } from "@/lib/types";
+
+const FROM_CAREER: Record<CareerLevel, Level> = { fresher: "beginner", mid: "intermediate", senior: "advanced", staff: "advanced", manager: "advanced" };
+
+/**
+ * Level of a job/interview goal: the career profile's level when there is one (the UI's generic level picker defaults
+ * to "beginner", which mislabelled mid-level users), else the job's stated years (5+ advanced, 2+ intermediate, less
+ * beginner), else the requested level, else intermediate.
+ */
+export function goalLevel(profile: Pick<CareerProfile, "level"> | null, jobText: string | null, requested?: Level): Level {
+  if (profile) return FROM_CAREER[profile.level];
+  const years = jobText ? yearsRequired(jobText) : null;
+  if (years != null) return years >= 5 ? "advanced" : years >= 2 ? "intermediate" : "beginner";
+  return requested ?? "intermediate";
+}
 
 /** Goal from a pasted job description. No LLM: the research PLAN reads goals.context later. */
 export async function createGoalFromJob(userId: string, input: { jobText: string; level?: Level; minutesPerDay?: number }): Promise<string> {
@@ -12,7 +28,7 @@ export async function createGoalFromJob(userId: string, input: { jobText: string
   const [row] = await q<{ id: string }>(
     `INSERT INTO goals (user_id, title, level, minutes_per_day, context, embedding, kind)
      VALUES ($1, $2, $3, $4, $5, $6::vector, 'job') RETURNING id`,
-    [userId, title, input.level ?? "intermediate", input.minutesPerDay ?? 20, input.jobText, toVec(vec)],
+    [userId, title, goalLevel(await getProfile(userId), input.jobText, input.level), input.minutesPerDay ?? 20, input.jobText, toVec(vec)],
   );
   return row.id;
 }
@@ -25,7 +41,7 @@ export async function createInterviewGoal(userId: string, input: { jobText: stri
   const [row] = await q<{ id: string }>(
     `INSERT INTO goals (user_id, title, level, minutes_per_day, context, resume_text, embedding, kind)
      VALUES ($1, $2, $3, 20, $4, $5, $6::vector, 'interview') RETURNING id`,
-    [userId, title, input.level ?? "intermediate", input.jobText, input.resumeText, toVec(vec)],
+    [userId, title, goalLevel(await getProfile(userId), input.jobText, input.level), input.jobText, input.resumeText, toVec(vec)],
   );
   return row.id;
 }

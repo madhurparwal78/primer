@@ -55,6 +55,8 @@ export const dimensionsOf = (roundType: MockRoundType) => ROUND_DIMS[roundType].
 const KNOWLEDGE: MockRoundType[] = ["technical", "system_design", "product", "case"];
 /** An off-topic answer (relevance 1-2) cannot score above this. */
 export const OFF_TOPIC_MAX = 40;
+/** ...and none of its dimensions above this. */
+export const OFF_TOPIC_DIM_MAX = 2;
 
 /** Interview-question categories that serve each round (others use the bank below). */
 const ROUND_CATS: Partial<Record<MockRoundType, QuestionCategory[]>> = {
@@ -164,7 +166,7 @@ export async function blueprintQuestions(userId: string, roundType: MockRoundTyp
   if (roundType !== "technical") return [];
   const p = await getProfile(userId);
   if (!p) return [];
-  const topics = getBlueprint(p.roleFamily, p.level, p.region).rounds
+  const topics = getBlueprint(p.roleFamily, p.level, p.region, p.roleTitle).rounds
     .filter((r) => r.id !== "system_design" && r.questionTypes.includes("technical")).flatMap((r) => r.prepTopics);
   return [...new Set(topics.map(topicQuestion).filter((x): x is string => !!x))].map((question) => ({ id: null, question }));
 }
@@ -297,7 +299,8 @@ export function scorePrompt(ctx: { roundType: MockRoundType; question: string; a
     `Answer:\n"""\n${ctx.answer.slice(0, 6000)}\n"""\nCandidate background (resume and stories):\n"""\n${ctx.background.slice(0, 6000)}\n"""\n` +
     `Score the answer 1-5 on each: ${dims.map((x) => `${x.key} (${x.guide})`).join(", ")}. ` +
     `Also score relevance 1-5: does it answer THIS question? 1 = off-topic or answers a different question; an off-topic answer ` +
-    `scores low however good it is otherwise. ` +
+    `scores low however good it is otherwise. Judge EVERY dimension (correctness included) relative to THIS question: content ` +
+    `that is true but does not address what was asked is not correct, deep or well-exampled for this question and scores 1-2. ` +
     (knowledge ? `This is a ${ctx.roundType.replace("_", " ")} round: judge the answer on its merit; do NOT mark it down for not ` +
       `coming from the candidate's own work. ` : "") +
     `strengths: 1-3 short points. improve: 1-3 short, actionable points. betterAnswer: a stronger version of this answer ` +
@@ -328,9 +331,10 @@ function groundPersonal(text: string, reference: string): { text: string; droppe
 /** Pure: clamp scores into the five slots, compute total (gated by relevance), ground the better answer, keep a follow-up only when allowed. */
 export function buildRubric(out: ScoreOut, reference: string, allowFollowUp: boolean, roundType: MockRoundType = "behavioral"): { rubric: Rubric; followUp: string | null; dropped: number } {
   const dims = ROUND_DIMS[roundType];
-  const slots = Object.fromEntries(DIMS.map((k, i) => [k, clamp(out[dims[i].key])])) as Slots;
   const relevance = clamp(out.relevance);
   const offTopic = relevance <= 2;
+  // Off-topic gates EVERY dimension: true-but-unrelated content (fraud metrics for a SQL JOIN question) is not "correct".
+  const slots = Object.fromEntries(DIMS.map((k, i) => [k, Math.min(offTopic ? OFF_TOPIC_DIM_MAX : 5, clamp(out[dims[i].key]))])) as Slots;
   const g = KNOWLEDGE.includes(roundType) ? groundPersonal(out.betterAnswer ?? "", reference) : groundText(out.betterAnswer ?? "", reference);
   const betterAnswer = g.text.length >= 40 ? g.text.slice(0, 2000)
     : KNOWLEDGE.includes(roundType) ? `Restate the question, then cover ${dims.slice(0, 4).map((x) => x.label).join(", ")} in that order, with one concrete example.`

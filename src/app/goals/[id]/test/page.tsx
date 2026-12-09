@@ -301,12 +301,12 @@ function Results({ a, auto, onUpdate, onRetake }: { a: Attempt; auto: boolean; o
   return (
     <div className="results">
       <section className="results-hero" aria-labelledby="res-h">
-        <div data-testid="test-score">
-          <ProgressRing value={(a.score ?? 0) / 100} size={120} label="Score" />
+        <div data-testid="test-score" data-pending={pending || undefined}>
+          {pending ? <a className="btn primary" href="#review-h">Rate answers</a> : <ProgressRing value={(a.score ?? 0) / 100} size={120} label="Score" />}
         </div>
         <div>
-          <h1 id="res-h" className="page-title">{a.score === null ? "Submitted" : a.score >= 80 ? "Strong result" : a.score >= 50 ? "Getting there" : "Worth another pass"}</h1>
-          <p className="meta">{plural(a.questions.length, "question")}{pending ? " · unrated open answers score 0" : ""}</p>
+          <h1 id="res-h" className="page-title">{pending ? "Rate your answers to see your score" : a.score === null ? "Submitted" : a.score >= 80 ? "Strong result" : a.score >= 50 ? "Getting there" : "Worth another pass"}</h1>
+          <p className="meta">{plural(a.questions.length, "question")}{pending ? ` · ${plural(open.filter((q) => !q.selfRating).length, "open answer")} to rate below` : ""}</p>
           {(auto || a.overtime) && <p className="exam-warn" role="status" data-testid="test-overtime">{auto ? "Time ran out, so the test was submitted automatically." : "Submitted after the time limit; marked as overtime."}</p>}
         </div>
       </section>

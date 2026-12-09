@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { q } from "@/lib/db";
 import { apiError, authed, notFound, readJson } from "@/lib/http";
-import { applyTailor, METRIC_PLACEHOLDER } from "@/lib/tailor";
+import { applyTailor, METRIC_PLACEHOLDER, scoreAccepted } from "@/lib/tailor";
 import type { Resume, TailorResult } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -39,5 +39,7 @@ export const POST = authed(async (user, req, { params }: { params: Promise<{ id:
     `INSERT INTO resume_versions (user_id, goal_id, name, data) VALUES ($1, $2, $3, $4) RETURNING id`,
     [user.id, job.goal_id, name, JSON.stringify(data)],
   );
-  return Response.json({ versionId: row.id }, { status: 201 });
+  // The recruiter search match of the saved copy (only the accepted suggestions), vs result.scoreBefore.
+  const score = scoreAccepted(job.resume, job.job_text, { ...job.result, bullets }, body.data.accept, body.data.summary, body.data.skills);
+  return Response.json({ versionId: row.id, score }, { status: 201 });
 });

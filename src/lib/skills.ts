@@ -4,7 +4,7 @@ import type { Resume } from "@/lib/types";
 /**
  * Small local skills lexicon: canonical name → extra spellings. Matching is case-insensitive on word edges, except
  * one-letter / ambiguous names ("Go", "R", "C") which must be written capitalized.
- * ponytail: ~200 common tech/business skills; extend the list when a real listing's skill is missed.
+ * ponytail: ~270 common tech/business/ML skills; extend the list when a real listing's skill is missed.
  */
 const LEXICON: Record<string, string[]> = {
   javascript: ["js", "es6", "ecmascript"], typescript: ["ts"], python: [], java: [], kotlin: [], swift: [], "objective-c": [],
@@ -19,9 +19,9 @@ const LEXICON: Record<string, string[]> = {
   sql: [], postgresql: ["postgres"], mysql: [], sqlite: [], mongodb: ["mongo"], redis: [], cassandra: [], dynamodb: [], elasticsearch: ["opensearch"],
   kafka: [], rabbitmq: [], snowflake: [], bigquery: [], redshift: [], databricks: [], spark: ["pyspark", "apache spark"], hadoop: [], airflow: [],
   dbt: [], etl: [], "data pipelines": ["data pipeline"], "data modeling": [], pandas: [], numpy: [], "scikit-learn": ["sklearn"],
-  tensorflow: [], pytorch: [], keras: [], "machine learning": ["ml"], "deep learning": [], nlp: ["natural language processing"],
-  "computer vision": [], llm: ["llms", "large language models"], rag: [], "prompt engineering": [], mlops: [], "data science": [],
-  statistics: [], "a/b testing": ["ab testing", "experimentation"], tableau: [], "power bi": ["powerbi"], looker: [], excel: [],
+  tensorflow: ["tf2"], pytorch: ["torch"], keras: [], "machine learning": ["ml"], "deep learning": [], nlp: ["natural language processing"],
+  "computer vision": [], llm: ["llms", "large language models"], rag: ["retrieval augmented generation", "retrieval-augmented generation"], "prompt engineering": [], mlops: [], "data science": [],
+  statistics: ["statistical modeling", "statistical modelling", "probability"], "a/b testing": ["ab testing", "a/b tests", "a/b test", "ab tests", "split testing", "experimentation"], tableau: [], "power bi": ["powerbi"], looker: [], excel: [],
   aws: ["amazon web services"], gcp: ["google cloud"], azure: [], docker: [], kubernetes: ["k8s"], terraform: [], ansible: [], helm: [],
   "ci/cd": ["cicd", "continuous integration"], jenkins: [], "github actions": [], gitlab: [], git: [], linux: [], nginx: [], serverless: [],
   lambda: [], microservices: ["microservice"], "distributed systems": [], "system design": [], prometheus: [], grafana: [], datadog: [],
@@ -29,7 +29,21 @@ const LEXICON: Record<string, string[]> = {
   ios: [], android: [], "mobile development": [], unity: [], "unreal engine": [], "embedded systems": ["embedded"], fpga: [], verilog: [],
   "product management": [], agile: ["scrum"], jira: [], seo: [], "technical writing": [], salesforce: [], sap: [], hubspot: [],
   "user research": [], "ux design": ["ux"], "ui design": [], "product design": [], prototyping: [], blockchain: [], "web3": [],
-  testing: ["unit testing", "test automation", "tdd", "tests", "test coverage", "jest", "playwright", "cypress", "pytest"], "performance optimization": ["web performance", "performance"], "state management": ["redux", "zustand", "mobx", "recoil"],
+  // ML / data stack
+  xgboost: [], lightgbm: [], catboost: [], mlflow: [], kubeflow: [], "vertex ai": [], sagemaker: ["amazon sagemaker"], "azure ml": ["azure machine learning"],
+  dask: [], polars: [], jupyter: ["jupyter notebooks"], matplotlib: [], seaborn: [], plotly: [], scipy: [], statsmodels: [],
+  "hugging face": ["huggingface", "hugging face transformers"], langchain: [], llamaindex: [], openai: ["openai api"], onnx: [], triton: [], "tensorrt": [], jax: [],
+  "feature store": ["feature stores", "feast", "tecton"], "feature engineering": [], "model deployment": ["model serving", "model inference", "serving models"],
+  "model monitoring": ["drift detection", "data drift", "model drift"], "hyperparameter tuning": ["hyperparameter optimization", "optuna"],
+  "causal inference": ["causal modeling", "uplift modeling"], "hypothesis testing": ["statistical testing", "significance testing"],
+  "time series": ["time-series", "forecasting"], "recommender systems": ["recommendation systems", "recommendation engines", "recommender system", "recommendations engine"],
+  "imbalanced classification": ["class imbalance", "imbalanced data", "imbalanced datasets", "imbalanced classes", "smote"],
+  "reinforcement learning": [], "generative ai": ["genai", "gen ai"], "fine-tuning": ["fine tuning", "finetuning", "lora", "peft"],
+  "vector databases": ["vector database", "vector db", "vector store", "vector stores", "pinecone", "weaviate", "milvus", "qdrant", "chromadb", "pgvector", "faiss"],
+  transformers: ["transformer models"], opencv: [], spacy: [], nltk: [], "bayesian statistics": ["bayesian"],
+  "dvc": [], "weights & biases": ["wandb"], "ml system design": ["ml systems design", "machine learning system design"], flink: [], hive: [], presto: ["trino"],
+  "delta lake": [], "data warehousing": ["data warehouse"], "data structures": ["data structures and algorithms", "dsa", "algorithms"], "model evaluation": [],
+  testing: ["unit testing", "test automation", "tdd", "test coverage", "jest", "playwright", "cypress", "pytest"], "performance optimization": ["web performance", "performance"], "state management": ["redux", "zustand", "mobx", "recoil"],
 };
 const CASED: Record<string, RegExp> = { go: /(?<![\p{L}\p{N}])(?:Go|Golang|golang)(?![\p{L}\p{N}+#])/u, r: /(?<![\p{L}\p{N}])R(?![\p{L}\p{N}+#&])/u, c: /(?<![\p{L}\p{N}#+])C(?![\p{L}\p{N}+#])/u };
 
@@ -88,9 +102,11 @@ export function listingSkills(text: string, company: string, resumeSkills: strin
   return [...weights].map(([term, weight]) => ({ term, weight, lexicon: lexicon.has(term) })).sort((a, b) => b.weight - a.weight || a.term.localeCompare(b.term));
 }
 
+/** The matcher for a term: its lexicon pattern, else the term on word edges. */
+export const termPattern = (term: string): RegExp => PATTERNS.find(([k]) => k === term)?.[1] ?? edge([term]);
+
 /** Does the resume show this skill? */
 export function resumeHas(resume: Resume, term: string, resumeSkills = new Set(resume.skills.map(canonSkill)), text = resumeText(resume)): boolean {
   if (resumeSkills.has(term)) return true;
-  const p = PATTERNS.find(([k]) => k === term)?.[1] ?? edge([term]);
-  return p.test(text);
+  return termPattern(term).test(text);
 }

@@ -2,6 +2,7 @@ import { q } from "@/lib/db";
 import { getBoss, INTERACTIVE_QUEUES, REAP_STALE_JOBS_SQL, REAP_STALE_RUNS_SQL } from "@/lib/research/enqueue";
 import { llmLane } from "@/lib/llm";
 import { runResearch } from "@/lib/research/pipeline";
+import { runInterviewQuestions } from "@/lib/research/questions-job";
 import { syncCurated } from "@/lib/research/curated-sync";
 import { renderAnimation, requeueStaleVideos, writeAnimation } from "@/lib/animate";
 import { config } from "@/lib/config";
@@ -41,6 +42,7 @@ if (role !== "render") {
   await interactive<{ id: string }>("resume-import", (d) => runImport(d.id));
   await interactive<{ id: string }>("apply-prep", (d) => runApplyPrep(d.id));
   await interactive<{ id: string }>("question-gen", (d) => runQuestionGen(d.id));
+  await interactive<{ goalId: string }>("interview-questions", (d) => runInterviewQuestions(d.goalId));
   await interactive<{ id: string }>("story-draft", (d) => runStoryDraft(d.id));
   await interactive<{ id: string }>("mock-score", (d) => runMockScore(d.id));
   await interactive<{ id: string }>("company-brief", (d) => runBrief(d.id));

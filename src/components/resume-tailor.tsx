@@ -54,12 +54,15 @@ export function ResumeTailor({ beforeStart, onOpen, onPrint, preselectGoal, appI
     }).catch(() => { setGoals([]); setSource("paste"); });
   }, [preselectGoal]);
 
-  // A tailoring job keeps running if the page is left; pick it back up on return.
+  // A tailoring job keeps running if the page is left; pick it back up on return. Otherwise show the latest result.
   useEffect(() => {
     try {
       const saved = JSON.parse(sessionStorage.getItem(JOB_KEY) ?? "null") as Job | null;
-      if (saved?.id) setPhase({ s: "running", job: saved, since: Date.now() });
+      if (saved?.id) { setPhase({ s: "running", job: saved, since: Date.now() }); return; }
     } catch { /* ignore */ }
+    let stop = false;
+    loadLatest().then((l) => { if (!stop && l) setPhase((p) => (p.s === "idle" ? l : p)); });
+    return () => { stop = true; };
   }, []);
 
   const running = phase.s === "running" ? phase.job.id : null;
@@ -148,6 +151,23 @@ export function ResumeTailor({ beforeStart, onOpen, onPrint, preselectGoal, appI
   );
 }
 
+/** Latest finished tailoring from the API; tolerant of either a bare job or a wrapped one. */
+async function loadLatest(): Promise<Phase | null> {
+  for (const url of ["/api/resume/tailor/latest", "/api/resume/tailor?latest=1"]) {
+    const r = await fetch(url).catch(() => null);
+    if (!r?.ok) continue;
+    const d = (await r.json().catch(() => null)) as Record<string, unknown> | null;
+    const raw = (d?.job ?? d?.latest ?? d) as Record<string, unknown> | null;
+    if (!raw || typeof raw !== "object") return null;
+    const res = readTailor(raw.result);
+    const id = typeof raw.id === "string" ? raw.id : "";
+    if (!res || !id) return null;
+    const title = typeof raw.title === "string" && raw.title ? clean(raw.title) : typeof raw.goalTitle === "string" && raw.goalTitle ? clean(raw.goalTitle) : "your last job";
+    return { s: "done", job: { id, goalId: typeof raw.goalId === "string" ? raw.goalId : "", title }, r: res };
+  }
+  return null;
+}
+
 function Running({ since, title, onCancel }: { since: number; title: string; onCancel: () => void }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
@@ -170,7 +190,7 @@ function TailorView({ jobId, title, r, appId, onSaved, onReset }: {
   const [accept, setAccept] = useState<Set<number>>(() => new Set());
   const [summary, setSummary] = useState(false);
   const [skills, setSkills] = useState(false);
-  const [name, setName] = useState(() => `${title} · ${new Date().toLocaleDateString("en-US", { month: "short", day: "numeric" })}`.slice(0, 80));
+  const [name, setName] = useState(() => `${title} · ${new Date().toLocaleDateString(undefined, { month: "short", day: "numeric" })}`.slice(0, 80));
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [fills, setFills] = useState<Record<number, string>>({});
@@ -210,7 +230,9 @@ function TailorView({ jobId, title, r, appId, onSaved, onReset }: {
         <div className="score-bar" role="img" aria-label={`Recruiter search match ${r.scoreBefore} now, up to ${r.scoreAfter} with every suggestion accepted`}>
           <i className="after" /><i className="before" />
         </div>
-        <p className="meta">{gain > 0 ? `Up to +${gain} if you accept every suggestion.` : "Your resume already covers what this job asks for."}</p>
+        <p className="meta" data-testid="tailor-gain">{gain > 0 ? `Up to +${gain} if you accept every suggestion.`
+          : !r.missingKeywords.length && !r.keywords.some((k) => !k.inResume) ? "Your resume already covers what this job asks for."
+          : "Rewrites make your bullets stronger; the search match only changes when skills recruiters search for appear."}</p>
       </div>
 
       {r.keywords.length > 0 ? (
@@ -287,7 +309,7 @@ function TailorView({ jobId, title, r, appId, onSaved, onReset }: {
               const on = accept.has(i);
               return (
                 <li key={i} data-accepted={on || undefined}>
-                  <p className="meta">{b.section === "projects" ? "Project" : "Experience"} {b.entry + 1}, bullet {b.index + 1}{!isSafe(b) && <span className="warn"> · adds a number, check it is true</span>}</p>
+                  <p className="meta">{b.section === "projects" ? "Project" : "Experience"} {b.entry + 1}, bullet {b.index + 1}{!isSafe(b) && <span className="warn"> · {b.after.includes(PLACEHOLDER) ? "add your real number" : "adds a number, check it is true"}</span>}</p>
                   <p className="diff"><del>{b.before}</del>
                     <ins>{b.after.includes(PLACEHOLDER) ? b.after.split(PLACEHOLDER).map((part, k, all) => (
                       <span key={k}>{part}{k < all.length - 1 && (
@@ -337,7 +359,7 @@ function VersionRow({ v, onOpen, onPrint, onDeleted }: { v: Version; onOpen: (v:
   const when = Date.parse(v.createdAt);
   return (
     <li data-testid="resume-version">
-      <span className="v-main"><strong>{v.name}</strong>{Number.isFinite(when) && <small className="meta">{new Date(when).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}</small>}</span>
+      <span className="v-main"><strong>{v.name}</strong>{Number.isFinite(when) && <small className="meta">{new Date(when).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}</small>}</span>
       <span className="v-actions">
         <button type="button" className="icon-btn" aria-label={`Open ${v.name}`} onClick={() => onOpen(v)} data-testid="version-open"><ExternalLink size={18} aria-hidden="true" /></button>
         <button type="button" className="icon-btn" aria-label={`Print ${v.name}`} onClick={() => onPrint(v)} data-testid="version-print"><Printer size={18} aria-hidden="true" /></button>

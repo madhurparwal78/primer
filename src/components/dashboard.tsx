@@ -16,14 +16,12 @@ import { BlueprintCard } from "@/components/blueprint";
 const SKIP_KEY = "primer:profile-skip";
 
 // Profile setup until one exists (unless skipped this browser), then the interview loop it implies.
-function CareerStart({ goalId }: { goalId?: string }) {
-  const [profile, setProfile] = useProfile();
-  const [skipped, setSkipped] = useState(false);
-  useEffect(() => { try { setSkipped(localStorage.getItem(SKIP_KEY) === "1"); } catch { /* private mode */ } }, []);
+type Profile = ReturnType<typeof useProfile>;
+function CareerStart({ goalId, p: [profile, setProfile], skipped, setSkipped }: { goalId?: string; p: Profile; skipped: boolean; setSkipped: (v: boolean) => void }) {
   if (profile === undefined) return null;
   if (profile) return <BlueprintCard key={JSON.stringify(profile)} profile={profile} goalId={goalId} wide />;
   if (skipped) return null;
-  return <ProfileSetup onSaved={setProfile} onSkip={() => { setSkipped(true); try { localStorage.setItem(SKIP_KEY, "1"); } catch { /* private mode */ } }} />;
+  return <ProfileSetup onSaved={setProfile} onSkip={() => setSkipped(true)} />;
 }
 
 const s = (x: unknown) => (typeof x === "string" ? x : "");
@@ -36,7 +34,7 @@ export const pct = (x: unknown) => { const v = n(x); return Math.round(Math.min(
 export function when(iso: string, time = false) {
   const t = Date.parse(iso);
   if (Number.isNaN(t)) return "";
-  return new Date(t).toLocaleString("en-US", time ? { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" } : { month: "short", day: "numeric" });
+  return new Date(t).toLocaleString(undefined, time ? { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" } : { month: "short", day: "numeric" });
 }
 
 interface Dash {
@@ -46,7 +44,8 @@ interface Dash {
   jobs: { searches: number; newMatches: number; topMatches: { listingId: string; title: string; company: string; score: number }[] };
   resume: { hasResume: boolean; bullets: { strong: number; good: number; weak: number } };
   tests: { latest: { id: string; goalId: string; title: string; score: number; submittedAt: string }[] };
-  prep: { stories: number; gaps: string[]; mocks: number; lastScore: number | null; trend: "up" | "down" | "flat" | null };
+  prep: { stories: number; gaps: string[]; mocks: number; lastScore: number | null; trend: "up" | "down" | "flat" | null; unfinishedMock: boolean };
+  unfinishedTest: { goalId: string; id: string } | null;
 }
 
 // Stories + mocks summary; the API shape is new, so accept a few spellings and render nothing that is missing.
@@ -58,7 +57,10 @@ function readPrep(o: Record<string, unknown>): Dash["prep"] {
   const raw = m.lastTotal ?? m.lastScore ?? totals.at(-1);
   const delta = typeof m.trend === "number" ? m.trend : typeof m.change === "number" ? m.change : totals.length >= 2 ? totals.at(-1)! - totals.at(-2)! : null;
   const trend = m.trend === "up" || m.trend === "down" || m.trend === "flat" ? m.trend : delta === null ? null : delta > 0 ? "up" : delta < 0 ? "down" : "flat";
-  return { stories: n(st.count ?? st.total), gaps, mocks: n(m.count ?? m.total), lastScore: typeof raw === "number" ? Math.round(raw) : null, trend };
+  const mocks = n(m.count ?? m.total), lastScore = typeof raw === "number" ? Math.round(raw) : null;
+  // Older APIs have no unfinished flag; any mock without a scored one means it is unfinished.
+  const unfinishedMock = m.unfinished === true || n(m.unfinished) > 0 || n(m.inProgress) > 0 || (mocks > 0 && lastScore === null);
+  return { stories: n(st.count ?? st.total), gaps, mocks, lastScore, trend, unfinishedMock };
 }
 
 function readDash(v: unknown): Dash {
@@ -76,6 +78,8 @@ function readDash(v: unknown): Dash {
     jobs: { searches: n(j.searches), newMatches: n(j.newMatches), topMatches: list(j.topMatches).filter((x) => s(x.title)).slice(0, 3).map((x) => ({ listingId: s(x.listingId), title: s(x.title), company: s(x.company), score: pct(x.score) })) },
     resume: { hasResume: r.hasResume === true, bullets: { strong: n(b.strong), good: n(b.good), weak: n(b.weak) } },
     prep: readPrep(o),
+    unfinishedTest: [obj(o.tests).unfinished, obj(o.tests).inProgress].flatMap((x) => (Array.isArray(x) ? x.map(obj) : x ? [obj(x)] : []))
+      .filter((x) => s(x.goalId)).map((x) => ({ goalId: s(x.goalId), id: s(x.id) }))[0] ?? null,
     tests: { latest: list(obj(o.tests).latest).filter((x) => s(x.id)).slice(0, 3).map((x) => ({ id: s(x.id), goalId: s(x.goalId), title: s(x.title), score: pct(x.score), submittedAt: s(x.submittedAt) })) },
   };
 }
@@ -92,7 +96,43 @@ function Card({ id, icon, title, children, action }: { id: string; icon: React.R
 const Go = ({ href, children, testId, primary }: { href: string; children: React.ReactNode; testId?: string; primary?: boolean }) =>
   <Link className={primary ? "btn primary" : "btn"} href={href} data-testid={testId}>{children} <ChevronRight size={16} aria-hidden="true" /></Link>;
 
+type Action = { key: string; title: string; why: string; href: string; cta: string };
+/** One next step, highest priority first. Pure, so the order is easy to check. */
+export function nextAction(d: Dash, needsProfile: boolean): Action {
+  const a = d.applications;
+  if (needsProfile) return { key: "profile", title: "Finish your career profile", why: "Your role and level decide which questions, tests and openings Primer shows you.", href: "#pf-h", cta: "Finish profile" };
+  if (!d.resume.hasResume) return { key: "resume", title: "Add your resume", why: "Tailoring, job scores and questions about your past all start from it.", href: "/resume", cta: "Add your resume" };
+  if (d.prep.unfinishedMock) return { key: "mock", title: "Finish your mock interview", why: "You have a mock in progress. Finish it to get a score.", href: "/mock", cta: "Finish mock" };
+  if (d.unfinishedTest) return { key: "test", title: "Finish your test", why: "You started a test and have not submitted it.", href: `/goals/${d.unfinishedTest.goalId}/test${d.unfinishedTest.id ? `?attempt=${d.unfinishedTest.id}` : ""}`, cta: "Finish test" };
+  const next = a.upcomingInterviews[0];
+  const weak = [...d.interview].sort((x, y) => y.practiceAgain - x.practiceAgain)[0];
+  if (next && weak) return { key: "practice", title: `Practice before ${next.company || "your interview"}`, why: `Interview ${when(next.at, true)}. ${weak.practiceAgain ? `${plural(weak.practiceAgain, "question")} marked to practice again.` : "Run through your questions once more."}`, href: `/goals/${weak.goalId}/questions`, cta: "Practice now" };
+  const due = a.followUpsDue[0];
+  if (due) return { key: "followup", title: `Follow up with ${due.company || "the employer"}`, why: `A short note keeps you on their list. ${due.role || "Your application"}${due.appliedAt ? `, applied ${when(due.appliedAt)}` : ""}`, href: `/jobs?app=${due.applicationId}`, cta: "Follow up" };
+  if (d.jobs.newMatches > 0) return { key: "matches", title: `Review ${plural(d.jobs.newMatches, "new match", "new matches")}`, why: "Each one is scored against your resume.", href: "/jobs?tab=matches", cta: "Review matches" };
+  const g = d.learning.find((x) => x.ready);
+  if (g) return { key: "learn", title: `Continue ${clean(g.title)}`, why: g.nextTopic ? `Next: ${clean(g.nextTopic)}` : g.dueReviews ? `${plural(g.dueReviews, "review")} due` : "Pick up where you left off.", href: `/goals/${g.goalId}/feed`, cta: "Continue" };
+  return { key: "search", title: "Set up a job search", why: "Search many job boards at once and see how each posting fits.", href: "/jobs?tab=search", cta: "Set up a search" };
+}
+
+function NextAction({ act }: { act: Action }) {
+  return (
+    <section className="dash-card dash-wide next-action" data-testid="next-action" data-key={act.key} aria-labelledby="na-h">
+      <p className="next-action-k">Next best action</p>
+      <h2 id="na-h" className="next-action-h">{act.title}</h2>
+      <p className="meta">{act.why}</p>
+      {act.href.startsWith("#")
+        ? <a className="btn primary" href={act.href} data-testid="next-action-go">{act.cta} <ChevronRight size={16} aria-hidden="true" /></a>
+        : <Go href={act.href} testId="next-action-go" primary>{act.cta}</Go>}
+    </section>
+  );
+}
+
 export function Dashboard() {
+  const prof = useProfile();
+  const [skipped, setSkipped] = useState(false);
+  useEffect(() => { try { setSkipped(localStorage.getItem(SKIP_KEY) === "1"); } catch { /* private mode */ } }, []);
+  const skip = (v: boolean) => { setSkipped(v); try { localStorage.setItem(SKIP_KEY, "1"); } catch { /* private mode */ } };
   const [d, setD] = useState<Dash | null>(null);
   const [failed, setFailed] = useState(false);
   const load = useCallback(() => {
@@ -114,7 +154,8 @@ export function Dashboard() {
 
   return (
     <div className="dash-grid" data-testid="dashboard">
-      <CareerStart goalId={d.interview[0]?.goalId} />
+      {prof[0] !== undefined && <NextAction act={nextAction(d, !prof[0] && !skipped)} />}
+      <CareerStart goalId={d.interview[0]?.goalId} p={prof} skipped={skipped} setSkipped={skip} />
       <Card id="dash-learning" icon={<BookOpen size={18} aria-hidden="true" />} title="Continue learning">
         {d.learning.length ? (
           <ul className="dash-list">
@@ -162,7 +203,7 @@ export function Dashboard() {
           <Link href="/mock" className="dash-prep-item">
             <span className="dash-prep-n">{d.prep.mocks}</span>
             <span className="dash-prep-text"><strong>{d.prep.mocks === 1 ? "Mock" : "Mocks"}</strong>
-              <span className="meta">{d.prep.lastScore !== null ? `Last ${d.prep.lastScore} / 100${d.prep.trend ? ` · ${d.prep.trend === "up" ? "trending up" : d.prep.trend === "down" ? "trending down" : "steady"}` : ""}` : "No scored mocks yet"}</span></span>
+              <span className="meta">{d.prep.lastScore !== null ? `Last ${d.prep.lastScore} / 100${d.prep.trend ? ` · ${d.prep.trend === "up" ? "trending up" : d.prep.trend === "down" ? "trending down" : "steady"}` : ""}` : d.prep.unfinishedMock ? "Finish your mock to get a score" : "No scored mocks yet"}</span></span>
             <ChevronRight size={16} aria-hidden="true" />
           </Link>
         </div>

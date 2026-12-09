@@ -68,12 +68,19 @@ const Issues = ({ items }: { items: string[] }) => (items.length ? <ul className
 export function ResumeChecks({ goals, goalId, onGoal, stamp }: {
   goals: { id: string; title: string }[] | null; goalId: string; onGoal: (id: string) => void; stamp: number;
 }) {
-  const [c, setC] = useState<{ state: "loading" | "error" } | { state: "done"; c: Checks }>({ state: "loading" });
+  const [c, setC] = useState<{ state: "loading" | "error" | "empty" } | { state: "done"; c: Checks }>({ state: "loading" });
   const load = useCallback(() => {
     setC({ state: "loading" });
     fetch(`/api/resume/checks${goalId ? `?goalId=${encodeURIComponent(goalId)}` : ""}`)
-      .then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
-      .then((d) => setC({ state: "done", c: readChecks(d) }))
+      .then(async (r) => {
+        if (r.ok) {
+          const body = await r.json();
+          return setC(body?.empty ? { state: "empty" } : { state: "done", c: readChecks(body) });
+        }
+        const e = (await r.json().catch(() => ({}))) as { code?: string };
+        if (r.status === 404 && e.code === "no_resume") return setC({ state: "empty" });
+        throw r.status;
+      })
       .catch(() => setC({ state: "error" }));
   }, [goalId]);
   useEffect(() => {
@@ -87,10 +94,11 @@ export function ResumeChecks({ goals, goalId, onGoal, stamp }: {
     <section className="panel rc no-print" data-testid="resume-checks" aria-labelledby="rc-h" aria-busy={c.state === "loading"}>
       <div className="panel-head">
         <h2 id="rc-h">Resume checks</h2>
-        <button type="button" className="btn ghost" onClick={load} disabled={c.state === "loading"} aria-label="Run the checks again">
+        <button type="button" className="btn ghost" onClick={load} disabled={c.state === "loading" || c.state === "empty"} aria-label="Run the checks again">
           <RefreshCw size={16} aria-hidden="true" className={c.state === "loading" ? "spin" : undefined} /> {c.state === "loading" ? "Checking" : "Re-check"}
         </button>
       </div>
+      {c.state === "empty" && <p className="muted" data-testid="resume-checks-empty">Add your resume to run checks.</p>}
       {c.state === "error" && <p className="error" role="alert">Could not run the checks. Try Re-check in a moment.</p>}
       {c.state === "loading" && !x && <div className="skeleton list-skel" />}
       {x && (

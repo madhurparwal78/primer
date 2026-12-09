@@ -92,3 +92,23 @@ describe("aptitude generator (deterministic, no LLM)", () => {
     expect(new Set(generateAptitude(5, 30).map((x) => x.id)).size).toBe(30);
   });
 });
+
+describe("blood relations: names match role genders (QA)", () => {
+  it("every name in a male role is male and every name in a female role is female, across seeds", async () => {
+    const { FEMALE_NAMES, MALE_NAMES, MALE_ROLES } = await import("@/lib/aptitude");
+    let checked = 0;
+    for (let seed = 1; seed <= 300; seed++) {
+      for (const x of generateAptitude(seed, 13, "logical").filter((y) => y.kind === "blood_relation")) {
+        const m = x.prompt.match(/^(\w+) is the (\w+) of (\w+)\. (\w+) is the (\w+) of (\w+)\./)!;
+        const [, X, r1, Y, Y2, r2] = m;
+        expect(Y2).toBe(Y);
+        const gender = (role: string) => (MALE_ROLES.has(role) ? MALE_NAMES : FEMALE_NAMES);
+        expect(gender(r1), x.prompt).toContain(X);
+        expect(gender(r2), x.prompt).toContain(Y);
+        expect(new Set([X, Y, m[6]]).size).toBe(3);
+        checked++;
+      }
+    }
+    expect(checked).toBeGreaterThan(50);
+  });
+});

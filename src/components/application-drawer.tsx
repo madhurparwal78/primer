@@ -84,7 +84,12 @@ export function ApplicationDrawer({ a, onClose, onPatch }: { a: JobApplication; 
           </div>
         )}
 
-        <form className="drawer-sec" onSubmit={(e) => { e.preventDefault(); save({ interviewAt: at ? new Date(at).toISOString() : null }, at ? "Interview time saved." : "Interview time cleared."); }}>
+        <form className="drawer-sec" onSubmit={(e) => {
+          e.preventDefault();
+          // A scheduled interview means the application is interviewing; never move it backwards from offer/closed.
+          const bump = at && (a.status === "saved" || a.status === "applied") ? { status: "interviewing" as const } : {};
+          save({ interviewAt: at ? new Date(at).toISOString() : null, ...bump }, at ? `Interview time saved${"status" in bump ? ". Status is now Interviewing." : "."}` : "Interview time cleared.");
+        }}>
           <label className="field"><span><CalendarClock size={16} aria-hidden="true" /> Interview date and time</span>
             <input type="datetime-local" value={at} onChange={(e) => setAt(e.target.value)} data-testid="interview-at" />
           </label>
@@ -114,7 +119,7 @@ export function ApplicationDrawer({ a, onClose, onPatch }: { a: JobApplication; 
                 {events.map((e, i) => (
                   <li key={`${e.at}-${i}`}>
                     <span className="app-tl-dot" aria-hidden="true" />
-                    <div><strong>{text(e)}</strong>{e.note && <p>{e.note}</p>}<span className="meta">{when(e.at, true)}</span></div>
+                    <div><strong>{text(e)}</strong>{e.note && <p>{e.kind === "interview_scheduled" && when(e.note, true) ? when(e.note, true) : e.note}</p>}<span className="meta">{when(e.at, true)}</span></div>
                   </li>
                 ))}
               </ol>

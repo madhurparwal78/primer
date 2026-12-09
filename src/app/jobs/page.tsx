@@ -12,20 +12,27 @@ import { Matches, SearchSetup } from "@/components/job-search";
 import { ApplyAssistant } from "@/components/apply-assistant";
 import { ApplicationDrawer, followUpDue } from "@/components/application-drawer";
 import { when } from "@/components/dashboard";
+import { useProfile } from "@/components/career-profile";
 
 type View = "search" | "matches" | "tracker";
 const VIEWS: { value: View; label: string }[] = [{ value: "search", label: "Search" }, { value: "matches", label: "Matches" }, { value: "tracker", label: "Tracker" }];
 type Draft = { company: string; role: string; url: string; notes: string; status: ApplicationStatus };
 const EMPTY: Draft = { company: "", role: "", url: "", notes: "", status: "saved" };
+type Filter = ApplicationStatus | "active" | "all";
+const ACTIVE: ApplicationStatus[] = ["saved", "applied", "interviewing"];
+const FILTERS: { value: Filter; label: string }[] = [{ value: "active", label: "Active" }, ...STATUSES, { value: "all", label: "All" }];
+const shows = (f: Filter, s: ApplicationStatus) => f === "all" || f === s || (f === "active" && ACTIVE.includes(s));
 
 export default function JobsPage() {
   const [apps, setApps] = useState<JobApplication[] | null>(null);
   const [failed, setFailed] = useState(false);
   const [editing, setEditing] = useState<{ id: string | null; d: Draft } | null>(null);
-  const [tab, setTab] = useState<ApplicationStatus>("saved");
+  const [tab, setTab] = useState<Filter>("active");
   const [msg, setMsg] = useState("");
   const [picked, setPicked] = useState<string | null>(null);
   const [goalRole, setGoalRole] = useState("");
+  const [profile] = useProfile();
+  const profileRole = profile?.roleTitle.trim() ?? "";
   const [view, setView] = useState<View>("tracker");
   const [searchId, setSearchId] = useState<string | null>(null);
   const [applyFor, setApplyFor] = useState<string | null>(null);
@@ -84,12 +91,13 @@ export default function JobsPage() {
     const { ok, data } = await send<{ application?: unknown; id?: string }>("/api/applications", "POST", body);
     if (!ok) { setMsg(friendlyError(data.error, "Could not add that job.")); return; }
     setEditing(null);
-    setTab(d.status);
+    if (!shows(tab, d.status)) setTab(d.status);
     load();
   }
 
   const latest = [...(apps ?? [])].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
-  const prefill = (apps?.find((a) => a.id === picked) ?? latest)?.role || goalRole;
+  // A card's own "Find openings" wins; otherwise the career profile's role, then the newest job, then a job goal.
+  const prefill = apps?.find((a) => a.id === picked)?.role || profileRole || latest?.role || goalRole;
   const findFor = (id: string) => {
     setPicked(id);
     requestAnimationFrame(() => document.getElementById("find-openings")?.scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }));
@@ -97,6 +105,7 @@ export default function JobsPage() {
   const applyApp = apps?.find((a) => a.id === applyFor);
   const detailApp = view === "tracker" ? apps?.find((a) => a.id === detail) : undefined;
   const by = (s: ApplicationStatus) => (apps ?? []).filter((a) => a.status === s);
+  const count = (f: Filter) => (apps ?? []).filter((a) => shows(f, a.status)).length;
 
   return (
     <div className="jobs-page">
@@ -107,14 +116,14 @@ export default function JobsPage() {
           <h1 className="page-title">Jobs</h1>
           <p className="lede">Search many job boards, see how well each posting fits, and get each application ready. You submit it yourself on the employer&apos;s site.</p>
         </div>
-        {view === "tracker" && <button type="button" className="btn primary" data-testid="jobs-add" onClick={() => setEditing({ id: null, d: { ...EMPTY, status: tab } })}>
+        {view === "tracker" && <button type="button" className="btn primary" data-testid="jobs-add" onClick={() => setEditing({ id: null, d: { ...EMPTY, status: tab === "active" || tab === "all" ? "saved" : tab } })}>
           <Plus size={18} aria-hidden="true" /> Add a job
         </button>}
       </div>
       <div className="jobs-views" role="group" aria-label="Jobs view">
         {VIEWS.map((v) => <button key={v.value} type="button" aria-pressed={view === v.value} data-testid={`jobs-view-${v.value}`} onClick={() => go(v.value)}>{v.label}</button>)}
       </div>
-      {view === "search" && <SearchSetup initialQuery={goalRole} onRan={(id) => { setSearchId(id); go("matches"); }} onOpen={(id) => { setSearchId(id); go("matches"); }} />}
+      {view === "search" && <SearchSetup key={profileRole || goalRole} initialQuery={profileRole || goalRole} onRan={(id) => { setSearchId(id); go("matches"); }} onOpen={(id) => { setSearchId(id); go("matches"); }} />}
       {view === "matches" && <Matches searchId={searchId} onPick={setSearchId} onSaved={load} />}
       {view === "tracker" && <>
       {msg && <p className="error" role="alert">{msg}</p>}
@@ -160,9 +169,9 @@ export default function JobsPage() {
       ) : (
         <>
           <div className="status-tabs" role="group" aria-label="Show status">
-            {STATUSES.map((s) => (
-              <button key={s.value} type="button" aria-pressed={tab === s.value} onClick={() => setTab(s.value)}>
-                {s.label} <span className="meta">{by(s.value).length}</span>
+            {FILTERS.map((s) => (
+              <button key={s.value} type="button" aria-pressed={tab === s.value} data-testid={`jobs-filter-${s.value}`} onClick={() => setTab(s.value)}>
+                {s.label} <span className="meta">{count(s.value)}</span>
               </button>
             ))}
           </div>
@@ -176,9 +185,10 @@ export default function JobsPage() {
               <ApplyAssistant key={applyApp.id} appId={applyApp.id} autoStart onApplied={() => { setMsg(""); load(); }} />
             </section>
           )}
-          <div className="board">
+          {apps.length > 0 && count(tab) === 0 && <p className="muted jobs-empty">Nothing here. Pick another filter to see the rest.</p>}
+          <div className="board" data-multi={tab === "active" || tab === "all" || undefined}>
             {STATUSES.map((s) => (
-              <section key={s.value} className="board-col" data-active={tab === s.value || undefined} aria-labelledby={`col-${s.value}`}>
+              <section key={s.value} className="board-col" data-active={shows(tab, s.value) || undefined} data-empty={!by(s.value).length || undefined} aria-labelledby={`col-${s.value}`}>
                 <h2 id={`col-${s.value}`} className="board-col-h">{s.label} <span className="meta">{by(s.value).length}</span></h2>
                 <ul>
                   {by(s.value).map((a) => (

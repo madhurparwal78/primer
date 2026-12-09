@@ -66,7 +66,9 @@ describe("career profile + blueprint API", () => {
 
 describe("resume checks API", () => {
   it("404 without a resume; checks without a goal; recruiter search match with a job goal", async () => {
-    expect((await checksRoute(new Request("http://t/api/resume/checks"))).status).toBe(404);
+    const none = await checksRoute(new Request("http://t/api/resume/checks"));
+    expect(none.status).toBe(200); // empty state, not a 404
+    expect(await none.json()).toMatchObject({ empty: true, message: expect.stringMatching(/resume/i), knockouts: [], searchMatch: null });
     await saveResume(LOCAL_USER, RESUME);
     const plain = await json(checksRoute(new Request("http://t/api/resume/checks")));
     expect(Object.keys(plain).sort()).toEqual(["knockouts", "length", "parseSafety", "regional", "searchMatch", "skim"]);
@@ -108,7 +110,7 @@ describe("interview-first research and feed", () => {
     const [jobGoal, learnGoal] = [await make("job"), await make("learn")];
     const items = await q<{ id: string }>(
       `INSERT INTO content_items (type, canonical_url, title, summary, source, role, key_points)
-       SELECT 'article', 'https://example.test/${TAG}/' || i, '${TAG} item ' || i, 's', 'fixture', CASE WHEN i = 0 THEN 'concept' ELSE 'deep' END, ARRAY['point']
+       SELECT 'article', 'https://example.test/${TAG}/' || i, '${TAG}t item ' || i, 's', 'fixture', CASE WHEN i = 0 THEN 'concept' ELSE 'deep' END, ARRAY['point']
          FROM generate_series(0, 2) i RETURNING id`);
     for (const g of [jobGoal, learnGoal]) {
       await q(`INSERT INTO goal_items (goal_id, item_id, topic, relevance) SELECT $1, unnest($2::uuid[]), $3, 0.9`, [g, items.map((x) => x.id), topics[0].name]);

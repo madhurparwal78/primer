@@ -60,6 +60,10 @@ const numeric = (rng: Rng, ans: number, wrong: number[], fmt: (n: number) => str
 
 type Built = Omit<AptitudeQuestion, "id" | "section" | "topic">;
 const NAMES = ["Ravi", "Asha", "Kiran", "Meena", "Arjun", "Priya", "Vikram", "Neha", "Rahul", "Sneha"];
+// Blood relations: unambiguous names per gender (no unisex names like Kiran), so "X is the father of Y" never names a woman.
+export const MALE_NAMES = ["Ravi", "Arjun", "Vikram", "Rahul", "Amit", "Suresh"];
+export const FEMALE_NAMES = ["Asha", "Meena", "Priya", "Neha", "Sneha", "Kavya"];
+export const MALE_ROLES = new Set(["father", "brother", "son", "uncle", "husband", "grandfather", "nephew", "grandson"]);
 const WORDS = ["CAT", "DOG", "SUN", "MAP", "PEN", "BOX", "CUP", "HAT", "KEY", "JAR", "BAT", "FAN"];
 
 const BUILDERS: Record<AptitudeKind, (rng: Rng) => Built> = {
@@ -221,7 +225,11 @@ const BUILDERS: Record<AptitudeKind, (rng: Rng) => Built> = {
     const i = int(rng, 0, patterns.length - 1);
     const g = rng() < 0.5 ? 0 : 1;
     const [r1, r2, ans] = patterns[i];
-    const [X, Y, Z] = [NAMES[int(rng, 0, 3)], NAMES[int(rng, 4, 6)], NAMES[int(rng, 7, 9)]];
+    // Names match the roles: X's gender is g, Y's follows from Y's role to Z; Z (not gendered by the puzzle) is anyone else.
+    const named = (male: boolean, not: string[]) => pick(rng, (male ? MALE_NAMES : FEMALE_NAMES).filter((n) => !not.includes(n)));
+    const X = named(g === 0, []);
+    const Y = named(MALE_ROLES.has(r2[g]), [X]);
+    const Z = named(rng() < 0.5, [X, Y]);
     const answer = ans[g];
     const pool = ["father", "mother", "uncle", "aunt", "brother", "sister", "grandfather", "grandmother", "nephew", "niece", "son", "daughter", "cousin", "grandson", "granddaughter"];
     return {

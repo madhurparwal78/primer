@@ -176,7 +176,7 @@ const ATS = {
 };
 async function fetchAts(ats: keyof typeof ATS, s: SearchInput): Promise<ListingIn[]> {
   const out: ListingIn[] = [];
-  for (const c of s.companies.filter((c) => c.ats === ats).slice(0, 20)) {
+  for (const c of s.companies.filter((c) => c.ats === ats).slice(0, 40)) { // up to 20 of the user's + the India defaults
     try {
       out.push(...(await cached<ListingIn>(`job:${ats}`, c.slug, () => ATS[ats](c.slug), CACHE_DAYS)));
     } catch (e) {
@@ -185,6 +185,57 @@ async function fetchAts(ats: keyof typeof ATS, s: SearchInput): Promise<ListingI
   }
   return out;
 }
+
+// ---- Himalayas (https://himalayas.app/api): free search API; Apply must use applicationLink, credit Himalayas with a link ----
+type HimalayasJob = { title: string; companyName: string; guid: string; applicationLink?: string; locationRestrictions?: string[]; description?: string; excerpt?: string;
+  pubDate?: number; minSalary?: number | null; maxSalary?: number | null; currency?: string | null; seniority?: string[]; categories?: string[] };
+export const parseHimalayas = (raw: { jobs?: HimalayasJob[] }): ListingIn[] => (raw.jobs ?? []).filter((j) => j.title && j.guid).map((j) => ({
+  source: "himalayas", externalId: j.guid, title: j.title.trim(), company: j.companyName?.trim() || "Unknown",
+  location: j.locationRestrictions?.length ? j.locationRestrictions.join(", ") : "Worldwide", remote: true,
+  salary: money(j.minSalary, j.maxSalary, j.currency ? `${j.currency} ` : "$"), url: j.applicationLink || j.guid,
+  description: cleanText((j.description || j.excerpt || "") + tagsLine([...(j.seniority ?? []), ...(j.categories ?? [])].map((c) => c.replace(/-/g, " ")))), postedAt: iso(j.pubDate),
+}));
+/** Query search, 3 pages of 20; country from the location, else India for India-region users. */
+async function fetchHimalayas(s: SearchInput, region: string | null): Promise<ListingIn[]> {
+  const country = s.location && !s.remote ? adzunaCountry(s.location) : region === "india" ? "in" : null;
+  const out: ListingIn[] = [];
+  for (const page of [1, 2, 3]) {
+    const params = new URLSearchParams({ q: s.query, page: String(page) });
+    if (country && (s.location || region === "india")) params.set("country", country);
+    const r = await politeJson<{ jobs?: HimalayasJob[] }>(`https://himalayas.app/jobs/api/search?${params}`);
+    out.push(...parseHimalayas(r));
+    if ((r.jobs ?? []).length < 20) break;
+  }
+  return out;
+}
+
+// ---- Jobicy (https://jobi.cy/apidocs): credit Jobicy with a direct link; apply buttons go to the job's own URL ----
+type JobicyJob = { id: number | string; url: string; jobTitle: string; companyName?: string; jobGeo?: string; jobLevel?: string; jobIndustry?: string[];
+  jobDescription?: string; jobExcerpt?: string; pubDate?: string; salaryMin?: number; salaryMax?: number; salaryCurrency?: string };
+export const parseJobicy = (raw: { jobs?: JobicyJob[] }): ListingIn[] => (raw.jobs ?? []).filter((j) => j.jobTitle && j.url).map((j) => ({
+  source: "jobicy", externalId: String(j.id), title: decodeEntities(j.jobTitle.trim()), company: decodeEntities(j.companyName?.trim() || "Unknown"),
+  location: j.jobGeo?.replace(/\s*,\s*/g, ", ").trim() || "Anywhere", remote: true,
+  salary: money(j.salaryMin, j.salaryMax, j.salaryCurrency ? `${j.salaryCurrency} ` : "$"), url: j.url,
+  description: cleanText((j.jobDescription || j.jobExcerpt || "") + tagsLine([j.jobLevel, ...(j.jobIndustry ?? [])].filter(Boolean))), postedAt: iso(j.pubDate),
+}));
+/** Newest 100 (whole feed) plus, for India-region users, the India-eligible ones. */
+async function fetchJobicy(region: string | null): Promise<ListingIn[]> {
+  const urls = ["https://jobicy.com/api/jobs?count=100", ...(region === "india" ? ["https://jobicy.com/api/jobs?count=100&geo=india"] : [])];
+  const out: ListingIn[] = [];
+  for (const u of urls) out.push(...parseJobicy(await politeJson(u)));
+  return out;
+}
+
+/**
+ * Public ATS boards of companies hiring tech roles in India (each checked live in Dec 2026 to list India jobs). Searched
+ * automatically for India-region users, after the boards they added themselves.
+ */
+export const INDIA_COMPANIES: Company[] = [
+  ..."groww inmobi rubrik databricks observeai sigmoid highradius hackerrank zscaler okta mongodb gitlab elastic netskope twilio stripe agoda airbnb"
+    .split(" ").map((slug) => ({ ats: "greenhouse" as const, slug })),
+  ..."meesho cred zeta mindtickle fampay paytm acceldata hevodata nium".split(" ").map((slug) => ({ ats: "lever" as const, slug })),
+  ..."atlan sarvam tekion snowflake spotdraft headout".split(" ").map((slug) => ({ ats: "ashby" as const, slug })),
+];
 
 // ---- JobSpy sidecar (opt-in, owner-only): LinkedIn / Indeed / Glassdoor scraping, low volume ----
 type SpyJob = { id?: string; site: string; url: string; title: string; company?: string | null; location?: string | null; is_remote?: boolean | null; salary?: string | null; description?: string | null; date_posted?: string | null };
@@ -198,7 +249,8 @@ const fetchJobSpy = async (s: SearchInput) => parseJobSpy(await politeJson(`${co
 }, 180_000));
 
 // ---- registry ----
-type Source = Omit<JobSourceInfo, "enabled"> & { available: () => boolean; fetch: (s: SearchInput) => Promise<ListingIn[]> };
+/** region: the user's region ("india" | "global"), used by sources that can filter by country. */
+type Source = Omit<JobSourceInfo, "enabled"> & { available: () => boolean; fetch: (s: SearchInput, region: string | null) => Promise<ListingIn[]> };
 const key = (s: SearchInput) => `${s.query.toLowerCase()}|${(s.location ?? "").toLowerCase()}|${s.remote}`;
 /** Feed-style APIs have no useful query param: cache the whole feed once, filter per search (filterListings). */
 const feed = (id: string, url: string, parse: (raw: never) => ListingIn[]) => () => cached<ListingIn>(`job:${id}`, "all", async () => parse(await politeJson(url)), CACHE_DAYS);
@@ -222,6 +274,12 @@ export const SOURCES: Source[] = [
   { id: "hn", label: "HN Who is hiring", kind: "api", needsKey: false, ownerOnly: false, available: () => true,
     note: "This month's Ask HN: Who is hiring? thread (company, role and location read from each post's first line).",
     fetch: () => cached<ListingIn>("job:hn", "latest", fetchHnHiring, CACHE_DAYS) },
+  { id: "himalayas", label: "Himalayas", kind: "api", needsKey: false, ownerOnly: false, available: () => true,
+    note: "Remote jobs searched by your query, including India-eligible roles. Listings link back to Himalayas; apply through its link.",
+    fetch: (s, region) => cached<ListingIn>("job:himalayas", `${key(s)}|${region ?? ""}`, () => fetchHimalayas(s, region), CACHE_DAYS) },
+  { id: "jobicy", label: "Jobicy", kind: "api", needsKey: false, ownerOnly: false, available: () => true,
+    note: "Remote jobs: the 100 newest, plus India-eligible ones for India-region users. Jobicy is credited with a link on each listing.",
+    fetch: (_s, region) => cached<ListingIn>("job:jobicy", region ?? "", () => fetchJobicy(region), CACHE_DAYS) },
   { id: "adzuna", label: "Adzuna", kind: "api", needsKey: true, ownerOnly: false, available: () => !!(config.ADZUNA_APP_ID && config.ADZUNA_APP_KEY),
     note: "Large aggregator (US, UK, India and 16 more countries, picked from the location). Needs ADZUNA_APP_ID/ADZUNA_APP_KEY. Descriptions are short snippets.",
     fetch: (s) => cached<ListingIn>("job:adzuna", key(s), () => fetchAdzuna(s), CACHE_DAYS) },

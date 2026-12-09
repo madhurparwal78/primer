@@ -11,24 +11,62 @@ export const STORY_DRAFT_DAILY_CAP = Number(process.env.STORY_DRAFT_DAILY_CAP ??
 export const MAX_STORIES = 50;
 export const DRAFT_FAILED = "Couldn't draft stories right now. Try again in a few minutes.";
 
-const field = (max: number) => z.string().trim().max(max);
+/** "ownership ." -> "ownership.": no space before punctuation, single spaces. */
+export const tidy = (t: string) => t.replace(/[ \t]+([.,;:!?)])/g, "$1").replace(/\( +/g, "(").replace(/[ \t]{2,}/g, " ").trim();
+const field = (max: number) => z.string().trim().max(max).transform(tidy);
+
+// Synonyms the UI and models use -> the canonical competency list (one tag per idea: no "teamwork" next to "collaboration").
+const COMPETENCY_SYNONYMS: [RegExp, Competency][] = [
+  [/^(customer|client|user)s?( focus| obsession| centric\w*| first)?$/, "customer"],
+  [/^(team ?work|collaborat\w*|cooperat\w*|working with others|cross[- ]functional\w*)$/, "collaboration"],
+  [/^(lead\w*|mentor\w*|people management)$/, "leadership"],
+  [/^(owner\w*|accountab\w*|bias for action)$/, "ownership"],
+  [/^(conflict\w*( resolution)?|disagree\w*)$/, "conflict"],
+  [/^(fail\w*|mistakes?|setbacks?)$/, "failure"],
+  [/^(impact|results?|delivering results|deliver\w*)$/, "impact"],
+  [/^((dealing with |handling )?ambigu\w*)$/, "ambiguity"],
+  [/^(learn\w*|growth( mindset)?|curiosity)$/, "learning"],
+  [/^(influenc\w*|persua\w*|stakeholder management)$/, "influence"],
+];
+export function canonicalCompetency(c: string): Competency | null {
+  const k = c.toLowerCase().replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim();
+  if ((COMPETENCIES as readonly string[]).includes(k)) return k as Competency;
+  return COMPETENCY_SYNONYMS.find(([re]) => re.test(k))?.[1] ?? null;
+}
+/** Canonical, de-duplicated tags; unknown ones are kept so validation can name them. */
+const competencyList = (xs: unknown) =>
+  Array.isArray(xs) ? [...new Set(xs.map((x) => (typeof x === "string" ? canonicalCompetency(x) ?? x : x)))] : xs;
+
 const StoryFields = z.object({
-  title: field(160).min(1),
+  title: field(160).pipe(z.string().min(1)),
   situation: field(2000),
   task: field(2000),
   action: field(3000),
   result: field(2000),
-  metrics: z.array(field(200).min(1)).max(10),
-  competencies: z.array(z.enum(COMPETENCIES)).max(10),
+  metrics: z.array(field(200).pipe(z.string().min(1))).max(10),
+  competencies: z.preprocess(competencyList, z.array(z.enum(COMPETENCIES)).max(10)),
   source: z.enum(["user", "resume_draft"]),
+  draft: z.boolean(),
 });
 // PATCH has no defaults: zod 4 applies inner defaults even under .partial(), which would wipe omitted fields.
 export const StoryPatch = StoryFields.partial();
 export const StoryBody = StoryFields.extend({
   situation: StoryFields.shape.situation.default(""), task: StoryFields.shape.task.default(""), action: StoryFields.shape.action.default(""),
   result: StoryFields.shape.result.default(""), metrics: StoryFields.shape.metrics.default([]), competencies: StoryFields.shape.competencies.default([]),
-  source: StoryFields.shape.source.default("user"),
+  source: StoryFields.shape.source.default("user"), draft: StoryFields.shape.draft.default(false),
 });
+
+/** Fill-in prompts left by drafting ("[add detail]", "[what did you decide and why?]"): any [bracketed words]. */
+const HOLE = /\[[^\]\n]*[a-z][^\]\n]*\]/i;
+/** Fields of a story that still hold a fill-in prompt (a saved, non-draft story must have none). Pure. */
+export const unresolvedFields = (s: Partial<Pick<Story, "title" | "situation" | "task" | "action" | "result" | "metrics">>) =>
+  (["title", "situation", "task", "action", "result"] as const).filter((k) => HOLE.test(s[k] ?? "")).concat((s.metrics ?? []).some((m) => HOLE.test(m)) ? ["metrics"] as never[] : []);
+export type Unresolved = { unresolved: string[] };
+/** 400 naming the fields still holding a prompt; the client can save as a draft ({draft: true}) instead. */
+export const unresolvedError = (fields: string[]) =>
+  Response.json({ error: `Replace the [bracketed] prompts in ${fields.join(", ")} with something true before saving, or save it as a draft.`,
+    code: "unresolved_placeholders", fields }, { status: 400 });
+
 export const STORY_FIELDS = {
   title: "Give the story a title (up to 160 characters).",
   situation: "The situation can be up to 2,000 characters.",
@@ -38,9 +76,10 @@ export const STORY_FIELDS = {
   metrics: "Add up to 10 metrics, each up to 200 characters.",
   competencies: `Pick competencies from: ${COMPETENCIES.join(", ")}.`,
   source: "Source must be user or resume_draft.",
+  draft: "draft must be true or false.",
 };
 
-const COLS = `id, title, situation, task, action, result, metrics, competencies, source, updated_at AS "updatedAt"`;
+const COLS = `id, title, situation, task, action, result, metrics, competencies, source, draft, updated_at AS "updatedAt"`;
 type Row = Omit<Story, "updatedAt"> & { updatedAt: Date };
 const toStory = (r: Row): Story => ({ ...r, updatedAt: r.updatedAt.toISOString() });
 
@@ -48,21 +87,29 @@ export async function listStories(userId: string): Promise<Story[]> {
   return (await q<Row>(`SELECT ${COLS} FROM stories WHERE user_id = $1 ORDER BY updated_at DESC, id`, [userId])).map(toStory);
 }
 
-export async function createStory(userId: string, s: z.infer<typeof StoryBody>): Promise<Story | "limit"> {
+export async function createStory(userId: string, s: z.infer<typeof StoryBody>): Promise<Story | "limit" | Unresolved> {
+  const unresolved = s.draft ? [] : unresolvedFields(s);
+  if (unresolved.length) return { unresolved };
   const [row] = await q<Row>(
-    `INSERT INTO stories (user_id, title, situation, task, action, result, metrics, competencies, source)
-     SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9 WHERE (SELECT count(*) FROM stories WHERE user_id = $1) < $10 RETURNING ${COLS}`,
-    [userId, s.title, s.situation, s.task, s.action, s.result, s.metrics, s.competencies, s.source, MAX_STORIES]);
+    `INSERT INTO stories (user_id, title, situation, task, action, result, metrics, competencies, source, draft)
+     SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $11 WHERE (SELECT count(*) FROM stories WHERE user_id = $1) < $10 RETURNING ${COLS}`,
+    [userId, s.title, s.situation, s.task, s.action, s.result, s.metrics, s.competencies, s.source, MAX_STORIES, s.draft]);
   return row ? toStory(row) : "limit";
 }
 
-export async function updateStory(userId: string, id: string, p: z.infer<typeof StoryPatch>): Promise<Story | null> {
+/** A patch that leaves (or makes) the story final is refused while any field, old or new, still holds a fill-in prompt. */
+export async function updateStory(userId: string, id: string, p: z.infer<typeof StoryPatch>): Promise<Story | null | Unresolved> {
+  const [cur] = await q<Row>(`SELECT ${COLS} FROM stories WHERE id = $1 AND user_id = $2`, [id, userId]);
+  if (!cur) return null;
+  const next = { ...cur, ...Object.fromEntries(Object.entries(p).filter(([, v]) => v !== undefined)) };
+  const unresolved = next.draft ? [] : unresolvedFields(next);
+  if (unresolved.length) return { unresolved };
   const [row] = await q<Row>(
     `UPDATE stories SET title = coalesce($3, title), situation = coalesce($4, situation), task = coalesce($5, task),
             action = coalesce($6, action), result = coalesce($7, result), metrics = coalesce($8, metrics),
-            competencies = coalesce($9, competencies), source = coalesce($10, source), updated_at = now()
+            competencies = coalesce($9, competencies), source = coalesce($10, source), draft = coalesce($11, draft), updated_at = now()
       WHERE id = $1 AND user_id = $2 RETURNING ${COLS}`,
-    [id, userId, p.title ?? null, p.situation ?? null, p.task ?? null, p.action ?? null, p.result ?? null, p.metrics ?? null, p.competencies ?? null, p.source ?? null]);
+    [id, userId, p.title ?? null, p.situation ?? null, p.task ?? null, p.action ?? null, p.result ?? null, p.metrics ?? null, p.competencies ?? null, p.source ?? null, p.draft ?? null]);
   return row ? toStory(row) : null;
 }
 
@@ -75,7 +122,7 @@ export function coverageOf(stories: Pick<Story, "competencies">[]): { competenci
   const competencies = COMPETENCIES.map((name) => ({ name, count: stories.filter((s) => s.competencies.includes(name)).length }));
   return { competencies, gaps: competencies.filter((c) => !c.count).map((c) => c.name) };
 }
-export const storyCoverage = async (userId: string) => coverageOf(await listStories(userId));
+export const storyCoverage = async (userId: string) => coverageOf((await listStories(userId)).filter((s) => !s.draft));
 
 // --- Drafting from the resume (worker) ---
 
@@ -128,7 +175,7 @@ export function buildDrafts(resume: Resume, raw: z.infer<typeof DraftSchema>["st
   const ground = (t: string | undefined) => {
     const g = groundText((t ?? "").trim(), ref);
     dropped += g.dropped;
-    return g.text.replace(/\s+/g, " ").trim().slice(0, 2000) || PLACEHOLDER;
+    return tidy(g.text.replace(/\s+/g, " ")).slice(0, 2000) || PLACEHOLDER;
   };
   const drafts: StoryDraft[] = [];
   for (const s of raw) {
@@ -142,7 +189,7 @@ export function buildDrafts(resume: Resume, raw: z.infer<typeof DraftSchema>["st
     drafts.push({
       title: title === PLACEHOLDER ? `Story ${drafts.length + 1}` : title.slice(0, 160), ...star,
       metrics: [...new Set(metrics)].slice(0, 5),
-      competencies: [...new Set((s.competencies ?? []).map((c) => c.toLowerCase().trim()))].filter((c): c is Competency => (COMPETENCIES as readonly string[]).includes(c)).slice(0, 3),
+      competencies: [...new Set((s.competencies ?? []).map(canonicalCompetency))].filter((c): c is Competency => c !== null).slice(0, 3),
       source: "resume_draft",
     });
   }

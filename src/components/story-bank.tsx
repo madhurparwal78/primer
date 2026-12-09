@@ -27,7 +27,10 @@ function readStory(v: unknown): Story {
   const o = obj(v);
   return { id: s(o.id), title: s(o.title), situation: s(o.situation), task: s(o.task), action: s(o.action), result: s(o.result), metrics: strs(o.metrics), competencies: strs(o.competencies), source: o.source === "resume_draft" ? "resume_draft" : "user", updatedAt: s(o.updatedAt) };
 }
-const fills = (d: Draft) => [d.title, d.situation, d.task, d.action, d.result, ...d.metrics].reduce((n, t) => n + t.split(FILL).length - 1, 0);
+// Any "[add …]" marker counts, not only FILL: drafts sometimes say [add number] or [add team size].
+const HOLE = /\[add [^\]\n]{1,40}\]/i;
+const holes = (t: string) => t.match(new RegExp(HOLE, "gi"))?.length ?? 0;
+const fills = (d: Draft) => [d.title, d.situation, d.task, d.action, d.result, ...d.metrics].reduce((n, t) => n + holes(t), 0);
 
 export function StoryBank() {
   const [stories, setStories] = useState<Story[] | null>(null);
@@ -92,7 +95,7 @@ export function StoryBank() {
         {!cov ? <div className="skeleton story-skel" aria-busy="true" /> : (
           <ul className="story-chips" aria-label="Competencies">
             {cov.gaps.map((g) => (
-              <li key={`gap-${g}`}><button type="button" className="chip story-gap" onClick={() => startNew(g)}>No story yet for {g}<span className="sr-only">. Write one.</span></button></li>
+              <li key={`gap-${g}`}><button type="button" className="chip story-gap" onClick={() => startNew(g)} aria-label={`No story yet for ${g}. Write one.`}>No story yet for {g}</button></li>
             ))}
             {cov.competencies.filter((c) => c.count > 0).map((c) => (
               <li key={c.name}><span className="story-has">{c.name} <span className="meta">{c.count}</span></span></li>
@@ -158,13 +161,14 @@ export function StoryEditor({ initial, known, onSave, onCancel, saveLabel = "Sav
   const form = useRef<HTMLFormElement>(null);
   const cur: Draft = { ...d, metrics: metrics.split("\n") };
   const open = fills(cur);
+  const holeFields = [["Title", d.title], ...FIELDS.map((f) => [f.label, d[f.key]]), ["Numbers", metrics]].filter(([, t]) => holes(t) > 0).map(([l]) => l);
   const tags = [...new Set([...known, ...d.competencies])];
   const toggle = (c: string) => setD((x) => ({ ...x, competencies: x.competencies.includes(c) ? x.competencies.filter((y) => y !== c) : [...x.competencies, c] }));
   const next = () => {
-    const el = [...(form.current?.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input[type=text], textarea") ?? [])].find((e) => e.value.includes(FILL));
-    if (!el) return;
-    const at = el.value.indexOf(FILL);
-    el.focus(); el.setSelectionRange(at, at + FILL.length);
+    const el = [...(form.current?.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input[type=text], textarea") ?? [])].find((e) => HOLE.test(e.value));
+    const m = el?.value.match(HOLE);
+    if (!el || !m) return;
+    el.focus(); el.setSelectionRange(m.index!, m.index! + m[0].length);
   };
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -176,14 +180,14 @@ export function StoryEditor({ initial, known, onSave, onCancel, saveLabel = "Sav
   return (
     <form ref={form} className="story-ed" onSubmit={submit}>
       <label className="field"><span>Title</span>
-        <input type="text" required maxLength={160} value={d.title} placeholder="Cut checkout errors in half" onChange={(e) => setD({ ...d, title: e.target.value })} />
+        <input type="text" required maxLength={160} value={d.title} data-needs-fill={holes(d.title) > 0 || undefined} placeholder="Cut checkout errors in half" onChange={(e) => setD({ ...d, title: e.target.value })} />
       </label>
       {FIELDS.map((f) => (
-        <label key={f.key} className="field" data-needs-fill={d[f.key].includes(FILL) || undefined}><span>{f.label}</span>
+        <label key={f.key} className="field" data-needs-fill={holes(d[f.key]) > 0 || undefined}><span>{f.label}</span>
           <textarea rows={3} maxLength={4000} value={d[f.key]} placeholder={f.hint} onChange={(e) => setD({ ...d, [f.key]: e.target.value })} />
         </label>
       ))}
-      <label className="field" data-needs-fill={metrics.includes(FILL) || undefined}><span>Numbers <span className="muted">(one per line)</span></span>
+      <label className="field" data-needs-fill={holes(metrics) > 0 || undefined}><span>Numbers <span className="muted">(one per line)</span></span>
         <textarea rows={2} maxLength={2000} value={metrics} placeholder={"Error rate 4% to 1.8%\n3 weeks"} onChange={(e) => setMetrics(e.target.value)} />
       </label>
       <fieldset className="story-tags">
@@ -197,11 +201,10 @@ export function StoryEditor({ initial, known, onSave, onCancel, saveLabel = "Sav
             onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); const t = tag.trim().toLowerCase(); if (t && !d.competencies.includes(t)) toggle(t); setTag(""); } }} />
         </div>
       </fieldset>
-      {open > 0 && <p className="apply-fill" role="note"><strong>{open} {open === 1 ? "spot needs" : "spots need"} your input.</strong> Replace each {FILL} with something true before saving.</p>}
+      {open > 0 && <p className="apply-fill" role="note" data-testid="story-holes"><strong>{open} {open === 1 ? "spot needs" : "spots need"} your input</strong> in {holeFields.join(", ")}. Replace each {FILL} with something true before saving.</p>}
       <div className="row">
-        {open > 0
-          ? <button type="button" className="btn apply-next" onClick={next}>Fill {FILL} ({open})</button>
-          : <button type="submit" className="btn primary" data-testid={testid} disabled={busy}>{busy ? <><Loader2 size={16} className="spin" aria-hidden="true" /> Saving…</> : saveLabel}</button>}
+        <button type="submit" className="btn primary" data-testid={testid} disabled={busy || open > 0} title={open ? `Fill in ${holeFields.join(", ")} first` : undefined}>{busy ? <><Loader2 size={16} className="spin" aria-hidden="true" /> Saving…</> : saveLabel}</button>
+        {open > 0 && <button type="button" className="btn apply-next" onClick={next}>Go to next ({open})</button>}
         <button type="button" className="btn ghost" onClick={onCancel}>{saveLabel === "Save story" ? "Cancel" : "Discard"}</button>
       </div>
     </form>

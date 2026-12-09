@@ -41,7 +41,8 @@ describe("mock rubric per round", () => {
     expect(r.rubric.offTopic).toBe(true);
     expect(r.rubric.improve[0]).toMatch(/question that was asked/);
     const behavioral = buildRubric({ structure: 5, specifics: 5, metrics: 5, relevance: 2, communication: 5 }, "", false);
-    expect(behavioral.rubric.total).toBe(OFF_TOPIC_MAX);
+    expect(behavioral.rubric.total).toBeLessThanOrEqual(OFF_TOPIC_MAX);
+    expect(Math.max(behavioral.rubric.structure, behavioral.rubric.specifics, behavioral.rubric.metrics, behavioral.rubric.communication)).toBeLessThanOrEqual(2);
   });
 });
 
@@ -117,8 +118,9 @@ describe("company brief sources", () => {
     const { brief } = buildBrief({
       summary: "", whyUs: "Acme is better than Globex compared to Initech. Acme Corp makes rocket skates. I like Python.",
     }, { company: "Acme", role: "Engineer", jobText: "", resume, profile: "", sources, news: [], thin: true });
-    expect(brief.company.notice).toBe(thinNotice("Acme"));
-    expect(brief.company.summary).toBe(thinNotice("Acme"));
+    expect(brief.company.notice?.startsWith(thinNotice("Acme"))).toBe(true);
+    expect(brief.company.notice).toMatch(/Not found in public sources: company overview, products, mission and values, interview process, recent news\./);
+    expect(brief.company.summary).toBe(brief.company.notice);
     expect(brief.whyUs).not.toMatch(/Globex|compared/);
     expect(brief.whyUs).toMatch(/rocket skates/);
   });

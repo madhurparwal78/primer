@@ -7,18 +7,21 @@ import { friendlyError } from "@/components/format";
 const MAX = 5 * 1024 * 1024;
 const OK_EXT = /\.(pdf|docx|txt|md)$/i;
 
+const PASTED = "pasted-resume.txt";
 /** Upload a resume file; the backend extracts a draft. Calls onDraft once the draft is ready for review. */
-export function ResumeImport({ onDraft, big }: { onDraft: (draft: unknown, warnings: string[]) => void; big?: boolean }) {
+export function ResumeImport({ onDraft, big }: { onDraft: (draft: unknown, warnings: string[], pasted: boolean) => void; big?: boolean }) {
   const [state, setState] = useState<{ s: "idle" | "uploading" | "error"; msg?: string } | { s: "parsing"; id: string; file: string }>({ s: "idle" });
   const [over, setOver] = useState(false);
   const [paste, setPaste] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
+  const pasted = useRef(false);
 
   async function upload(f: File | undefined) {
     if (!f) return;
     if (!OK_EXT.test(f.name)) { setState({ s: "error", msg: "Use a PDF, Word (.docx), .txt or .md file." }); return; }
     if (f.size > MAX) { setState({ s: "error", msg: `That file is ${(f.size / 1048576).toFixed(1)} MB. The limit is 5 MB.` }); return; }
     setState({ s: "uploading" });
+    pasted.current = f.name === PASTED;
     const body = new FormData();
     body.append("file", f);
     try {
@@ -44,7 +47,7 @@ export function ResumeImport({ onDraft, big }: { onDraft: (draft: unknown, warni
         stop = true;
         setState({ s: "idle" });
         setPaste(null);
-        onDraft(d.draft, Array.isArray(d.warnings) ? d.warnings.filter((w): w is string => typeof w === "string") : []);
+        onDraft(d.draft, Array.isArray(d.warnings) ? d.warnings.filter((w): w is string => typeof w === "string") : [], pasted.current);
       } else if (d.status === "failed" || r.status === 404) {
         stop = true;
         setState({ s: "error", msg: friendlyError(d.error, "We could not read a resume in that file. Try a different format.") });
@@ -76,7 +79,7 @@ export function ResumeImport({ onDraft, big }: { onDraft: (draft: unknown, warni
             e.preventDefault();
             const t = paste.trim();
             if (t.replace(/\s/g, "").length < 50) { setState({ s: "error", msg: "Paste the whole resume, not just a line or two." }); return; }
-            upload(new File([t], "pasted-resume.txt", { type: "text/plain" }));
+            upload(new File([t], PASTED, { type: "text/plain" }));
           }}>
             <label className="field"><span>Resume text</span>
               <textarea rows={10} maxLength={30000} value={paste} onChange={(e) => setPaste(e.target.value)} data-testid="resume-paste-text" placeholder="Paste your resume here: experience, education, skills." disabled={busy} />

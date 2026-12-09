@@ -41,6 +41,8 @@ export type Keyword = { term: string; priority: number; inResume: boolean };
 export type TailorV2 = TailorResult & { keywords: Keyword[]; skillsSection: { functional: string[]; technical: string[] } | null };
 export const PLACEHOLDER = "[add metric]";
 
+const tidy = (x: unknown) => s(x).replace(/[ \t]{2,}/g, " ").replace(/ +([.,;:])/g, "$1").trim();
+
 export function readTailor(v: unknown): TailorV2 | null {
   const o = obj(v);
   if (!("scoreBefore" in o)) return null;
@@ -49,10 +51,10 @@ export function readTailor(v: unknown): TailorV2 | null {
     scoreBefore: Math.round(Math.min(100, Math.max(0, num(o.scoreBefore)))),
     scoreAfter: Math.round(Math.min(100, Math.max(0, num(o.scoreAfter)))),
     missingKeywords: strs(o.missingKeywords, 30),
-    summary: s(sum.after) ? { before: s(sum.before), after: s(sum.after) } : null,
+    summary: tidy(sum.after) ? { before: tidy(sum.before), after: tidy(sum.after) } : null,
     bullets: (Array.isArray(o.bullets) ? o.bullets : []).map(obj).filter((b) => s(b.after)).map((b) => ({
       section: b.section === "projects" ? "projects" : "experience", entry: num(b.entry), index: num(b.index),
-      before: s(b.before), after: s(b.after), reason: s(b.reason), keywordsAdded: strs(b.keywordsAdded, 8),
+      before: tidy(b.before), after: tidy(b.after), reason: tidy(b.reason), keywordsAdded: strs(b.keywordsAdded, 8),
     })),
     skillsToAdd: strs(o.skillsToAdd, 30),
     gaps: strs(o.gaps, 20),

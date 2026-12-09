@@ -1475,3 +1475,17 @@ input[type="range"] { width: 100%; min-height: 44px; padding: 0; border: 0; back
 .dash-prep-n { font: 600 1.375rem/1 var(--font); font-variant-numeric: tabular-nums; min-width: 1.75rem; }
 .dash-prep-text { display: grid; flex: 1; min-width: 0; }
 .dash-prep-text .meta { overflow-wrap: anywhere; }
+
+/* --- U4 --- */
+.next-action { display: grid; gap: 0.4rem; justify-items: start; border: 1px solid var(--accent); background: var(--accent-soft); }
+.next-action-k { margin: 0; font: 600 0.75rem/1.2 var(--font); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.next-action-h { margin: 0; font-size: 1.125rem; line-height: 1.3; overflow-wrap: anywhere; }
+.next-action .meta { margin: 0 0 0.35rem; overflow-wrap: anywhere; }
+.next-action .btn { min-height: 44px; }
+@media (max-width: 999px) {
+  .board[data-multi] .board-col[data-active] .board-col-h { display: flex; align-items: baseline; gap: 0.5rem; font-size: 0.9375rem; margin: 0.5rem 0 0; }
+  .board[data-multi] .board-col[data-active][data-empty] { display: none; }
+  .jobs-page > .status-tabs { overflow-x: auto; flex-wrap: nowrap; scrollbar-width: none; }
+}
+.story-ed button[type="submit"]:disabled { opacity: 0.55; cursor: not-allowed; }
+[data-testid="test-score"][data-pending] { display: grid; place-items: center; min-width: 120px; }

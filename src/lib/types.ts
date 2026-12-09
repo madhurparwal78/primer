@@ -133,6 +133,7 @@ export interface Resume {
   skills: string[];
   projects: { name: string; url: string; bullets: string[] }[];
   skillGroups?: { functional: string[]; technical: string[] };   // tailored copies: skills grouped for the print view
+  certifications?: string[];   // "AWS Certified Machine Learning – Specialty (2024)", verbatim
 }
 
 export type FeedCard =
@@ -392,6 +393,7 @@ export interface Story {
   metrics: string[];
   competencies: Competency[];
   source: "user" | "resume_draft";
+  draft?: boolean;             // unfinished: may still hold fill-in prompts; saved stories never do
   updatedAt: string;
 }
 export type StoryDraft = Omit<Story, "id" | "updatedAt">;
@@ -445,9 +447,11 @@ export interface CompanyBrief {
     recentNews: { title: string; url: string; date: string | null }[];
     interviewNotes: string[];
     sources: { title: string; url: string }[];
+    missing?: string[];           // parts no public source covered ("products", "interview process"…): ask the recruiter
   };
   tellMeAboutYourself: string;   // 60-90 s spoken, from resume + profile
   whyUs: string;
+  whyUsBasis?: "sources" | "job_description" | "none";   // thin company sources: why-us comes from the job description
   questionsToAsk: string[];
 }
 
@@ -484,6 +488,7 @@ export interface InterviewBlueprint {
   region: Region;
   rounds: BlueprintRound[];
   notes: string[];
+  variant?: "ml_engineer" | "data_scientist";   // title-based ML variant of a data/software/other family
 }
 
 /** GET /api/resume/checks: deterministic resume checks (no LLM, no fake ATS score). */
@@ -494,4 +499,6 @@ export interface ResumeChecks {
   regional: { issues: string[] };
   knockouts: { issue: string; severity: "high" | "medium" | "low" }[];
   searchMatch: { score: number; matched: string[]; missing: string[] } | null;   // UI label: "Recruiter search match"
+  empty?: true;        // no resume (or nothing in it) yet: every check is empty and `message` says what to do
+  message?: string;
 }

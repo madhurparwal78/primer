@@ -194,8 +194,18 @@ export function resumeChecks(r: Resume, opts: { level: CareerLevel; region: Regi
   return { parseSafety: { ok: !parse.length, issues: parse }, skim: { topThird, issues: skim }, length, regional: { issues: regional }, knockouts, searchMatch };
 }
 
+/** Nothing to check yet: no experience, education, skills, projects or summary. */
+export const isEmptyResume = (r: Resume) =>
+  !r.experience.length && !r.education.length && !r.skills.length && !r.projects.length && !r.summary.trim();
+/** 200 empty state (not a 404): the page shows how to start instead of an error. */
+export const EMPTY_CHECKS: ResumeChecks = {
+  empty: true, message: "Add or import your resume to run these checks.",
+  parseSafety: { ok: true, issues: [] }, skim: { topThird: "", issues: [] }, length: { estimatedPages: 0, recommended: "1", ok: true },
+  regional: { issues: [] }, knockouts: [], searchMatch: null,
+};
+
 /** Checks for the user's resume, with their profile (default mid/global) and an optional job goal's text. */
-export async function checksFor(userId: string, goalId: string | null): Promise<ResumeChecks | "no_goal" | "no_resume"> {
+export async function checksFor(userId: string, goalId: string | null): Promise<ResumeChecks | "no_goal"> {
   let jobText: string | null = null;
   if (goalId) {
     const [goal] = await q<{ context: string | null }>(`SELECT context FROM goals WHERE id = $1 AND user_id = $2`, [goalId, userId]);
@@ -203,6 +213,6 @@ export async function checksFor(userId: string, goalId: string | null): Promise<
     jobText = goal.context;
   }
   const [{ resume }, profile] = await Promise.all([getResume(userId), getProfile(userId)]);
-  if (!resume) return "no_resume";
+  if (!resume || isEmptyResume(resume)) return EMPTY_CHECKS;
   return resumeChecks(resume, { level: profile?.level ?? "mid", region: profile?.region ?? "global", yearsExperience: profile?.yearsExperience, jobText });
 }

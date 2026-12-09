@@ -34,7 +34,7 @@ export const REAP_STALE_JOBS_SQL = [
  * concurrency and their LLM calls jump ahead of background ones (llm.ts lanes). test/unit/queues.test.ts checks that
  * every queue name used in src is listed here.
  */
-export const INTERACTIVE_QUEUES = ["mock-score", "story-draft", "company-brief", "apply-prep", "tailor", "question-gen", "resume-import"] as const;
+export const INTERACTIVE_QUEUES = ["interview-questions", "mock-score", "story-draft", "company-brief", "apply-prep", "tailor", "question-gen", "resume-import"] as const;
 export const BACKGROUND_QUEUES = [
   "research", "deepdive", "animate", "render", "media-gc", "job-search", "job-search-daily", "curated-sync", "youtube-purge",
 ] as const;
@@ -68,11 +68,14 @@ const BUSY: Refused = { error: "Research is already running for this goal.", cod
 export async function requestResearch(goalId: string): Promise<{ runId: string } | Refused> {
   const client = await pool.connect();
   let runId: string;
+  let kind = "learn";
   try {
     await client.query("BEGIN");
     // Serializes this user's enqueues so the daily cap can't be raced; the partial unique index backs up the 409.
     // The daily cap is per goal owner (routes check the caller owns the goal).
-    const owner = (await client.query<{ user_id: string }>(`SELECT user_id FROM goals WHERE id = $1`, [goalId])).rows[0]?.user_id ?? "";
+    const goal = (await client.query<{ user_id: string; kind: string }>(`SELECT user_id, kind FROM goals WHERE id = $1`, [goalId])).rows[0];
+    const owner = goal?.user_id ?? "";
+    kind = goal?.kind ?? "learn";
     await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [owner]);
     await client.query(REAP_STALE_RUNS_SQL);
     const refused = await (async (): Promise<Refused | null> => {
@@ -118,7 +121,7 @@ export async function requestResearch(goalId: string): Promise<{ runId: string }
 
   try {
     // One attempt only (a retry would re-spend the LLM budget); expiry matches the 1h stale-run reaper.
-    await (await getBoss()).send("research", { runId }, { retryLimit: 0, expireInSeconds: 3600 });
+    await (await getBoss()).send("research", { runId }, { retryLimit: 0, expireInSeconds: 3600, priority: researchPriority(kind) });
   } catch (e) {
     await q(`UPDATE research_runs SET status = 'failed', error = $2, error_detail = $3, finished_at = now() WHERE id = $1`, [
       runId, "Couldn't start research right now. Try again in a minute.", `enqueue failed: ${e instanceof Error ? e.message : String(e)}`,
@@ -128,8 +131,29 @@ export async function requestResearch(goalId: string): Promise<{ runId: string }
   return { runId };
 }
 
+/** Job and interview prep runs jump queued learning runs (pg-boss fetches higher priority first, then creation order). */
+export const researchPriority = (kind: string) => (kind === "job" || kind === "interview" ? 10 : 0);
+const PRIORITY_SQL = (alias: string) => `CASE WHEN ${alias}.kind IN ('job', 'interview') THEN 10 ELSE 0 END`;
+
+/**
+ * Job/interview goals: write the likely interview questions now, as their own interactive job, instead of after a
+ * full research run. One per goal (singletonKey); never fatal.
+ */
+export async function requestInterviewQuestions(goalId: string): Promise<boolean> {
+  const [g] = await q<{ kind: string }>(`SELECT kind FROM goals WHERE id = $1`, [goalId]);
+  if (!g || g.kind === "learn") return false;
+  try {
+    await (await getBoss()).send("interview-questions", { goalId }, { retryLimit: 0, expireInSeconds: 1800, singletonKey: goalId });
+    return true;
+  } catch (e) {
+    console.error("[research] interview questions enqueue failed:", e);
+    return false;
+  }
+}
+
 /** Goal creation with autoResearch: the goal exists either way; a refused or failed enqueue is reported, not fatal. */
 export async function startResearch(goalId: string): Promise<{ runId: string | null; researchError?: string }> {
+  await requestInterviewQuestions(goalId);
   try {
     const r = await requestResearch(goalId);
     return "runId" in r ? { runId: r.runId } : { runId: null, researchError: r.error };
@@ -158,11 +182,13 @@ export async function queueInfo(runId: string, viewerId?: string): Promise<{ que
   }
   // Other learners' goal titles are private: only the viewer's own goals are named.
   const ahead = await q<{ title: string | null; status: string; started_at: Date | null }>(
-    `SELECT CASE WHEN g.user_id = $2 THEN g.title END AS title, r.status, r.started_at FROM research_runs r JOIN goals g ON g.id = r.goal_id
+    `WITH me AS (SELECT r.created_at, r.id, ${PRIORITY_SQL("g")} AS prio FROM research_runs r JOIN goals g ON g.id = r.goal_id WHERE r.id = $1)
+     SELECT CASE WHEN g.user_id = $2 THEN g.title END AS title, r.status, r.started_at FROM research_runs r JOIN goals g ON g.id = r.goal_id, me
       WHERE r.status IN ('queued', 'running') AND r.id <> $1
-        -- compare in SQL: a JS Date drops Postgres's microseconds, so runs created in the same millisecond looked "not ahead"
-        AND (r.created_at, r.id) < (SELECT created_at, id FROM research_runs WHERE id = $1)
-      ORDER BY r.created_at, r.id`,
+        -- ahead = running, or queued with a higher priority, or the same priority and older (compare in SQL: a JS Date
+        -- drops Postgres's microseconds, so runs created in the same millisecond looked "not ahead")
+        AND (r.status = 'running' OR ${PRIORITY_SQL("g")} > me.prio OR (${PRIORITY_SQL("g")} = me.prio AND (r.created_at, r.id) < (me.created_at, me.id)))
+      ORDER BY r.status = 'running' DESC, ${PRIORITY_SQL("g")} DESC, r.created_at, r.id`,
     [runId, viewerId ?? null],
   );
   const runningLeft = ahead.filter((a) => a.status === "running")
