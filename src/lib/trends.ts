@@ -119,8 +119,8 @@ const snapshot = async (r: Role, sql: string): Promise<SkillWindow | null> =>
   (await q<SkillWindow>(`SELECT sample_size AS "sampleSize", skills FROM role_skill_snapshots WHERE role_key = $1 AND ${sql} LIMIT 1`, [roleKey(r)]))[0] ?? null;
 /** The snapshot taken ~30 days ago (±3), closest first; there is no fallback window. */
 const previousWindow = (r: Role) => snapshot(r, `day BETWEEN current_date - ${WINDOW_DAYS + 3} AND current_date - ${WINDOW_DAYS - 3} ORDER BY abs(day - (current_date - ${WINDOW_DAYS}))`);
-/** Today's snapshot (the daily job's), else the cached listings. */
-const currentWindow = async (r: Role) => (await snapshot(r, "day = current_date")) ?? skillWindow(await postings(r));
+/** Today's snapshot; the first request of the day for a role takes it from the cached listings, so the scan runs once. */
+const currentWindow = async (r: Role) => (await snapshot(r, "day = current_date")) ?? snapshotRole(r);
 
 export async function roleTrends(r: Role): Promise<Trends> {
   const [cur, prev, news] = await Promise.all([currentWindow(r), previousWindow(r), cachedNews(r)]);
@@ -160,6 +160,7 @@ async function refreshNews(r: Role, top: string[]): Promise<number> {
   ]);
   const seen = new Set<string>();
   const items = relevantNews(lists.flat()).filter((x) => !seen.has(x.url) && !!seen.add(x.url)).sort((a, b) => (b.date ?? "").localeCompare(a.date ?? "")).slice(0, MAX_NEWS);
+  if (!items.length) return 0; // sources down or quiet: keep the cached news until it expires
   return (await cached<NewsItem>(NEWS_KEY, roleKey(r), async () => items, 0)).length;
 }
 
@@ -177,7 +178,10 @@ export async function activeRoles(): Promise<Role[]> {
       ORDER BY cp.updated_at DESC`);
   const byKey = new Map<string, Role>();
   for (const r of rows.map((x) => profileRole(x.data))) if (r && !byKey.has(roleKey(r))) byKey.set(roleKey(r), r);
-  return [...byKey.values()];
+  // Stalest snapshot first (never snapshotted before all), so a daily cap rotates through every role.
+  const last = new Map((await q<{ role_key: string; day: string }>(
+    `SELECT role_key, max(day)::text AS day FROM role_skill_snapshots WHERE role_key = ANY($1) GROUP BY role_key`, [[...byKey.keys()]])).map((x) => [x.role_key, x.day]));
+  return [...byKey.entries()].sort(([a], [b]) => (last.get(a) ?? "").localeCompare(last.get(b) ?? "")).map(([, r]) => r);
 }
 
 /** Fetch the role through the job search's public sources (their own caches and per-host pacing apply), cache matches. */

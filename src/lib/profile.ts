@@ -10,7 +10,7 @@ export const ProfileSchema: z.ZodType<CareerProfile> = z.object({
   region: z.enum(REGIONS),
   yearsExperience: z.number().min(0).max(60).nullable(),
   targetCompanies: z.array(z.string().trim().min(1).max(120)).max(30),
-  targetDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((d) => !Number.isNaN(Date.parse(d))).nullish(),
+  targetDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((d) => !Number.isNaN(Date.parse(d)) && new Date(d).toISOString().startsWith(d)).nullish(), // V8 rolls 02-31 over to March
   weeklyHours: z.number().min(1).max(80).nullish(),
 });
 

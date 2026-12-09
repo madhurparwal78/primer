@@ -23,7 +23,7 @@ export const GET = authed(async (user) => {
 /** Owner only: {provider, model?, baseUrl?, apiKey?}. Omitted apiKey keeps the stored one while provider + base URL stay the same. */
 export const PUT = authed(async (user, req) => {
   if (user.role !== "owner") return ownerOnly();
-  const body = await readJson(req, AiInput, { baseUrl: "The base URL must start with http:// or https://." });
+  const body = await readJson(req, AiInput, { baseUrl: "The base URL must start with http:// or https://.", model: "Use the provider's model id (letters, digits and . : / @ + - only)." });
   if ("response" in body) return body.response;
   const r = await saveAi(body.data);
   if (r !== "ok") return apiError(r, 400, SAVE_ERRORS[r]);

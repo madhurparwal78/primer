@@ -37,7 +37,7 @@ type Stored = z.infer<typeof Stored>;
 const httpUrl = z.url({ protocol: /^https?$/ }).max(500);
 export const AiInput = z.object({
   provider: z.enum(PROVIDERS),
-  model: z.string().trim().max(200).optional(),
+  model: z.string().trim().max(200).regex(/^(?!-)[\w.:/@+-]*$/).optional(), // also a CLI argument: never a flag
   baseUrl: z.union([z.literal(""), httpUrl]).optional(),
   apiKey: z.string().trim().min(1).max(1000).optional(),
 }).strict();

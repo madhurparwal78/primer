@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { PLATFORMS, PLATFORM_IDS, platformView, rankPlatforms, relevance } from "@/lib/platforms";
-import { consistency, emptyProfile, overLimits, parsePastedProfile, platformChecks } from "@/lib/platform-profiles";
+import { consistency, emptyProfile, parsePastedProfile, platformChecks } from "@/lib/platform-profiles";
 import { parseMonth, splitRange } from "@/lib/resume-checks";
 import { RESUME } from "./resume.test";
 
@@ -42,11 +42,10 @@ describe("platform import and save limits", () => {
     expect(parsePastedProfile("Headline: Engineer | Python, Go", "linkedin").profile.headline).toBe("Engineer | Python, Go");
     expect(parsePastedProfile("Bio: Backend engineer | Pinned repositories: acme/api, acme/cli", "github").profile.extras.pinned).toBe("acme/api, acme/cli");
   });
-  it("overLimits names every field over the platform's limits", () => {
-    const p = { ...emptyProfile("upwork"), headline: "x".repeat(71), skills: Array.from({ length: 16 }, (_, i) => `s${i}`), extras: { hourlyRate: "y".repeat(51) },
-      experience: [{ title: "t", company: "c", dates: "2020 - 2021", description: "z".repeat(2001) }] };
-    expect(overLimits("upwork", p).map((o) => [o.label, o.max, o.unit])).toEqual([["Title", 70, "characters"], ["Skills", 15, "items"], ["Hourly rate", 50, "characters"], ["Employment history", 2000, "characters"]]);
-    expect(overLimits("upwork", { ...emptyProfile("upwork"), headline: "x".repeat(70) })).toEqual([]);
+  it("over-limit text is not rejected: the checks report it against the platform's limit", () => {
+    const item = (headline: string) => platformChecks({ ...emptyProfile("linkedin"), headline }, { resume: null }).items.find((i) => i.id === "headline");
+    expect(item("x".repeat(221))).toMatchObject({ status: "fail", fix: "Cut it to 220 characters." });
+    expect(item("x".repeat(220))?.fix).not.toMatch(/Cut it/);
   });
 });
 
