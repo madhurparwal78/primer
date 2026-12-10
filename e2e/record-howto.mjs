@@ -1,19 +1,52 @@
-// Records the README "How to use" clips against a RUNNING app. Never touches the wipe button.
-// Usage: GOAL=<existing goal id> ITEM=<item with a ready article> node e2e/record-howto.mjs   -> /tmp/primer-rec/*.webm
-// Clip (a) creates a throwaway goal, waits for its research, then deletes it through the goal menu.
+// Records the README "How to use" clips against a RUNNING app as a seeded user. Never presses destructive buttons.
+// Usage: EMAIL=… PASSWORD=… GOAL=<interview goal id> APP=<saved application id> node e2e/record-howto.mjs -> /tmp/primer-rec/*.webm
+// CLIPS=find-jobs,board re-records only those. Two-part clips (find-jobs, tailor-resume, profiles, interview-prep) write <clip>.1.webm
+// and <clip>.2.webm: part 1 starts a search or model job, the wait happens off camera, part 2 shows the result; concatenate them when converting.
+// Each <name>.trim holds the blank lead-in (seconds) to cut before converting.
+// Optional: LEARN_GOAL (feed for learn-feed, default GOAL), ROLE/PLACE (typed into Search), AUTH (storageState file, RELOGIN=1 to refresh).
 import { chromium } from "playwright-core";
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 
 const BASE = process.env.BASE ?? "http://localhost:3000";
-const { GOAL, ITEM } = process.env;
+const { EMAIL, PASSWORD, GOAL, APP } = process.env;
+const LEARN_GOAL = process.env.LEARN_GOAL ?? GOAL;
+const ROLE = process.env.ROLE ?? "Software engineer";
+const PLACE = process.env.PLACE ?? "Bengaluru";
 const OUT = "/tmp/primer-rec";
-// CLIPS=feed,settings re-records only those; DELETE_GOAL=<id> deletes a goal left by an earlier (a) run.
-const CLIPS = (process.env.CLIPS ?? "create-goal,feed,go-deeper,settings").split(",");
+const AUTH = process.env.AUTH ?? `${OUT}/auth.json`;
+const CLIPS = (process.env.CLIPS ?? "find-jobs,track-and-apply,tailor-resume,profiles,interview-prep,board,learn-feed").split(",");
 const MOBILE = { width: 412, height: 915 };
 const DESKTOP = { width: 1280, height: 800 };
 mkdirSync(OUT, { recursive: true });
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const browser = await chromium.launch({ channel: "chrome" });
+
+// Sign in once through /login and reuse the session cookie for every clip.
+if (!existsSync(AUTH) || process.env.RELOGIN) {
+  if (!EMAIL || !PASSWORD) throw new Error("Set EMAIL and PASSWORD (or AUTH=<storageState file>).");
+  const ctx = await browser.newContext({ viewport: DESKTOP });
+  const page = await ctx.newPage();
+  await page.goto(`${BASE}/login`);
+  await page.getByTestId("login-email").fill(EMAIL);
+  await page.getByTestId("login-password").fill(PASSWORD);
+  await page.getByTestId("login-submit").click();
+  await page.waitForURL((u) => !u.pathname.startsWith("/login"), { timeout: 20_000 });
+  await ctx.storageState({ path: AUTH });
+  await ctx.close();
+  log("signed in as", EMAIL);
+}
+const api = async (path) => {
+  const ctx = await browser.newContext({ storageState: AUTH });
+  try { return await (await ctx.request.get(BASE + path)).json(); } finally { await ctx.close(); }
+};
+// The tracker card of APP, found by its company name.
+const appCompany = APP ? (await api("/api/applications")).applications?.find((a) => a.id === APP)?.company ?? "" : "";
+// Off-camera wait between the two parts of a clip.
+async function until(what, fn, ms = 600_000) {
+  for (const end = Date.now() + ms; Date.now() < end; await sleep(4000)) if (await fn().catch(() => false)) return log("  ready:", what);
+  throw new Error(`timed out waiting for ${what}`);
+}
 
 // A visible pointer so taps and clicks read in the recording.
 const pointer = () => addEventListener("DOMContentLoaded", () => {
@@ -26,114 +59,277 @@ const pointer = () => addEventListener("DOMContentLoaded", () => {
 });
 
 async function record(name, viewport, fn) {
-  if (!CLIPS.includes(name)) return undefined;
   log("recording", name);
-  const ctx = await browser.newContext({ viewport, recordVideo: { dir: OUT, size: viewport } });
-  // Feed dwell/skip signals would land on real data; the clips only need the UI.
+  const ctx = await browser.newContext({ viewport, storageState: AUTH, recordVideo: { dir: OUT, size: viewport } });
+  // Feed dwell/skip signals would land on the demo data; the clips only need the UI.
   await ctx.route("**/api/interactions", (r) => r.fulfill({ status: 200, contentType: "application/json", body: "{}" }));
   await ctx.addInitScript(pointer);
   const page = await ctx.newPage();
+  // The video starts blank until the first page loads; <name>.trim holds those seconds so the converter can cut them.
+  const t0 = Date.now();
+  let lead = 0;
+  page.on("load", () => { if (!lead && page.url().startsWith("http")) lead = (Date.now() - t0) / 1000; });
   let result;
   try { result = await fn(page); } finally {
     const v = page.video();
     await ctx.close();
     await v.saveAs(`${OUT}/${name}.webm`);
     await v.delete();
+    writeFileSync(`${OUT}/${name}.trim`, String(lead));
   }
-  log("saved", `${OUT}/${name}.webm`);
+  log("saved", `${OUT}/${name}.webm`, `(cut first ${lead}s)`);
   return result;
 }
-const tap = async (page, loc) => { await loc.scrollIntoViewIfNeeded(); await loc.hover(); await page.waitForTimeout(250); await loc.click(); };
+const tap = async (page, loc) => { await loc.scrollIntoViewIfNeeded(); await loc.hover(); await page.waitForTimeout(300); await loc.click(); };
+const type = async (page, loc, text) => { await tap(page, loc); await loc.fill(""); await loc.pressSequentially(text, { delay: 45 }); };
+const scroll = async (page, dy, n, ms = 450) => { for (let i = 0; i < n; i++) { await page.mouse.wheel(0, dy); await page.waitForTimeout(ms); } };
+const choose = async (page, loc, value) => { await loc.scrollIntoViewIfNeeded(); await loc.hover(); await page.waitForTimeout(300); await loc.selectOption(value); };
 
-// (a) create a goal and watch research start
-const created = await record("create-goal", DESKTOP, async (page) => {
-  await page.goto(BASE);
-  await page.waitForTimeout(900);
-  const input = page.getByTestId("goal-title-input");
-  await tap(page, input);
-  await input.pressSequentially("How bees make honey", { delay: 70 });
-  await page.waitForTimeout(500);
-  await tap(page, page.getByTestId("create-goal"));
-  await page.waitForURL(/\/goals\/[0-9a-f-]{36}$/, { timeout: 30_000 });
-  await page.getByTestId("research-progress").waitFor({ timeout: 30_000 });
-  for (let i = 0; i < 16; i++) { await page.waitForTimeout(1000); if (i % 5 === 0) log("  stage", await page.getByTestId("research-progress").getAttribute("data-stage")); }
-  return new URL(page.url()).pathname.split("/").pop();
-});
+// 1. Find jobs: Search -> role/location -> Run -> (off camera) -> Matches with fit and reasons -> Past week + Newest -> Save.
+if (CLIPS.includes("find-jobs")) {
+  const runs = async () => (await api("/api/job-searches")).searches?.find((x) => x.query === ROLE && x.location === PLACE)?.lastRunAt ?? null;
+  const before = await runs();
+  await record("find-jobs.1", DESKTOP, async (page) => {
+    await page.goto(`${BASE}/jobs`);
+    await page.getByTestId("job-source-chip").first().waitFor();
+    await page.waitForTimeout(900);
+    await type(page, page.getByTestId("job-search-query"), ROLE);
+    await type(page, page.getByPlaceholder("Bengaluru").first(), PLACE);
+    await page.waitForTimeout(500);
+    await tap(page, page.getByTestId("job-search-run"));
+    await page.getByTestId("job-search-running").waitFor({ timeout: 30_000 });
+    await page.waitForTimeout(2000);
+  });
+  // The run is finished once lastRunAt moves and results stop reporting running.
+  await until("job search", async () => {
+    const id = (await api("/api/job-searches")).searches?.find((x) => x.query === ROLE && x.location === PLACE)?.id;
+    return (await runs()) !== before && id && !(await api(`/api/job-searches/${id}/results?status=new`)).running;
+  });
+  await record("find-jobs.2", DESKTOP, async (page) => {
+    await page.goto(`${BASE}/jobs?tab=matches`);
+    const pick = page.locator(".js-filters select").first();
+    await page.getByTestId("job-match-card").first().waitFor({ timeout: 30_000 });
+    if (await page.getByTestId("job-posted").count() && await pick.getAttribute("data-testid") !== "job-posted") {
+      const label = new RegExp(`^${ROLE.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}( \\(|$)`, "i");
+      const value = await pick.locator("option").filter({ hasText: label }).first().getAttribute("value");
+      if (value) await pick.selectOption(value);
+    }
+    await page.getByTestId("job-match-card").first().waitFor({ timeout: 30_000 });
+    await page.waitForTimeout(1500);
+    await page.getByTestId("job-match-card").first().locator(".js-reasons").hover();
+    await page.waitForTimeout(2000);
+    const fit = page.locator(".js-min input[type=range]");
+    await fit.hover();
+    await fit.fill(process.env.MIN_FIT ?? "20");
+    await page.waitForTimeout(1000);
+    await choose(page, page.getByTestId("job-posted"), "7");
+    await page.waitForTimeout(1200);
+    await choose(page, page.getByTestId("job-sort"), "newest");
+    await page.getByTestId("job-match-card").first().waitFor();
+    await page.waitForTimeout(1500);
+    await tap(page, page.getByTestId("job-match-save").first());
+    await page.waitForTimeout(2200);
+  });
+}
 
-// (b) swipe the feed: lesson step-through, Got it, a quiz, Visualize
-await record("feed", MOBILE, async (page) => {
-  await page.goto(`${BASE}/goals/${GOAL}/feed?review=1`);
-  await page.getByTestId("feed-card").first().waitFor({ timeout: 30_000 });
+// 2. Track and apply: tracker columns -> Details and timeline -> Prepare application -> Find openings.
+if (CLIPS.includes("track-and-apply")) await record("track-and-apply", DESKTOP, async (page) => {
+  await page.goto(`${BASE}/jobs?tab=tracker`);
+  const card = page.getByTestId("job-card").filter({ hasText: appCompany });
+  await card.waitFor();
   await page.waitForTimeout(1500);
-  const done = { lesson: false, quiz: false, viz: false };
-  for (let n = 0; n < 30 && !(done.lesson && done.quiz && done.viz); n++) {
-    const idx = await page.evaluate(() => { const f = document.querySelector("[data-testid=feed]"); return Math.round(f.scrollTop / f.clientHeight); });
-    const card = page.locator(`[data-idx="${idx}"]`);
-    if (!done.lesson && await card.getByTestId("next-point-btn").count()) {
-      while (await card.getByTestId("next-point-btn").count()) { await tap(page, card.getByTestId("next-point-btn")); await page.waitForTimeout(1300); }
-      await tap(page, card.getByTestId("got-it-btn"));
-      await page.waitForTimeout(1600);
-      done.lesson = true;
-    } else if (!done.quiz && await card.getByTestId("quiz-choice-0").count()) {
-      await page.waitForTimeout(1500);
-      await tap(page, card.getByTestId("quiz-choice-1"));
-      await card.getByTestId("quiz-result").waitFor({ timeout: 10_000 });
-      await page.waitForTimeout(2500);
-      done.quiz = true;
-    } else if (!done.viz && await card.getByTestId("visualize-btn").count()) {
-      await tap(page, card.getByTestId("visualize-btn"));
-      await page.waitForTimeout(5500);
-      await page.keyboard.press("Escape");
-      await page.waitForTimeout(800);
-      done.viz = true;
-    } else await page.waitForTimeout(900);
-    await page.keyboard.press("j");
-    await page.waitForTimeout(1100);
-  }
-  log("  feed covered", JSON.stringify(done));
+  await tap(page, card.getByTestId("app-details"));
+  await page.getByTestId("app-timeline").waitFor();
+  await page.waitForTimeout(1000);
+  await page.getByTestId("app-timeline").scrollIntoViewIfNeeded();
+  await page.getByTestId("app-timeline").hover();
+  await page.waitForTimeout(2000);
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(700);
+  await tap(page, card.getByTestId("apply-prepare"));
+  await page.getByTestId("apply-ready").waitFor({ timeout: 60_000 });
+  await page.waitForTimeout(1500);
+  await page.getByTestId("apply-cover-letter").hover();
+  await scroll(page, 300, 6, 650);
+  await page.waitForTimeout(800);
+  // Find openings runs the in-app search for this role and jumps to Matches; the clip ends while it searches.
+  await tap(page, card.getByTestId("job-find-openings"));
+  await page.getByTestId("job-search-running").waitFor({ timeout: 30_000 });
+  await page.waitForTimeout(2500);
 });
 
-// (c) Go deeper: the article with its slideshow
-await record("go-deeper", MOBILE, async (page) => {
-  await page.goto(`${BASE}/learn/${ITEM}?goal=${GOAL}`);
-  await page.getByTestId("article-title").waitFor({ timeout: 30_000 });
+// 3. Tailor resume: for a saved job -> Tailor -> (off camera) -> before/after score, skills to add, gaps -> save a copy.
+if (CLIPS.includes("tailor-resume")) {
+  const before = (await api("/api/resume/tailor?latest=1")).job?.id ?? null;
+  await record("tailor-resume.1", DESKTOP, async (page) => {
+    // The tracker card's "Tailor resume" link (the card may already show "Tailored resume" after Prepare application).
+    await page.goto(`${BASE}/resume?app=${APP}&goal=${GOAL}`);
+    await page.waitForLoadState("networkidle");
+    // The panel reopens on the last result; start a new one from it.
+    const again = page.getByRole("button", { name: "Tailor for another job" });
+    if (await again.count()) { await page.waitForTimeout(800); await tap(page, again); }
+    await page.getByTestId("tailor-start").waitFor();
+    await page.waitForTimeout(1000);
+    await page.getByTestId("tailor-source").scrollIntoViewIfNeeded();
+    await page.waitForTimeout(1500);
+    await tap(page, page.getByTestId("tailor-start"));
+    await page.getByTestId("tailor-running").waitFor();
+    await page.waitForTimeout(2500);
+  });
+  await until("tailoring", async () => { const j = (await api("/api/resume/tailor?latest=1")).job; return j?.id && j.id !== before && j.result; });
+  await record("tailor-resume.2", DESKTOP, async (page) => {
+    await page.goto(`${BASE}/resume?app=${APP}&goal=${GOAL}`);
+    await page.getByTestId("tailor-result").waitFor({ timeout: 30_000 });
+    await page.getByTestId("tailor-score").scrollIntoViewIfNeeded();
+    await page.getByTestId("tailor-score").hover();
+    await page.waitForTimeout(2200);
+    await page.getByTestId("tailor-keywords").hover();
+    await page.waitForTimeout(1500);
+    await scroll(page, 280, 4, 700);
+    const safe = page.getByTestId("tailor-accept-safe");
+    if (await safe.count()) { await tap(page, safe); await page.waitForTimeout(1500); await page.getByTestId("tailor-score").scrollIntoViewIfNeeded(); await page.waitForTimeout(1800); }
+    await tap(page, page.getByTestId("tailor-save"));
+    await page.getByTestId("tailor-msg").filter({ hasText: /\S/ }).waitFor({ timeout: 15_000 });
+    await page.waitForTimeout(2200);
+  });
+}
+
+// 4. Profiles: hub groups -> LinkedIn step 2 score + fixes -> step 3 Suggest improvements -> (off camera) -> suggestions.
+if (CLIPS.includes("profiles")) {
+  const before = (await api("/api/platform-profiles/linkedin/rewrite")).id ?? null;
+  await record("profiles.1", DESKTOP, async (page) => {
+    await page.goto(`${BASE}/profiles`);
+    await page.getByTestId("platform-group-core").waitFor();
+    await page.waitForTimeout(1500);
+    await scroll(page, 300, 3, 600);
+    await scroll(page, -300, 3, 250);
+    await tap(page, page.getByTestId("platform-linkedin"));
+    await page.getByTestId("profile-checks").waitFor();
+    await page.waitForTimeout(2000);
+    await scroll(page, 280, 5, 700);
+    await tap(page, page.getByTestId("profile-next-improve"));
+    await tap(page, page.getByTestId("profile-rewrite-start"));
+    await page.getByTestId("profile-rewrite-running").waitFor();
+    await page.waitForTimeout(2500);
+  });
+  await until("profile rewrite", async () => { const r = await api("/api/platform-profiles/linkedin/rewrite"); return r.result && r.id !== before; });
+  await record("profiles.2", DESKTOP, async (page) => {
+    await page.goto(`${BASE}/profiles?p=linkedin`);
+    await tap(page, page.getByTestId("profile-step-3"));
+    await page.getByTestId("profile-headline-0").waitFor({ timeout: 30_000 });
+    await page.waitForTimeout(1500);
+    await tap(page, page.getByTestId("profile-headline-1").or(page.getByTestId("profile-headline-0")).first());
+    await page.waitForTimeout(1000);
+    await page.getByTestId("profile-about").scrollIntoViewIfNeeded();
+    await page.getByTestId("profile-about").hover();
+    await page.waitForTimeout(2500);
+  });
+}
+
+// Feed helpers: the card in view, and the Shorts-style Next button.
+const current = (page) => page.evaluate(() => { const f = document.querySelector("[data-testid=feed]"); return Math.round(f.scrollTop / f.clientHeight); });
+const card = async (page) => page.locator(`[data-testid=feed] [data-idx="${await current(page)}"]`);
+const next = async (page) => { await tap(page, page.getByTestId("next-card")); await page.waitForTimeout(1300); };
+async function nextUntil(page, kind, max = 25) {
+  for (let i = 0; i < max; i++) { if ((await (await card(page)).getAttribute("data-kind")) === kind) return true; await next(page); }
+  return false;
+}
+
+// 5. Interview prep (mobile): Next to an Answer-first question -> reveal -> Next to a learning card -> mock: answer one -> (off camera) -> rubric.
+if (CLIPS.includes("interview-prep")) {
+  const session = await record("interview-prep.1", MOBILE, async (page) => {
+    await page.goto(`${BASE}/goals/${GOAL}/feed`);
+    await page.getByTestId("feed-card").first().waitFor({ timeout: 30_000 });
+    await page.waitForTimeout(1200);
+    await nextUntil(page, "question", 6);
+    await page.waitForTimeout(2500);
+    await tap(page, (await card(page)).getByTestId("reveal-outline"));
+    await page.waitForTimeout(2500);
+    // Next: the learning card that follows the question.
+    await next(page);
+    const c = await card(page);
+    for (let i = 0; i < 2 && await c.getByTestId("next-point-btn").count(); i++) { await tap(page, c.getByTestId("next-point-btn")); await page.waitForTimeout(1400); }
+    await page.waitForTimeout(1500);
+    await page.goto(`${BASE}/mock?goalId=${GOAL}`);
+    await tap(page, page.getByTestId("mock-start"));
+    await page.getByTestId("mock-answer").waitFor({ timeout: 60_000 });
+    await page.waitForTimeout(1500);
+    await type(page, page.getByTestId("mock-answer"), "At Parcelly I owned the booking API in Go. I profiled a 9 s report query, added a composite index and cut it to 400 ms.");
+    await tap(page, page.getByTestId("mock-submit"));
+    await page.getByText("Scoring your answer").waitFor();
+    await page.waitForTimeout(2000);
+    return new URL(page.url()).searchParams.get("session");
+  });
+  await until("mock score", async () => !!(await api(`/api/mocks/${session}`)).session?.turns?.[0]?.score);
+  await record("interview-prep.2", MOBILE, async (page) => {
+    await page.goto(`${BASE}/mock?goalId=${GOAL}&session=${session}`);
+    const rubric = page.getByTestId("mock-rubric").first();
+    await rubric.waitFor({ timeout: 30_000 });
+    await page.waitForTimeout(1200);
+    // The 0-5 skill rows and the total, then what worked / what to improve.
+    await rubric.evaluate((el) => el.scrollIntoView({ block: "start" }));
+    await page.waitForTimeout(3000);
+    await scroll(page, 200, 2, 1200);
+    await page.waitForTimeout(1000);
+  });
+}
+
+// 6. Board: saved cards -> move one to In progress -> open it -> note (Saved) -> comment.
+if (CLIPS.includes("board")) await record("board", DESKTOP, async (page) => {
+  await page.goto(`${BASE}/board`);
+  const todo = page.getByTestId("nb-col-todo").getByTestId("nb-card");
+  await todo.first().waitFor();
+  await page.waitForTimeout(1800);
+  const c = todo.first();
+  const title = (await c.locator(".nb-title").textContent()).trim();
+  await choose(page, c.locator("select"), "doing");
+  const moved = page.getByTestId("nb-col-doing").getByTestId("nb-card").filter({ hasText: title });
+  await moved.waitFor();
+  await page.waitForTimeout(1500);
+  await tap(page, moved.locator(".nb-title"));
+  await page.getByTestId("nb-sheet").waitFor();
+  await page.waitForTimeout(1000);
+  await type(page, page.getByTestId("nb-note"), "Ask how they shard the ingestion queue. Compare with our Kafka setup.");
+  await page.getByTestId("nb-sheet").getByText("Saved", { exact: true }).waitFor({ timeout: 10_000 });
+  await page.waitForTimeout(1200);
+  await type(page, page.getByLabel("Add a comment"), "Practise this before Thursday's call");
+  await tap(page, page.getByTestId("nb-sheet").getByRole("button", { name: "Add", exact: true }));
+  await page.getByTestId("nb-comments").locator("li").first().waitFor();
+  await page.waitForTimeout(2200);
+});
+
+// 7. Learn feed (mobile): key points, Got it, a quiz, Next/Prev, Deeper -> article slideshow -> Back to the same card.
+if (CLIPS.includes("learn-feed")) await record("learn-feed", MOBILE, async (page) => {
+  await page.goto(`${BASE}/goals/${LEARN_GOAL}/feed`);
+  await page.getByTestId("feed-card").first().waitFor({ timeout: 30_000 });
+  await page.waitForTimeout(1200);
+  await nextUntil(page, "concept");
+  let c = await card(page);
+  const lesson = await c.getAttribute("data-item-id");
+  for (let i = 0; i < 3 && await c.getByTestId("next-point-btn").count(); i++) { await tap(page, c.getByTestId("next-point-btn")); await page.waitForTimeout(1300); }
+  if (await c.getByTestId("got-it-btn").count()) { await tap(page, c.getByTestId("got-it-btn")); await page.waitForTimeout(1500); }
+  if (await nextUntil(page, "quiz", 8)) {
+    c = await card(page);
+    await page.waitForTimeout(1500);
+    await tap(page, c.getByTestId("quiz-choice-1"));
+    await c.getByTestId("quiz-result").waitFor({ timeout: 10_000 });
+    await page.waitForTimeout(2200);
+  }
+  // Prev back to the lesson, then Deeper on it.
+  for (let i = 0; i < 6 && (await (await card(page)).getAttribute("data-item-id")) !== lesson; i++) { await tap(page, page.getByTestId("prev-card")); await page.waitForTimeout(1100); }
+  const at = await current(page);
+  await tap(page, (await card(page)).getByTestId("go-deeper-btn"));
+  await page.getByTestId("article-title").waitFor({ timeout: 60_000 });
   await page.waitForTimeout(1500);
   await page.getByTestId("watch-player").scrollIntoViewIfNeeded();
-  for (let i = 0; i < 3; i++) { await tap(page, page.getByTestId("slide-next")); await page.waitForTimeout(2000); }
-  for (let i = 0; i < 6; i++) { await page.mouse.wheel(0, 380); await page.waitForTimeout(700); }
-  await page.waitForTimeout(800);
-});
-
-// (d) Settings: storage and clean up (wipe is shown, never pressed)
-await record("settings", DESKTOP, async (page) => {
-  await page.goto(`${BASE}/settings`);
-  await page.getByTestId("storage-panel").locator("dd").first().waitFor({ timeout: 15_000 });
-  await page.waitForTimeout(1800);
-  await tap(page, page.getByTestId("cleanup-btn"));
-  await page.getByTestId("cleanup-result").filter({ hasText: /\S/ }).waitFor({ timeout: 60_000 });
-  await page.waitForTimeout(2500);
-  for (let i = 0; i < 4; i++) { await page.mouse.wheel(0, 250); await page.waitForTimeout(500); }
+  for (let i = 0; i < 2; i++) { await tap(page, page.getByTestId("slide-next")); await page.waitForTimeout(1800); }
+  await scroll(page, 380, 3, 600);
+  await scroll(page, -3000, 1);
+  await tap(page, page.getByRole("link", { name: "Back to feed" }).first());
+  await page.getByTestId("feed-card").first().waitFor();
   await page.waitForTimeout(1500);
+  log("  back on card", await current(page), "- left from", at);
+  await page.waitForTimeout(1000);
 });
 
-// Clean up clip (a): wait for its research to settle, then delete it through the goal menu (proves delete works).
-const created2 = created ?? process.env.DELETE_GOAL;
-if (!created2) { await browser.close(); process.exit(0); }
-log("waiting for research on", created2);
-for (const deadline = Date.now() + Number(process.env.WAIT_MS ?? 120_000); Date.now() < deadline; await new Promise((r) => setTimeout(r, 10_000))) {
-  const s = (await (await fetch(`${BASE}/api/goals/${created2}`)).json()).runs?.[0]?.status;
-  log("  run", s);
-  if (s !== "queued" && s !== "running") break;
-}
-const ctx = await browser.newContext({ viewport: DESKTOP });
-const page = await ctx.newPage();
-await page.goto(`${BASE}/goals/${created2}`);
-await page.getByTestId("goal-menu").click();
-await page.getByTestId("delete-goal").click();
-await page.getByTestId("confirm-delete").click();
-await page.waitForURL(`${BASE}/`, { timeout: 30_000 });
-await page.getByTestId("home-notice").waitFor();
-log("deleted:", await page.getByTestId("home-notice").textContent());
-const gone = (await (await fetch(`${BASE}/api/goals/${created2}`)).status) === 404;
-log("goal returns 404 after delete:", gone);
 await browser.close();
