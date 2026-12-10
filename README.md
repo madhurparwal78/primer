@@ -1,92 +1,45 @@
 # Primer
 
-Tell it what you want to learn. It researches real sources once, then turns them into a feed you swipe through, with recall quizzes and a session that ends on purpose. Self-hosted, open source, runs on a local model or your own API key.
+A self-hosted job-search companion. Primer finds openings that fit your resume, tracks every application, tailors your resume and profiles to each job, and prepares you for the interview. For any skill a job asks for that you don't have yet, it gives you a short feed of lessons and quizzes. It never applies for you: it prepares, and you submit on the employer's site. Open source; it runs on a local model, your own API key, or your Claude/ChatGPT subscription.
 
 ## How to use
 
-**1. Say what you want to learn.** Type a goal and press the arrow; research starts right away and the goal page shows each step. ([MP4](docs/media/create-goal.mp4))
+**Start here:** upload your resume on **Resume** and set your target role in **Settings**. Everything below works from them.
 
-![Creating a goal and watching research start](docs/media/create-goal.gif)
+**1. Find jobs that fit.** Jobs opens on Search. Enter a role (and optionally a location) and press Run now. Each match gets a fit score, the reasons for it and the skills you're missing. Filter by posting date, sort by newest, and save the ones you want. ([MP4](docs/media/find-jobs.mp4))
 
-**2. Swipe the feed.** Step through a card's key points, mark it Got it, answer a quick check, and open Visualize for a step-by-step diagram. ([MP4](docs/media/feed.mp4))
+![Searching jobs, filtering by posting date, saving a match](docs/media/find-jobs.gif)
 
-![Swiping the feed: lesson steps, Got it, a quiz, Visualize](docs/media/feed.gif)
+**2. Track and apply.** Saved jobs land in the Tracker. Open a job's details and timeline, then press Prepare application to get a cover letter, answers to likely screening questions and a tailored resume copy, written from your resume and the listing only. Find openings runs a new in-app search for that job's role. ([MP4](docs/media/track-and-apply.mp4))
 
-**3. Go deeper.** Deeper opens a sourced article with a slideshow at the top. ([MP4](docs/media/go-deeper.mp4))
+![The tracker, a job's timeline, and a prepared application](docs/media/track-and-apply.gif)
 
-![A Go deeper article with its slideshow](docs/media/go-deeper.gif)
+**3. Tailor your resume.** Pick a job and Primer rewrites your summary and bullets around its keywords, but only where your resume already backs them up. You see the fit score before and after, skills to add, and gaps to learn. Accept the changes you want and it saves a copy; your master resume is never changed. ([MP4](docs/media/tailor-resume.mp4))
 
-**4. Manage your data.** Settings shows what is stored and cleans up cards no goal uses. Each goal's three-dot menu can reset progress or delete the goal. ([MP4](docs/media/settings.mp4))
+![Tailoring a resume to a job: score, skills to add, gaps](docs/media/tailor-resume.gif)
 
-![Settings: storage counts and Clean up](docs/media/settings.gif)
+**4. Fix your profiles.** Profiles covers LinkedIn, Naukri, Indeed, GitHub and 15 more, grouped by how much they matter for your role. For each one there are three steps: bring in your profile, see what recruiters see (score and fixes), and get better wording. ([MP4](docs/media/profiles.mp4))
+
+![Profiles: LinkedIn score, fixes and suggested rewrites](docs/media/profiles.gif)
+
+**5. Prepare for the interview.** Make an interview goal from a job. The feed opens each topic with a likely question ("Answer first"), then the cards that explain it. Mock interview scores a written answer from 0 to 5 on five skills, says what worked and what to improve, and asks a follow-up when the answer leaves a gap. ([MP4](docs/media/interview-prep.mp4))
+
+![Interview prep feed and a scored mock interview answer](docs/media/interview-prep.gif)
+
+**6. Learn the missing skills.** For any skill a job asks for, Primer researches real sources once and turns them into a swipeable feed: key points, Got it, quick checks, and previous/next buttons. Deeper opens a sourced article with a slideshow, and going back returns you to the same card. ([MP4](docs/media/learn-feed.mp4))
+
+![A learning feed: key points, a quick check, Deeper, and back to the same card](docs/media/learn-feed.gif)
+
+**7. Keep it on your Board.** Cards you save, or mark Explore later, land on the Board. Move them from To explore to In progress to Done, and add a note or comments. ([MP4](docs/media/board.mp4))
+
+![The Board: moving a card, writing a note, adding a comment](docs/media/board.gif)
 
 ## How it works
 
-1. **Goal.** You write a goal ("Learn RAG for LLM apps"), your level, and minutes per day.
-2. **Research** is the only step that calls an LLM. A budget-capped agent:
-   - plans up to 6 topics with search phrases (1 call, skipped on later runs once a plan exists),
-   - retrieves what the library already has for each topic (vector similarity plus a full-text match),
-   - fetches only for topics that are still thin, from every enabled source: arXiv, Hacker News, and optionally YouTube, SearXNG, and crawl4ai for full page text,
-   - keeps relevant items per topic and drops near-duplicates,
-   - re-searches still-thin topics once with new phrases (reflect step),
-   - summarizes in batches and writes recall quizzes. A model summary that shares too few words with its source is replaced by an extract of the source. A quiz is dropped when its correct answer shares no keyword with the source.
-
-   Every run records rounds, per-topic coverage before and after, LLM calls, and tokens.
-3. **Feed** makes no LLM calls. Stored items are ranked by relevance, freshness, quality, your likes and skips per format, and weak topics, with similar items spread apart. After every 5 cards a quiz is shown when one is available: first about an item from an earlier session, otherwise about a card you just read. After 20 cards the session ends.
-
-Cost levers: library-first retrieval, a shared corpus across goals, a 7-day search cache, relevance filtering before summarization, short inputs (abstracts, snippets, at most 1,500 characters of page text), batching, a cap on model calls per run (`MAX_LLM_CALLS`; provider retries not counted), one research run per goal at a time, a per-goal cooldown, and a daily run cap.
-
-## Careers: interview prep, resume tailoring, job tracker
-
-- **Interview prep** (`POST /api/interview-prep {jobText?, resume?: "saved" | {text}, level?}` → `201 {goalId, runId}`): makes an `interview` goal (a private snapshot of the job and resume text) and runs normal research for the job's skills (shared learning cards). The same run then writes 8-25 likely questions in 1-2 batched LLM calls inside `MAX_LLM_CALLS`: technical (grounded in curated interview banks and researched items, listed as `sources`), system design (mid/senior roles or jobs about architecture/scale), role, behavioral and, with a resume, resume questions. Behavioral/resume answer outlines may only use facts from your resume: an outline bullet that adds a number or name the resume lacks is dropped, and with no evidence the outline says "Prepare a story about …". Missing categories are filled with fixed questions, never invented experience. Questions live in a **private** table (`interview_questions`), never in the shared library or anyone's search. They appear in the feed after their topic's cards (`{kind: "question"}`) and at `GET /api/goals/[id]/questions?category=`; answering `confident` / `practice_again` (`POST /api/interactions {goalId, questionId, kind}`) counts toward topic mastery.
-- **Resume tailoring** (`POST /api/resume/tailor {goalId? | jobText?}` → `202 {id}`, poll `GET /api/resume/tailor/[id]`; `TAILOR_DAILY_CAP` per user, default 10): one worker LLM call rewrites the summary and bullets to surface the job's keywords where the resume already supports them. Every rewrite is checked: one that introduces a number, a capitalized name or a job tool that isn't in your resume is dropped. Result: `scoreBefore/scoreAfter` (the deterministic matcher), `skillsToAdd` (evidenced in your resume, missing from Skills), `gaps` (required by the job, not evidenced: learn them, don't claim them). `POST /api/resume/tailor/[id]/apply {accept, summary, skills, name?}` saves a **copy** (`/api/resume/versions`); the master resume is never changed.
-- **Job tracker**: `GET/POST /api/applications`, `PATCH/DELETE /api/applications/[id]` (company, role, url, status saved/applied/interviewing/offer/rejected, notes, `interviewAt`, `followUpAt`, its goal and tailored resume). Becoming `applied` sets `appliedAt` and a follow-up 7 days later; moving to any other status clears the follow-up. Every status change, note edit, scheduled interview, apply prep and mark-applied is logged: `GET /api/applications/[id]/events` → `{events}` (oldest first).
-- **Tests** (no LLM): `POST /api/tests {goalId, kind: topic|interview|mixed|aptitude, count 5-30, durationMin 5-120}` → `201 {attempt}` draws the goal's quiz MCQs (and, for job and interview goals, its interview questions as open items), balanced across topics, weakest topics first. Aptitude questions (quant: percentages, profit/loss, interest, ratio, speed, time and work, averages, series; logical: letter series, coding-decoding, blood relations, directions) are generated without an LLM, so every answer is computed; `aptitude` tests use only them, and topic/mixed tests add them when the role's blueprint has an aptitude round (e.g. fresher software roles in India); `422 {code: "not_enough_questions", available}` under 5. Answers, explanations and outlines are only returned after `POST /api/tests/[id]/submit {answers: [{questionId, choiceIndex? | selfRating?: got_it|partly|missed}]}` (once; `409` after). Score: MCQ right = 1, got_it = 1, partly = 0.5, missed/unanswered = 0, with `perTopic`; late submits are accepted and flagged `overtime`. Results feed mastery (MCQs as quiz answers, open items as confident / practice again). `GET /api/tests?goalId=`, `GET /api/tests/[id]`. More MCQs: `POST /api/goals/[id]/questions/generate` → `202 {id}` (worker, one LLM call, up to 10 grounded MCQs from the goal's stored items, same grounding check as research quizzes; `QUESTION_GEN_DAILY_CAP` per user, default 5), poll `GET` on the same path.
-- **Dashboard**: `GET /api/dashboard` → learning (mastery, due reviews, next topic), interview practice, applications (by status, follow-ups due, upcoming interviews), job matches, resume bullet strength and latest tests, in one round trip of parallel queries.
-
-## Profiles: LinkedIn, Naukri, Indeed, GitHub and 15 more
-
-Your own job-platform profiles, checked against what recruiters actually filter on. Rules and sources: [docs/PLATFORM-PROFILES.md](docs/PLATFORM-PROFILES.md). **Nothing is scraped**: you type, paste or upload your own profile. Profiles are private.
-
-- **Platform registry** (`src/lib/platforms.ts`): one typed entry per platform (LinkedIn, Naukri, Indeed, Glassdoor, Wellfound, YC Work at a Startup, foundit, Instahyre, Cutshort, Hirist, Internshala, Unstop, GitHub, Kaggle, LeetCode, HackerRank, Dribbble, Behance, Upwork) with its fields and limits, rules (a generic check + why + source + fix), import formats and why it matters. Checks, rewrites and imports run from the entry; no code is per platform. `GET /api/platforms?roleFamily&region` → `{platforms: [{id, name, url, category, whyItMatters, relevance: core|useful|optional}]}` ranked for your career profile; `GET /api/platforms/[id]` → the entry for rendering (fields, rule summaries, import formats).
-- **Add a platform:** add one entry to `REGISTRY` in `src/lib/platforms.ts` (fields with limits, rules from the generic check set) and a rule table with sources to `docs/PLATFORM-PROFILES.md`. The registry property tests check the entry (fields, limits, templates, every rule id documented, empty fails / complete passes, rewrite limits). No migration or route change is needed.
-- **Profile** (`GET/PUT /api/platform-profiles/[id]`, any registry id, 404 otherwise): `{headline, about, experience: [{title, company, dates, description}], skills, location, openToWork, extras}`; one per platform. `extras` holds the entry's other fields (e.g. Naukri `noticePeriod`, LinkedIn `customUrl`, Indeed `searchable`, GitHub `pinned`).
-- **Import** (`POST …/[platform]/import`, multipart `file` = a `.txt` of pasted profile text, or LinkedIn's "Save to PDF" export where the entry declares `linkedin-pdf` → `202 {id}`; poll `GET …/import/[id]` → `{status, draft?, warnings}`): LinkedIn's section headings (Contact, Top Skills, Languages, Certifications, Summary, Experience, Education; grouped roles; page footers) and `Label: value` fields are parsed without a model, plus any `Label: value` line naming one of the entry's fields. Only text left over goes to one worker LLM call, and only values whose words are in your file are kept. The draft is saved only by your `PUT`.
-- **Checks** (`GET …/[platform]/checks?goalId=`, no LLM): `{score, items: [{id, label, status, why, fix}], searchKeywords: [{term, inProfile, where}], consistency: [{field, resume, profile, issue}]}`. The entry's rules, grouped into items: limits (e.g. LinkedIn headline 220, Naukri 50-250, GitHub bio 160), target title and job skills in the right fields, platform switches (Open to Work, searchable, Hire Me), freshness, and titles/companies/dates against your saved resume. Each `why` cites a rule id from the doc.
-- **Rewrite suggestions** (`POST …/[platform]/rewrite {goalId?}` → `202 {id}`; `GET …/rewrite[?id=]`; `PROFILE_REWRITE_DAILY_CAP` per user, default 10): one worker LLM call → 3 headlines within the platform's limits, a first-person About (hook, a real result from your resume, keywords, call to action), better role descriptions, skills to add (only ones your resume shows) and an order, all within the entry's field limits. Any sentence or headline with a number, name or skill that is not in your resume or profile is dropped; gaps read `[add detail]`.
-
-## Job search (finds and prepares; you apply)
-
-Modeled on [job-ops](https://github.com/DaKheera47/job-ops): Primer searches job sources, scores each listing against your saved resume and prepares an application. **It never submits anything.** You open the listing and apply on the employer's site, then press "mark applied".
-
-- **Searches** (`GET/POST /api/job-searches`, `PATCH/DELETE /api/job-searches/[id]`): `{query, location, remote, sources, companies: [{ats, slug}], daily}`. `POST /api/job-searches/[id]/run` → `202 {runId}` (worker, no LLM; `JOB_SEARCH_DAILY_CAP` per user, default 30). `GET /api/job-searches/[id]/results?status=` → `{matches, running}`, best first; without `status`, dismissed matches are hidden. `daily: true` searches rerun every morning (06:00), and the same job purges cached listings older than 45 days.
-- **Fit score** (0-100, no LLM): 60% skill coverage, 40% embedding similarity (local MiniLM) between your resume and the listing. Only skill-like terms count (a small local skills lexicon with aliases, your resume's own skills, and tool names written like AWS / gRPC that your resume mentions), never filler words; skills in nice-to-have lines weigh half, skills in the title 1.5x. A strong frontend resume scores ~65-90 against real React listings and under 20 against unrelated jobs. `reasons` says what matched; `missing` lists named skills the listing asks for that your resume doesn't show. The same job from several sources is shown once (normalized company + title + location; company boards win).
-- **Save / dismiss** (`PATCH /api/job-matches/[listingId] {status}`): `saved` (or `applied`) adds it to the job tracker with company, role, link and the job text, and returns `applicationId`.
-- **Apply prep** (`POST /api/applications/[id]/prepare` → `202 {id}`, poll `GET …/prepare`; `APPLY_PREP_DAILY_CAP` per user, default 10): one LLM call writes a cover letter and 4-6 likely screening answers from your resume and the listing only. Any sentence that adds a number or a name that is in neither is dropped, and gaps read `[add detail]`. A second call reuses resume tailoring to save a tailored copy, linked to the application. `POST /api/applications/[id]/mark-applied` sets status `applied` and `appliedAt`.
-
-| Source | Kind | Notes (verified live 2026-12-08) |
-|---|---|---|
-| Greenhouse / Lever / Ashby | company boards | Public posting APIs, per company you add (`boards-api.greenhouse.io/v1/boards/<slug>/jobs?content=true`, `api.lever.co/v0/postings/<slug>?mode=json`, `api.ashbyhq.com/posting-api/job-board/<slug>`). |
-| Remotive | API | Remote only. The public API returns its ~15 newest jobs (24 h delayed) and ignores `search`. Its terms: link back and name Remotive, max ~4 fetches a day (Primer caches 6 h). |
-| Remote OK | API | Remote only, ~100 newest. Its terms: name Remote OK and link back (`source` + `url` are kept on every listing). |
-| Arbeitnow | API | 300 newest, mostly Germany/Europe; no query parameter. |
-| HN "Who is hiring" | API (Algolia) | This month's thread; company, role and location are read from each top-level post's first line, so some fields can be wrong. |
-| Adzuna | API, key | Set `ADZUNA_APP_ID`/`ADZUNA_APP_KEY` (free at developer.adzuna.com). The country comes from the location (India = `in`, default `us`). Descriptions are short snippets. Off without keys. |
-| LinkedIn / Indeed / Glassdoor | scraper, opt-in | See below. Off by default, owner only. |
-
-Feed-style sources are fetched once and filtered per search. Every source is cached about 6 hours, requests to one host are spaced at least 1 s apart, and each has a timeout.
-
-**Opt-in scraper (owner only).** LinkedIn, Indeed and Glassdoor **forbid scraping in their terms**, and they can block the IP address it runs from (your home connection). Use it at your own risk, for personal low-volume use only. It is a small sidecar (`jobspy/`, [python-jobspy](https://pypi.org/project/python-jobspy/) 1.5.0) with no published port; only the worker can reach it. It runs at most one search per minute and returns at most 30 results per site. To enable it: set `ENABLE_JOBSPY=true` and `JOBSPY_URL_DOCKER=http://jobspy:8000`, then add `--profile jobs`. Other users can never select it.
-
-## Curated library (no LLM)
-
-On first start the worker indexes resource links from these lists and checks them weekly for new links. For each link it stores the title, the section it sits in, and, only for lists that carry a license, the short description next to it, along with that license and attribution.
-
-free-programming-books (subjects, courses), build-your-own-x, coding-interview-university, system-design-primer, awesome-python, the-book-of-secret-knowledge, ossu/computer-science, awesome-llm-apps, tech-interview-handbook, free-for-dev, papers-we-love, every-programmer-should-know, awesome-interview-questions, ai-engineering-from-scratch, 30-Days-Of-Python, Best-websites-a-programmer-should-visit, and the interview banks kdn251/interviews (MIT), Olshansk/interview (WTFPL), awesome-data-analysis (CC0). `npm run sync-curated -- owner/repo` indexes a newly added list without waiting for the weekly sync. (b7leung/MLE-Flashcards, GPL-3.0, is not indexed: its cards are PowerPoint decks and its README has no link list.)
-
-**freeCodeCamp practice (BSD-3-Clause):** every workshop, lab and legacy challenge set of the English curriculum is indexed as a *practice* card (title, certification > block path, a link to its first challenge on freecodecamp.org; no challenge text). The feed shows at most one per topic, after the example card, and only when it closely matches the topic. `npm run sync-curated -- freecodecamp` indexes it on its own.
-
-**3Blue1Brown videos (no API key):** every video listed in [3b1b/captions](https://github.com/3b1b/captions) is indexed for matching. The transcript only shapes the search vector and is never stored or shown; the feed plays the official YouTube embed.
+- **Finding and tracking jobs** uses no LLM. Searches pull from public job APIs and company boards. The fit score blends skill coverage with embedding similarity computed on your machine (MiniLM), and goes down when a listing asks for much more experience than you have.
+- **A model is used for writing and reading.** That covers resume tailoring, cover letters and screening answers, profile imports and rewrites, interview questions and briefs, story drafts, mock scoring, and lesson research and articles. Only the worker calls it; the web app only queues jobs.
+- **Grounding:** text written about you (tailored bullets, cover letters, answers, stories, profile rewrites, mock "better answers") may only use facts from your resume and the job. A sentence that adds a number or a name you never gave is dropped, and gaps read `[add detail]`. Tailoring and profile rewrites also drop skills your resume doesn't show.
+- **Your data** (resume, profiles, applications, stories, notes) is private to your account on your server. With a hosted model or a subscription CLI, the text it works on is sent to that provider; with Ollama it never leaves your machine.
 
 ## Run it
 
@@ -114,7 +67,7 @@ npm run dev                     # terminal 2
 
 ### LLM providers
 
-`LLM_PROVIDER` = `ollama` (default, free, local) | `anthropic` | `google` | `openai-compatible` | `claude-cli` | `codex-cli` | `mock` (tests). Only the research worker calls the model. The web app never calls it directly; it only queues research runs.
+`LLM_PROVIDER` = `ollama` (default, free, local) | `anthropic` | `google` | `openai-compatible` | `claude-cli` | `codex-cli` | `mock` (tests). Only the worker calls the model (research, writing, scoring). The web app never calls it directly; it only queues jobs.
 
 **Choose the engine in the app:** the owner can pick the provider, model, base URL and API key in **Settings > AI engine** (presets for xAI, Groq and OpenRouter), see which engines are ready on the running workers (CLIs installed and logged in, Ollama reachable and its models) and run **Test connection**. `.env` stays the default: a setting saved in the app wins, fields left empty fall back to `.env`, and **Reset to .env** removes it. Workers pick up a change within about 10 seconds. API keys are encrypted at rest (AES-256-GCM, key derived from `BETTER_AUTH_SECRET`; changing that secret means re-entering the keys), never sent back to the browser (it only shows "set" / "not set") and never logged. A saved key is only sent to the base URL it was entered with; changing provider or base URL drops it.
 
@@ -154,7 +107,7 @@ npm install                     # first time only
 npm run worker                  # leave this running (or: nohup npm run worker > worker.log 2>&1 &); videos: see "Good to know"
 ```
 
-**4. Check it:** press Research on any goal. The goal page shows the stages moving; the worker log shows each step.
+**4. Check it:** tailor your resume to a job, or press Research on any goal. The goal page shows the stages moving; the worker log shows each step.
 
 To switch back to the local model: choose Ollama in Settings > AI engine (or set `LLM_PROVIDER=ollama`), stop the host worker (Ctrl+C) and run `docker compose --profile app up -d worker`.
 
@@ -201,6 +154,77 @@ One fixed enrichment batch (8 Wikipedia items: engines, photosynthesis, vaccines
 - **gemma3:4b** produced unparseable JSON on one of two calls.
 - **mlx-lm's server** doesn't enforce JSON schemas (no constrained decoding), so its output never matched the schema; Ollama constrains output to the schema, which is why its JSON is reliable. llama.cpp was not installed and was not tested.
 
+## Job search (finds and prepares; you apply)
+
+Modeled on [job-ops](https://github.com/DaKheera47/job-ops): Primer searches job sources, scores each listing against your saved resume and prepares an application. **It never submits anything.** You open the listing and apply on the employer's site, then press "mark applied".
+
+- **Searches** (`GET/POST /api/job-searches`, `PATCH/DELETE /api/job-searches/[id]`): `{query, location, remote, sources, companies: [{ats, slug}], daily}`. `POST /api/job-searches/[id]/run` → `202 {runId}` (worker, no LLM; `JOB_SEARCH_DAILY_CAP` per user, default 30). `GET /api/job-searches/[id]/results?status=` → `{matches, running}`, best first; without `status`, dismissed matches are hidden. `daily: true` searches rerun every morning (06:00), and the same job purges cached listings older than 45 days.
+- **Fit score** (0-100, no LLM): 60% skill coverage, 40% embedding similarity (local MiniLM) between your resume and the listing, lowered when the listing asks for much more experience or seniority than your resume shows. Only skill-like terms count (a small local skills lexicon with aliases, your resume's own skills, and tool names written like AWS / gRPC that your resume mentions), never filler words; skills in nice-to-have lines weigh half, skills in the title 1.5x. A strong frontend resume scores ~65-90 against real React listings and under 20 against unrelated jobs. `reasons` says what matched; `missing` lists named skills the listing asks for that your resume doesn't show. The same job from several sources is shown once (normalized company + title + location; company boards win).
+- **Save / dismiss** (`PATCH /api/job-matches/[listingId] {status}`): `saved` (or `applied`) adds it to the job tracker with company, role, link and the job text, and returns `applicationId`.
+- **Apply prep** (`POST /api/applications/[id]/prepare` → `202 {id}`, poll `GET …/prepare`; `APPLY_PREP_DAILY_CAP` per user, default 10): one LLM call writes a cover letter and 4-6 likely screening answers from your resume and the listing only. Any sentence that adds a number or a name that is in neither is dropped, and gaps read `[add detail]`. A second call reuses resume tailoring to save a tailored copy, linked to the application. `POST /api/applications/[id]/mark-applied` sets status `applied` and `appliedAt`.
+
+| Source | Kind | Notes (verified live 2026-12-08) |
+|---|---|---|
+| Greenhouse / Lever / Ashby | company boards | Public posting APIs, per company you add (`boards-api.greenhouse.io/v1/boards/<slug>/jobs?content=true`, `api.lever.co/v0/postings/<slug>?mode=json`, `api.ashbyhq.com/posting-api/job-board/<slug>`). |
+| Remotive | API | Remote only. The public API returns its ~15 newest jobs (24 h delayed) and ignores `search`. Its terms: link back and name Remotive, max ~4 fetches a day (Primer caches 6 h). |
+| Remote OK | API | Remote only, ~100 newest. Its terms: name Remote OK and link back (`source` + `url` are kept on every listing). |
+| Arbeitnow | API | 300 newest, mostly Germany/Europe; no query parameter. |
+| HN "Who is hiring" | API (Algolia) | This month's thread; company, role and location are read from each top-level post's first line, so some fields can be wrong. |
+| Adzuna | API, key | Set `ADZUNA_APP_ID`/`ADZUNA_APP_KEY` (free at developer.adzuna.com). The country comes from the location (India = `in`, default `us`). Descriptions are short snippets. Off without keys. |
+| LinkedIn / Indeed / Glassdoor | scraper, opt-in | See below. Off by default, owner only. |
+
+Feed-style sources are fetched once and filtered per search. Every source is cached about 6 hours, requests to one host are spaced at least 1 s apart, and each has a timeout.
+
+**Opt-in scraper (owner only).** LinkedIn, Indeed and Glassdoor **forbid scraping in their terms**, and they can block the IP address it runs from (your home connection). Use it at your own risk, for personal low-volume use only. It is a small sidecar (`jobspy/`, [python-jobspy](https://pypi.org/project/python-jobspy/) 1.5.0) with no published port; only the worker can reach it. It runs at most one search per minute and returns at most 30 results per site. To enable it: set `ENABLE_JOBSPY=true` and `JOBSPY_URL_DOCKER=http://jobspy:8000`, then add `--profile jobs`. Other users can never select it.
+
+## Applications, resume tailoring and interview prep
+
+- **Interview prep** (`POST /api/interview-prep {jobText?, resume?: "saved" | {text}, level?}` → `201 {goalId, runId}`): makes an `interview` goal (a private snapshot of the job and resume text) and runs normal research for the job's skills (shared learning cards). The same run then writes 8-25 likely questions in 1-2 batched LLM calls inside `MAX_LLM_CALLS`: technical (grounded in curated interview banks and researched items, listed as `sources`), system design (mid/senior roles or jobs about architecture/scale), role, behavioral and, with a resume, resume questions. Behavioral/resume answer outlines may only use facts from your resume: an outline bullet that adds a number or name the resume lacks is dropped, and with no evidence the outline says "Prepare a story about …". Missing categories are filled with fixed questions, never invented experience. Questions live in a **private** table (`interview_questions`), never in the shared library or anyone's search. They appear in the feed after their topic's cards (`{kind: "question"}`) and at `GET /api/goals/[id]/questions?category=`; answering `confident` / `practice_again` (`POST /api/interactions {goalId, questionId, kind}`) counts toward topic mastery.
+- **Resume tailoring** (`POST /api/resume/tailor {goalId? | jobText?}` → `202 {id}`, poll `GET /api/resume/tailor/[id]`; `TAILOR_DAILY_CAP` per user, default 10): one worker LLM call rewrites the summary and bullets to surface the job's keywords where the resume already supports them. Every rewrite is checked: one that introduces a number, a capitalized name or a job tool that isn't in your resume is dropped. Result: `scoreBefore/scoreAfter` (the deterministic matcher), `skillsToAdd` (evidenced in your resume, missing from Skills), `gaps` (required by the job, not evidenced: learn them, don't claim them). `POST /api/resume/tailor/[id]/apply {accept, summary, skills, name?}` saves a **copy** (`/api/resume/versions`); the master resume is never changed.
+- **Job tracker**: `GET/POST /api/applications`, `PATCH/DELETE /api/applications/[id]` (company, role, url, status saved/applied/interviewing/offer/rejected, notes, `interviewAt`, `followUpAt`, its goal and tailored resume). Becoming `applied` sets `appliedAt` and a follow-up 7 days later; moving to any other status clears the follow-up. Every status change, note edit, scheduled interview, apply prep and mark-applied is logged: `GET /api/applications/[id]/events` → `{events}` (oldest first).
+- **Tests** (no LLM): `POST /api/tests {goalId, kind: topic|interview|mixed|aptitude, count 5-30, durationMin 5-120}` → `201 {attempt}` draws the goal's quiz MCQs (and, for job and interview goals, its interview questions as open items), balanced across topics, weakest topics first. Aptitude questions (quant: percentages, profit/loss, interest, ratio, speed, time and work, averages, series; logical: letter series, coding-decoding, blood relations, directions) are generated without an LLM, so every answer is computed; `aptitude` tests use only them, and topic/mixed tests add them when the role's blueprint has an aptitude round (e.g. fresher software roles in India); `422 {code: "not_enough_questions", available}` under 5. Answers, explanations and outlines are only returned after `POST /api/tests/[id]/submit {answers: [{questionId, choiceIndex? | selfRating?: got_it|partly|missed}]}` (once; `409` after). Score: MCQ right = 1, got_it = 1, partly = 0.5, missed/unanswered = 0, with `perTopic`; late submits are accepted and flagged `overtime`. Results feed mastery (MCQs as quiz answers, open items as confident / practice again). `GET /api/tests?goalId=`, `GET /api/tests/[id]`. More MCQs: `POST /api/goals/[id]/questions/generate` → `202 {id}` (worker, one LLM call, up to 10 grounded MCQs from the goal's stored items, same grounding check as research quizzes; `QUESTION_GEN_DAILY_CAP` per user, default 5), poll `GET` on the same path.
+- **Dashboard**: `GET /api/dashboard` → learning (mastery, due reviews, next topic), interview practice, applications (by status, follow-ups due, upcoming interviews), job matches, resume bullet strength and latest tests, in one round trip of parallel queries.
+- **Mock interview** (`/mock`): written answers scored by the worker on five skills, each 0-5 (0 = not attempted), plus a 0-100 total and one follow-up question. A total of 76 or more marks a question as confident.
+- **Stories** (`/stories`): your STAR stories (situation, task, action, result), drafted from your resume or written yourself, with optional metrics. Mock uses them to pick behavioral questions and as background when scoring.
+- **Board** (`/board`): saved feed cards (Explore later included) and free notes in To explore / In progress / Done, each with an autosaved note and comments. `GET /api/board?filter=all|saved|liked|notes`, `PUT /api/board/items/[itemId]`, `POST /api/board/notes`, `PATCH/DELETE /api/board/entries/[id]`, `GET/POST /api/board/entries/[id]/comments`, `DELETE /api/board/comments/[id]`.
+
+## Profiles: LinkedIn, Naukri, Indeed, GitHub and 15 more
+
+Your own job-platform profiles, checked against what recruiters actually filter on. Rules and sources: [docs/PLATFORM-PROFILES.md](docs/PLATFORM-PROFILES.md). **Nothing is scraped**: you type, paste or upload your own profile. Profiles are private.
+
+- **Platform registry** (`src/lib/platforms.ts`): one typed entry per platform (LinkedIn, Naukri, Indeed, Glassdoor, Wellfound, YC Work at a Startup, foundit, Instahyre, Cutshort, Hirist, Internshala, Unstop, GitHub, Kaggle, LeetCode, HackerRank, Dribbble, Behance, Upwork) with its fields and limits, rules (a generic check + why + source + fix), import formats and why it matters. Checks, rewrites and imports run from the entry; no code is per platform. `GET /api/platforms?roleFamily&region` → `{platforms: [{id, name, url, category, whyItMatters, relevance: core|useful|optional}]}` ranked for your career profile; `GET /api/platforms/[id]` → the entry for rendering (fields, rule summaries, import formats).
+- **Add a platform:** add one entry to `REGISTRY` in `src/lib/platforms.ts` (fields with limits, rules from the generic check set) and a rule table with sources to `docs/PLATFORM-PROFILES.md`. The registry property tests check the entry (fields, limits, templates, every rule id documented, empty fails / complete passes, rewrite limits). No migration or route change is needed.
+- **Profile** (`GET/PUT /api/platform-profiles/[id]`, any registry id, 404 otherwise): `{headline, about, experience: [{title, company, dates, description}], skills, location, openToWork, extras}`; one per platform. `extras` holds the entry's other fields (e.g. Naukri `noticePeriod`, LinkedIn `customUrl`, Indeed `searchable`, GitHub `pinned`).
+- **Import** (`POST …/[platform]/import`, multipart `file` = a `.txt` of pasted profile text, or LinkedIn's "Save to PDF" export where the entry declares `linkedin-pdf` → `202 {id}`; poll `GET …/import/[id]` → `{status, draft?, warnings}`): LinkedIn's section headings (Contact, Top Skills, Languages, Certifications, Summary, Experience, Education; grouped roles; page footers) and `Label: value` fields are parsed without a model, plus any `Label: value` line naming one of the entry's fields. Only text left over goes to one worker LLM call, and only values whose words are in your file are kept. The draft is saved only by your `PUT`.
+- **Checks** (`GET …/[platform]/checks?goalId=`, no LLM): `{score, items: [{id, label, status, why, fix}], searchKeywords: [{term, inProfile, where}], consistency: [{field, resume, profile, issue}]}`. The entry's rules, grouped into items: limits (e.g. LinkedIn headline 220, Naukri 50-250, GitHub bio 160), target title and job skills in the right fields, platform switches (Open to Work, searchable, Hire Me), freshness, and titles/companies/dates against your saved resume. Each `why` cites a rule id from the doc.
+- **Rewrite suggestions** (`POST …/[platform]/rewrite {goalId?}` → `202 {id}`; `GET …/rewrite[?id=]`; `PROFILE_REWRITE_DAILY_CAP` per user, default 10): one worker LLM call → 3 headlines within the platform's limits, a first-person About (hook, a real result from your resume, keywords, call to action), better role descriptions, skills to add (only ones your resume shows) and an order, all within the entry's field limits. Any sentence or headline with a number, name or skill that is not in your resume or profile is dropped; gaps read `[add detail]`.
+
+## Learning feed: how research works
+
+1. **Goal.** You write a goal ("Learn RAG for LLM apps"), your level, and minutes per day.
+2. **Research** is the only step that calls an LLM. A budget-capped agent:
+   - plans up to 6 topics with search phrases (1 call, skipped on later runs once a plan exists),
+   - retrieves what the library already has for each topic (vector similarity plus a full-text match),
+   - fetches only for topics that are still thin, from every enabled source: arXiv, Hacker News, and optionally YouTube, SearXNG, and crawl4ai for full page text,
+   - keeps relevant items per topic and drops near-duplicates,
+   - re-searches still-thin topics once with new phrases (reflect step),
+   - summarizes in batches and writes recall quizzes. A model summary that shares too few words with its source is replaced by an extract of the source. A quiz is dropped when its correct answer shares no keyword with the source.
+
+   Every run records rounds, per-topic coverage before and after, LLM calls, and tokens.
+3. **Feed** makes no LLM calls. Stored items are ranked by relevance, freshness, quality, your likes and skips per format, and weak topics, with similar items spread apart. After every 5 cards a quiz is shown when one is available: first about an item from an earlier session, otherwise about a card you just read. After 20 cards the session ends.
+
+Cost levers: library-first retrieval, a shared corpus across goals, a 7-day search cache, relevance filtering before summarization, short inputs (abstracts, snippets, at most 1,500 characters of page text), batching, a cap on model calls per run (`MAX_LLM_CALLS`; provider retries not counted), one research run per goal at a time, a per-goal cooldown, and a daily run cap.
+
+## Curated library (no LLM)
+
+On first start the worker indexes resource links from these lists and checks them weekly for new links. For each link it stores the title, the section it sits in, and, only for lists that carry a license, the short description next to it, along with that license and attribution.
+
+free-programming-books (subjects, courses), build-your-own-x, coding-interview-university, system-design-primer, awesome-python, the-book-of-secret-knowledge, ossu/computer-science, awesome-llm-apps, tech-interview-handbook, free-for-dev, papers-we-love, every-programmer-should-know, awesome-interview-questions, ai-engineering-from-scratch, 30-Days-Of-Python, Best-websites-a-programmer-should-visit, and the interview banks kdn251/interviews (MIT), Olshansk/interview (WTFPL), awesome-data-analysis (CC0). `npm run sync-curated -- owner/repo` indexes a newly added list without waiting for the weekly sync. (b7leung/MLE-Flashcards, GPL-3.0, is not indexed: its cards are PowerPoint decks and its README has no link list.)
+
+**freeCodeCamp practice (BSD-3-Clause):** every workshop, lab and legacy challenge set of the English curriculum is indexed as a *practice* card (title, certification > block path, a link to its first challenge on freecodecamp.org; no challenge text). The feed shows at most one per topic, after the example card, and only when it closely matches the topic. `npm run sync-curated -- freecodecamp` indexes it on its own.
+
+**3Blue1Brown videos (no API key):** every video listed in [3b1b/captions](https://github.com/3b1b/captions) is indexed for matching. The transcript only shapes the search vector and is never stored or shown; the feed plays the official YouTube embed.
+
 ## Sources and compliance
 
 - **arXiv:** one request at a time, at least 3 seconds apart, per worker. Metadata (CC0) only. Items link to the arXiv abstract page; PDFs are never downloaded or stored. Thank you to arXiv for use of its open access interoperability. Primer is not endorsed by arXiv.
@@ -211,6 +235,11 @@ One fixed enrichment batch (8 Wikipedia items: engines, photosynthesis, vaccines
 
 ## Your data
 
+**Manage your data.** Settings shows what is stored and cleans up cards no goal uses. Each goal's three-dot menu can reset progress or delete the goal. ([MP4](docs/media/settings.mp4))
+
+![Settings: storage counts and Clean up](docs/media/settings.gif)
+
+
 All JSON in, JSON out (`POST` bodies need `content-type: application/json`, else 415); errors are `{error, code}`. Every `/api/*` route except `/api/auth/*` and `/api/me` needs a session: `401 {error: "Please sign in.", code: "unauthenticated"}`.
 
 | Endpoint | Does |
@@ -220,7 +249,7 @@ All JSON in, JSON out (`POST` bodies need `content-type: application/json`, else
 | `GET /api/me` | `{user: {id, email, name, role} \| null}` (never 401) |
 | `GET /api/storage` | Your own counts `{goals, items, curatedItems, deepdives, animations}`; the owner also gets `mediaBytes, dbBytes` |
 | `POST /api/storage/cleanup` | Owner only (others 403). Garbage collection: non-curated items no goal uses (with their deep dives, quizzes, animations, MP4s), animations with no goal or item, search cache > 7 days, research runs > 90 days (each goal's latest kept). `{ok, freed: {items, deepdives, animations, cacheRows, runs, bytes}}` |
-| `POST /api/data/wipe` `{"confirm": "DELETE MY DATA"}` | Removes **your** goals, progress, resume and runs, then garbage-collects content nobody else uses. Other users and the curated library stay. |
+| `POST /api/data/wipe` `{"confirm": "DELETE MY DATA"}` | Removes **your** data (goals, progress, resumes, profiles, applications, job searches, stories, mock interviews, Board and runs), then garbage-collects content nobody else uses. Other users and the curated library stay. |
 
 GC is one SQL function (`primer_gc()`, `db/012`) plus an orphaned-MP4 sweep; the worker also runs it daily at 04:00. `freed.bytes` is the size of the removed rows and files; Postgres reuses the space after autovacuum. In Docker the app mounts media read-only, so it hands MP4 deletion to the worker (`media-gc` job).
 
@@ -228,7 +257,7 @@ GC is one SQL function (`primer_gc()`, `db/012`) plus an orphaned-MP4 sweep; the
 
 Current public link (and automatic recovery if Cloudflare dropped the quick tunnel): `./scripts/tunnel-url.sh`. Quick-tunnel links can change at any time; set `TUNNEL_TOKEN` for a permanent one.
 
-Primer runs on this machine; a [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/) gives it a public https URL without opening a port. **Research runs on this Mac's Ollama: keep it awake and plugged in** (e.g. `caffeinate -dims` in a terminal, or System Settings → Battery → prevent sleep), or friends' research will sit in the queue.
+Primer runs on this machine; a [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/) gives it a public https URL without opening a port. **The worker (research, tailoring, scoring) runs on this machine: keep it awake and plugged in** (e.g. `caffeinate -dims` in a terminal, or System Settings → Battery → prevent sleep), or friends' jobs will sit in the queue.
 
 1. In `.env`:
    - `BETTER_AUTH_SECRET` (required): `openssl rand -base64 32`. Changing it signs everyone out.
