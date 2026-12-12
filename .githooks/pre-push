@@ -1,0 +1,14 @@
+#!/bin/sh
+# Deterministic pre-push gate; CI (.github/workflows/ci.yml) runs the same checks plus the build against Postgres.
+# Skip once with: git push --no-verify
+set -e
+echo "pre-push: typecheck"
+npm run typecheck
+# Every vitest run needs the test Postgres (test/global-setup.ts); skip tests instead of blocking the push when it's down.
+# ponytail: probes the default port 5433 only, honour TEST_DATABASE_URL if someone moves it.
+if node -e "require('net').connect(5433,'localhost').on('connect',()=>process.exit(0)).on('error',()=>process.exit(1))"; then
+  echo "pre-push: tests"
+  npm test
+else
+  echo "pre-push: test DB on localhost:5433 is down (docker compose up -d db); skipping tests, CI will run them"
+fi
