@@ -70,7 +70,8 @@ a { color: inherit; text-underline-offset: 3px; }
 .back-link { display: inline-flex; align-items: center; gap: 0.4rem; min-height: 44px; color: var(--muted); text-decoration: none; font-size: 0.9rem; }
 .back-link:hover { color: var(--ink); }
 .panel { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg); padding: 1.25rem; }
-.panel-head { display: flex; justify-content: space-between; align-items: center; gap: 1rem; margin-bottom: 1rem; }
+.panel-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.25rem 1rem; margin-bottom: 1rem; }
+.panel-head > .meta { white-space: nowrap; } /* a count keeps one line; it drops under the title when there's no room */
 .pill { display: inline-flex; align-items: center; min-height: 26px; padding: 0 0.6rem; border-radius: 999px; font: 600 0.75rem/1 var(--font); background: var(--surface-2); color: var(--muted); }
 .pill[data-state="succeeded"] { background: var(--accent-soft); color: var(--accent); }
 .pill[data-state="failed"] { background: var(--danger-soft); color: var(--danger); }
@@ -133,7 +134,7 @@ label, select, summary { cursor: pointer; }
 .site-header {
   display: flex; align-items: center; justify-content: space-between; gap: 0.75rem;
   width: 100%; max-width: 1120px; margin: 0 auto;
-  padding: calc(0.5rem + env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right)) 0.5rem max(1rem, env(safe-area-inset-left));
+  padding: calc(0.5rem + env(safe-area-inset-top)) max(1.25rem, env(safe-area-inset-right)) 0.5rem max(1.25rem, env(safe-area-inset-left));
 }
 .brand { display: inline-flex; align-items: center; gap: 0.5rem; min-height: 44px; color: var(--ink); text-decoration: none; font-weight: 700; font-size: 1.1rem; letter-spacing: -0.02em; }
 .logo-mark { display: block; flex: none; }
@@ -141,10 +142,17 @@ label, select, summary { cursor: pointer; }
 .nav-link { white-space: nowrap; display: inline-flex; align-items: center; gap: 0.4rem; min-height: 44px; padding: 0 0.7rem; border-radius: var(--r); color: var(--muted); text-decoration: none; font-weight: 550; font-size: 0.9375rem; }
 .nav-link:hover { color: var(--ink); background: var(--surface-2); }
 .nav-link[aria-current="page"] { color: var(--ink); background: var(--surface-2); }
-.container { flex: 1; width: 100%; max-width: 720px; margin: 0 auto; padding: 1.5rem max(1.25rem, env(safe-area-inset-right)) 3rem max(1.25rem, env(safe-area-inset-left)); }
+/* One page width per page, shared by the content and the footer: reading pages 720px; dashboards as wide as the header
+   (1120px, so their edges line up with the logo); sign-in pages as wide as their card. Header and content use the same
+   side padding (1.25rem). */
+:root { --page-w: 720px; }
+body:has(.home), body:has(.jobs-page), body:has(.resume-page) { --page-w: 1120px; }
+body:has(.auth) { --page-w: calc(26rem + 2.5rem); }
+.container { flex: 1; width: 100%; max-width: var(--page-w); margin: 0 auto; padding: 1.5rem max(1.25rem, env(safe-area-inset-right)) 3rem max(1.25rem, env(safe-area-inset-left)); }
 .site-footer {
-  width: 100%; max-width: 720px; margin: 0 auto; display: grid; gap: 0.3rem;
-  padding: 1.25rem 1.25rem calc(1.5rem + env(safe-area-inset-bottom)); border-top: 1px solid var(--line);
+  /* The rule spans exactly the content width (the page width minus the container's side padding). */
+  width: calc(100% - 2.5rem); max-width: calc(var(--page-w) - 2.5rem); margin: 0 auto; display: grid; gap: 0.3rem;
+  padding: 1.25rem 0 calc(1.5rem + env(safe-area-inset-bottom)); border-top: 1px solid var(--line);
   color: var(--muted); font-size: 0.8rem;
 }
 body:has(.feed) .site-header, body:has(.feed) .site-footer { display: none; }
@@ -661,7 +669,6 @@ body:has(.feed) .container { padding: 0; max-width: none; }
 .skeleton-lines i { display: block; height: 0.95rem; border-radius: 6px; background: var(--surface-2); }
 
 /* ---------- Resume ---------- */
-.container:has(.resume-page) { max-width: 1180px; }
 .lede { color: var(--muted); max-width: 40rem; margin-top: 0.4rem; }
 .status { color: var(--muted); padding: 1rem 0; }
 .folio { font: 600 0.8125rem/1 var(--mono); color: var(--muted); }
@@ -935,9 +942,11 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .status .spin { vertical-align: -3px; margin-right: 0.3rem; }
 .interview-panel { display: grid; gap: 1rem; }
 .interview-panel .panel-head { margin: 0; }
-.iq-counts { display: grid; grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr)); gap: 0.5rem; margin: 0; }
+.iq-counts { display: grid; grid-template-columns: repeat(auto-fit, minmax(7rem, 1fr)); gap: 0.5rem; margin: 0; }
 .iq-counts div { padding: 0.65rem 0.8rem; border-radius: var(--r); background: var(--surface-2); }
 .iq-counts div[data-empty] { opacity: 0.6; }
+/* Two per row on phones; an odd one out spans the row instead of sitting alone half-width. */
+@media (max-width: 479px) { .iq-counts { grid-template-columns: 1fr 1fr; } .iq-counts div:last-child:nth-child(odd) { grid-column: 1 / -1; } }
 .iq-counts dt { color: var(--muted); font-size: 0.8125rem; }
 .iq-counts dd { margin: 0.1rem 0 0; font: 650 1.3rem/1.2 var(--font); font-variant-numeric: tabular-nums; }
 .interview-panel > .btn { justify-self: start; }
@@ -991,7 +1000,6 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .viewing { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; justify-content: space-between; padding: 0.7rem 0.9rem; margin-bottom: 0.75rem; border: 1px solid var(--accent); border-radius: var(--r); background: var(--accent-soft); }
 .viewing span { flex: 1 1 14rem; }
 
-.container:has(.jobs-page) { max-width: 1180px; }
 .jobs-page { display: grid; gap: 1.25rem; }
 .jobs-head { display: flex; flex-wrap: wrap; gap: 1rem; align-items: flex-end; justify-content: space-between; }
 .job-form { display: grid; gap: 0.9rem; }
@@ -1007,7 +1015,7 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .job-card { display: grid; gap: 0.6rem; padding: 0.9rem; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); min-width: 0; }
 .job-card-top { display: flex; align-items: flex-start; gap: 0.15rem; }
 .job-card-title { display: grid; flex: 1; min-width: 0; padding-top: 0.35rem; }
-.job-card-title strong, .job-card-title span { overflow-wrap: anywhere; }
+.job-card-title strong, .job-card-title span { overflow-wrap: break-word; }
 .job-card-title span { color: var(--muted); font-size: 0.9rem; }
 .job-link { display: inline-flex; align-items: center; gap: 0.35rem; min-height: 44px; justify-self: start; color: var(--accent); font-weight: 600; font-size: 0.875rem; }
 .job-notes { font-size: 0.875rem; color: var(--muted); white-space: pre-line; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
@@ -1017,6 +1025,9 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 @media (min-width: 1000px) {
   .status-tabs { display: none; }
   .board { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 0.75rem; align-items: start; }
+  /* Narrow columns: edit/delete sit above a full-width title instead of squeezing it mid-word. */
+  .job-card-top { flex-wrap: wrap; justify-content: flex-end; }
+  .job-card-title { order: 1; flex-basis: 100%; padding-top: 0; }
   .board-col, .board-col[data-active] { display: grid; gap: 0.6rem; align-content: start; padding: 0.6rem; border-radius: var(--r-lg); background: var(--surface-2); min-height: 12rem; }
   .board-col-h { display: flex; align-items: baseline; justify-content: space-between; font-size: 0.9375rem; padding: 0.25rem 0.35rem; }
   .job-actions .btn { flex-basis: 100%; }
@@ -1038,11 +1049,11 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 }
 body:has(.feed) .net-status { position: fixed; left: 0; right: 0; }
 @media (prefers-reduced-motion: no-preference) { .net-status { animation: rise 260ms var(--ease); } }
-.kw-rank { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr)); gap: 0.35rem; counter-reset: kw; }
-.kw-rank li { counter-increment: kw; display: grid; grid-template-columns: 1.6rem 18px minmax(0, 1fr) auto; align-items: center; gap: 0.4rem; padding: 0.45rem 0.6rem; border: 1px dashed var(--line-strong); border-radius: var(--r); font-size: 0.9rem; }
+.kw-rank { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); gap: 0.35rem; counter-reset: kw; }
+.kw-rank li { counter-increment: kw; display: grid; grid-template-columns: 1.6rem 18px minmax(0, 1fr); align-items: center; gap: 0.4rem; padding: 0.45rem 0.6rem; border: 1px dashed var(--line-strong); border-radius: var(--r); font-size: 0.9rem; }
 .kw-rank li::before { content: counter(kw); font: 600 0.75rem/1 var(--mono); color: var(--muted); }
-.kw-rank li span { font-weight: 600; overflow-wrap: anywhere; }
-.kw-rank li small { color: var(--muted); font-size: 0.75rem; }
+.kw-rank li span { font-weight: 600; overflow-wrap: break-word; }
+.kw-rank li small { grid-column: 3; color: var(--muted); font-size: 0.75rem; } /* under the skill, so names never split */
 .kw-rank li[data-in] { border-style: solid; border-color: var(--line); }
 .kw-rank li[data-in] svg { color: var(--accent); }
 .diff.lines del, .diff.lines ins { white-space: pre-line; }
@@ -1166,8 +1177,8 @@ body:has(.feed) .net-status { position: fixed; left: 0; right: 0; }
 .js-company { display: grid; grid-template-columns: minmax(0, 8.5rem) minmax(0, 1fr) auto; gap: 0.4rem; align-items: center; }
 .js-add { justify-self: start; }
 .js-saved ul { list-style: none; margin: 0; padding: 0; display: grid; }
-.js-saved-item { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem; padding: 0.5rem 0; border-top: 1px solid var(--line); }
-.js-saved-open { flex: 1 1 12rem; min-width: 0; min-height: 44px; display: grid; gap: 0.15rem; text-align: left; background: none; border: 0; padding: 0.25rem 0; color: var(--ink); }
+.js-saved-item { display: flex; align-items: center; gap: 0.25rem; padding: 0.5rem 0; border-top: 1px solid var(--line); }
+.js-saved-open { flex: 1 1 0; min-width: 0; min-height: 44px; display: grid; gap: 0.15rem; text-align: left; background: none; border: 0; padding: 0.25rem 0; color: var(--ink); }
 .js-saved-open strong { overflow-wrap: anywhere; }
 .js-saved-open:hover strong { text-decoration: underline; }
 .js-new { background: var(--accent-bg); color: var(--on-accent); }
@@ -1208,7 +1219,6 @@ body:has(.feed) .net-status { position: fixed; left: 0; right: 0; }
 @media (min-width: 900px) { .js-card .job-actions .btn { flex-basis: auto; } }
 
 /* ---------- Today (home dashboard) ---------- */
-.container:has(.home) { max-width: 1040px; }
 .home .ask { max-width: 720px; }
 .today { display: grid; }
 .dash-grid { display: grid; gap: 1rem; grid-template-columns: minmax(0, 1fr); }

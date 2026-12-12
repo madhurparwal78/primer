@@ -84,7 +84,7 @@ const CHAPTERS = [
     [0, 10, "Each topic opens with a likely question: answer first, then reveal the outline"],
     [10, 24, "Mock interview: answer in writing, against the clock"],
     [24, null, "Scored 0 to 5 on five skills, with what worked, what to improve and a follow-up"] ] },
-  { title: "Learn the missing skills", name: "learn-feed", mobile: true, steps: [
+  { title: "Learn the missing skills", name: "learn-feed", mobile: true, preview: 11, steps: [
     [0, 6, "Key points first. Press Got it when it clicks"],
     [6, 16, "Quick checks explain the right answer"],
     [16, null, "Deeper opens a sourced article with slides. Back returns to the same card"] ] },
@@ -138,12 +138,6 @@ await shot(card("Open source. <span style=\"color:#d4f53c\">Yours to run.</span>
   "Runs on a local model, your own API key, or your Claude / ChatGPT subscription. Your data stays on your server.",
   "github.com/madhurparwal78/primer"), `${TMP}/outro.png`);
 for (const [ci, c] of CHAPTERS.entries()) for (const si of c.steps.keys()) await shot(panel(ci, si), `${TMP}/p${ci}-${si}.png`);
-// Play button for the README preview (transparent around it).
-await tab.setViewportSize({ width: 140, height: 140 });
-await tab.setContent(`<body style="margin:0;background:transparent"><div style="width:140px;height:140px;border-radius:50%;background:rgb(11 12 14/.72);
-  box-shadow:0 0 0 4px #d4f53c;display:grid;place-items:center"><div style="margin-left:12px;width:0;height:0;border-left:46px solid #d4f53c;
-  border-top:30px solid transparent;border-bottom:30px solid transparent"></div></div></body>`);
-await tab.screenshot({ path: `${TMP}/play.png`, omitBackground: true });
 await browser.close();
 
 // Zoom curve in step-relative seconds: 1 outside [a, b], easing (smoothstep) to z over 0.6 s at each end.
@@ -216,10 +210,10 @@ for (const [ci, c] of CHAPTERS.entries()) {
 }
 
 // README preview: GitHub won't play an MP4 inline but does animate a GIF. 1.6 s of each chapter, 6 s in (past its
-// opening frame), looped, with a play button; it links to the full video.
-const clips = starts.map((st, i) => `[0:v]trim=start=${(st + 6).toFixed(2)}:duration=1.6,setpts=PTS-STARTPTS[g${i}];`).join("");
-ff("-i", `${MEDIA}/walkthrough.mp4`, "-i", `${TMP}/play.png`, "-filter_complex",
-  `${clips}${starts.map((_, i) => `[g${i}]`).join("")}concat=n=${starts.length}:v=1[cat];[cat]fps=10,scale=720:-2:flags=lanczos[s];` +
-  `[1:v]scale=80:80[pb];[s][pb]overlay=(W-w)/2:(H-h)/2,split[a][b];[a]palettegen=max_colors=128:stats_mode=diff[pal];` +
+// opening frame; `preview` picks another moment, e.g. not mid-swipe), looped; it links to the full video. No overlay.
+const clips = starts.map((st, i) => `[0:v]trim=start=${(st + (CHAPTERS[i].preview ?? 6)).toFixed(2)}:duration=1.6,setpts=PTS-STARTPTS[g${i}];`).join("");
+ff("-i", `${MEDIA}/walkthrough.mp4`, "-filter_complex",
+  `${clips}${starts.map((_, i) => `[g${i}]`).join("")}concat=n=${starts.length}:v=1[cat];[cat]fps=10,scale=720:-2:flags=lanczos,split[a][b];` +
+  `[a]palettegen=max_colors=128:stats_mode=diff[pal];` +
   `[b][pal]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle`, "-loop", "0", `${MEDIA}/walkthrough.gif`);
 console.log(`total ${dur(`${MEDIA}/walkthrough.mp4`).toFixed(1)}s`);
