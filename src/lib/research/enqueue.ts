@@ -2,6 +2,7 @@ import { PgBoss } from "pg-boss";
 import { config } from "@/lib/config";
 import { q, pool } from "@/lib/db";
 import type { ResearchProgress } from "@/lib/types";
+import { canUseAi, OWN_AI_REQUIRED } from "@/lib/ai-settings";
 
 const g = globalThis as typeof globalThis & { __primerBoss?: Promise<PgBoss> };
 
@@ -51,7 +52,7 @@ export async function stopBoss(): Promise<void> {
   if (p) await (await p).stop();
 }
 
-type Refused = { error: string; code: string; status: 409 | 429 };
+type Refused = { error: string; code: string; status: 403 | 409 | 429 };
 const BUSY: Refused = { error: "Research is already running for this goal.", code: "research_running", status: 409 };
 
 export async function requestResearch(goalId: string): Promise<{ runId: string } | Refused> {
@@ -64,6 +65,10 @@ export async function requestResearch(goalId: string): Promise<{ runId: string }
     // The daily cap is per goal owner (routes check the caller owns the goal).
     const goal = (await client.query<{ user_id: string; kind: string }>(`SELECT user_id, kind FROM goals WHERE id = $1`, [goalId])).rows[0];
     const owner = goal?.user_id ?? "";
+    if (goal && !(await canUseAi(owner))) {
+      await client.query("ROLLBACK");
+      return { error: OWN_AI_REQUIRED, code: "own_ai_required", status: 403 };
+    }
     kind = goal?.kind ?? "learn";
     await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [owner]);
     await client.query(REAP_STALE_RUNS_SQL);
@@ -129,8 +134,8 @@ const PRIORITY_SQL = (alias: string) => `CASE WHEN ${alias}.kind IN ('job', 'int
  * full research run. One per goal (singletonKey); never fatal.
  */
 export async function requestInterviewQuestions(goalId: string): Promise<boolean> {
-  const [g] = await q<{ kind: string }>(`SELECT kind FROM goals WHERE id = $1`, [goalId]);
-  if (!g || g.kind === "learn") return false;
+  const [g] = await q<{ kind: string; user_id: string }>(`SELECT kind, user_id FROM goals WHERE id = $1`, [goalId]);
+  if (!g || g.kind === "learn" || !(await canUseAi(g.user_id))) return false;
   try {
     await (await getBoss()).send("interview-questions", { goalId }, { retryLimit: 0, expireInSeconds: 1800, singletonKey: goalId });
     return true;

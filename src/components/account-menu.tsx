@@ -5,7 +5,8 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Loader2, LogIn, LogOut, Settings, UserRound } from "lucide-react";
 
-export interface Me { id: string; email: string; name: string; role: string }
+/** verified: uses the owner's AI engine; otherwise (signed up without the invite code) the user connects their own. */
+export interface Me { id: string; email: string; name: string; role: string; verified?: boolean }
 
 let mePromise: Promise<Me | null> | null = null;
 /** GET /api/me once per page load (shared by the header and Settings). Null when signed out or unreachable. */

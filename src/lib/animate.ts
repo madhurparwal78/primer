@@ -7,6 +7,7 @@ import type { ModelMessage } from "ai";
 import { config } from "@/lib/config";
 import { q } from "@/lib/db";
 import { llmText, type LlmCall, type LlmTask } from "@/lib/llm";
+import { aiUser } from "@/lib/ai-settings";
 import { terms, lexicalMatch, isVisualTopic } from "@/lib/rag";
 import { parseScene } from "@/lib/scene";
 import { getBoss } from "@/lib/research/enqueue";
@@ -144,8 +145,8 @@ export async function createTopicAnimations(ctx: {
       continue;
     }
     const [{ id }] = await q<{ id: string }>(
-      `INSERT INTO animations (goal_id, run_id, topic, title, scene) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
-      [goal.id, runId, t.name, scene.title, JSON.stringify(scene)],
+      `INSERT INTO animations (goal_id, run_id, topic, title, scene, ai_user) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+      [goal.id, runId, t.name, scene.title, JSON.stringify(scene), aiUser.getStore() ?? null],
     );
     trace.animations++;
     created.push({ id, t, objective, facts });

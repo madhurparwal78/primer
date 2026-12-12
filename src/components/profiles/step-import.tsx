@@ -1,6 +1,6 @@
 "use client";
 
-// Step 1: bring the profile in (paste, upload or type), review the parsed draft, save it.
+// Step 1: bring the profile in (a link, paste, upload or type), review the parsed draft, save it.
 import { useEffect, useRef, useState } from "react";
 import { ArrowRight, ClipboardPaste, FileUp, Loader2, PenLine, Plus, X } from "lucide-react";
 import { send } from "@/components/careers";
@@ -83,6 +83,20 @@ function ImportBox({ info, onDraft }: { info: PlatformInfo; onDraft: (d: Platfor
     if (input.current) input.current.value = "";
   }
 
+  const [link, setLink] = useState("");
+  async function readLink(e: React.FormEvent) {
+    e.preventDefault();
+    setSt({ s: "uploading" });
+    try {
+      const r = await fetch(`${base(platform)}/import-link`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ url: link.trim() }) });
+      const d = (await r.json().catch(() => ({}))) as { id?: string; error?: string };
+      if (!r.ok || !d.id) throw new Error(friendlyError(d.error, r.status === 429 ? "Too many imports today. Try again tomorrow." : "We couldn't read that link."));
+      setSt({ s: "parsing", id: d.id });
+    } catch (err) {
+      setSt({ s: "error", msg: err instanceof Error && err.message ? err.message : "Could not reach the server." });
+    }
+  }
+
   const parsing = st.s === "parsing" ? st.id : null;
   useEffect(() => {
     if (!parsing) return;
@@ -110,7 +124,15 @@ function ImportBox({ info, onDraft }: { info: PlatformInfo; onDraft: (d: Platfor
     <div className="import pp-import">
       {paste === null ? (
         <>
-          <button type="button" className="btn primary import-paste-toggle" disabled={busy} onClick={() => setPaste("")} data-testid="profile-paste">
+          <form className="import-link" onSubmit={readLink}>
+            <label className="field"><span>Your {info.name} profile link</span>
+              <input type="url" inputMode="url" value={link} onChange={(e) => setLink(e.target.value)} disabled={busy} autoComplete="off" spellCheck={false}
+                placeholder={`${info.url.replace(/\/$/, "")}/…`} data-testid="profile-link" />
+            </label>
+            <button type="submit" className="btn primary" disabled={busy || !link.trim()} data-testid="profile-link-submit">{busy ? "Reading…" : "Read my profile"}</button>
+          </form>
+          <p className="pp-or">Or paste the text</p>
+          <button type="button" className="btn import-paste-toggle" disabled={busy} onClick={() => setPaste("")} data-testid="profile-paste">
             <ClipboardPaste size={16} aria-hidden="true" /> Paste my profile text
           </button>
           <p className="pp-or">Or upload a file{info.steps.length > 0 ? `. To get one from ${info.name}:` : ""}</p>

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { q, toVec } from "@/lib/db";
 import { llmObject } from "@/lib/llm";
+import { aiUser } from "@/lib/ai-settings";
 import { clip, terms, cleanSourceText, groundedFlow, isVisualTopic, stripEmoji, publisherLabel } from "@/lib/rag";
 import { rerankScores } from "@/lib/rerank";
 import { parseScene, sanitizeMermaid } from "@/lib/scene";
@@ -165,8 +166,8 @@ export async function runDeepDive(itemId: string): Promise<void> {
         const request = `Topic: ${it.title}. Learner level: ${it.level ?? "beginner"}.\nGoal: Explain ${it.title}.\n` +
           `Key facts:\n${(flow ?? facts).slice(0, 8).map((f) => `- ${f}`).join("\n")}`;
         const [{ id }] = await q<{ id: string }>(
-          `INSERT INTO animations (item_id, topic, title, scene, manim_request, render_status, queued_at) VALUES ($1, $2, $3, $4, $5, 'queued', now()) RETURNING id`,
-          [itemId, it.topic ?? it.title, scene.title, JSON.stringify(scene), request],
+          `INSERT INTO animations (item_id, topic, title, scene, manim_request, render_status, queued_at, ai_user) VALUES ($1, $2, $3, $4, $5, 'queued', now(), $6) RETURNING id`,
+          [itemId, it.topic ?? it.title, scene.title, JSON.stringify(scene), request, aiUser.getStore() ?? null],
         );
         await sendWrite(id);
       }

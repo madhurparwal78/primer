@@ -12,4 +12,5 @@ export const WIPE_COPY: { label: string; tables: string[] }[] = [
   { label: "Job searches and applications", tables: ["job_searches", "job_search_runs", "job_matches", "applications", "apply_preps", "company_briefs"] },
   { label: "Platform profiles (imports and suggestions too)", tables: ["platform_profiles", "platform_profile_imports", "platform_profile_rewrites"] },
   { label: "Career profile", tables: ["career_profiles"] },
+  { label: "Your own AI engine (its API key too) and its connection tests", tables: ["user_ai_settings", "ai_tests"] },
 ];

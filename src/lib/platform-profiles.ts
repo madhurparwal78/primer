@@ -281,7 +281,7 @@ const MODEL_SKIPPED = "Some text outside the known sections wasn't read: check t
 /** Leftover job: one model call over the leftovers; on failure (or a lost worker) the deterministic draft is still returned. Text is cleared. */
 export const platformImportJob = defineJob<{ platform: Platform; text: string | null; draft: PlatformProfile; warnings: string[] }>({
   table: "platform_profile_imports", queue: "platform-import", tag: "platform-import", cap: () => config.IMPORT_DAILY_CAP, failMsg: IMPORT_FAILED,
-  claim: "platform, text, draft, warnings",
+  claim: "platform, text, draft, warnings", llm: "optional", // without an engine the parsed sections are still returned
   reapSet: `status = 'ready', text = NULL, warnings = warnings || '${MODEL_SKIPPED.replaceAll("'", "''")}'::text`,
   work: async (job, id) => {
     let draft = job.draft;

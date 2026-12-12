@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
 import { execFile } from "node:child_process";
 import os from "node:os";
@@ -30,7 +31,7 @@ const KEYLESS = new Set<string>(["ollama", "claude-cli", "codex-cli"]);
 const isCli = (p: string) => p === "claude-cli" || p === "codex-cli";
 
 /** The resolved engine. apiKey is plaintext: server-side only, never logged or returned. */
-export type Ai = { provider: Provider | "mock"; model: string; baseUrl?: string; apiKey?: string; source: "app" | "env" };
+export type Ai = { provider: Provider | "mock"; model: string; baseUrl?: string; apiKey?: string; source: "app" | "env" | "user" };
 const Stored = z.object({ provider: z.enum(PROVIDERS), model: z.string().optional(), baseUrl: z.string().optional(), apiKey: z.string().optional() });
 type Stored = z.infer<typeof Stored>;
 
@@ -108,8 +109,17 @@ async function loadStored(): Promise<Stored | null> {
 const TTL_MS = 10_000;
 let cache: { at: number; row: Promise<Stored | null> } | undefined;
 export const forgetAi = () => { cache = undefined; };
-/** The engine LLM calls use now (DB setting > .env), re-read from the DB at most every 10 s. */
+/**
+ * The engine LLM calls use now. Inside aiUser.run(userId) (a worker job for that user): a verified user gets the owner's
+ * engine, an unverified one their own (OwnAiRequired without one). Otherwise the owner's: DB setting > .env, re-read
+ * from the DB at most every 10 s.
+ */
 export async function currentAi(): Promise<Ai> {
+  const uid = aiUser.getStore();
+  if (uid) {
+    const a = await cachedAccess(uid);
+    if (!a.verified) return ownEngine(a) ?? Promise.reject(new OwnAiRequired());
+  }
   if (!cache || Date.now() - cache.at > TTL_MS) cache = { at: Date.now(), row: loadStored() };
   return resolveAi(await cache.row);
 }
@@ -130,6 +140,91 @@ export async function saveAi(input: z.infer<typeof AiInput>): Promise<"ok" | "mo
   await q(`INSERT INTO app_settings (key, value) VALUES ('ai', $1) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`, [JSON.stringify(next)]);
   forgetAi();
   return "ok";
+}
+
+// --- open signup: per-user engines ---
+/** The user a worker job runs for (set by the worker per job); currentAi() picks the engine for them. */
+export const aiUser = new AsyncLocalStorage<string>();
+export const OWN_AI_REQUIRED = "Connect your own AI in Settings > AI engine to use this. Accounts made with an invite code use the owner's.";
+export class OwnAiRequired extends Error { constructor() { super(OWN_AI_REQUIRED); } }
+
+/**
+ * Hosted APIs an unverified user can bring. Fixed endpoints: a non-owner never makes the server send requests (or their
+ * key) to an address they choose, and never runs the owner's local Ollama or logged-in CLIs.
+ */
+export const USER_ENDPOINTS = [
+  { id: "anthropic", label: "Anthropic (Claude)", provider: "anthropic" },
+  { id: "google", label: "Google Gemini", provider: "google" },
+  { id: "openai", label: "OpenAI", provider: "openai-compatible", baseUrl: "https://api.openai.com/v1" },
+  { id: "xai", label: "xAI (Grok)", provider: "openai-compatible", baseUrl: "https://api.x.ai/v1" },
+  { id: "groq", label: "Groq", provider: "openai-compatible", baseUrl: "https://api.groq.com/openai/v1" },
+  { id: "openrouter", label: "OpenRouter", provider: "openai-compatible", baseUrl: "https://openrouter.ai/api/v1" },
+] as const satisfies readonly { id: string; label: string; provider: Provider; baseUrl?: string }[];
+type EndpointId = (typeof USER_ENDPOINTS)[number]["id"];
+const ENDPOINT_IDS = USER_ENDPOINTS.map((e) => e.id) as [EndpointId, ...EndpointId[]];
+const UserStored = z.object({ endpoint: z.enum(ENDPOINT_IDS), model: z.string(), apiKey: z.string() });
+export const UserAiInput = z.object({
+  endpoint: z.enum(ENDPOINT_IDS),
+  model: z.string().trim().min(1).max(200).regex(/^(?!-)[\w.:/@+-]*$/),
+  apiKey: z.string().trim().min(1).max(1000).optional(),
+}).strict();
+
+type Access = { verified: boolean; own: z.infer<typeof UserStored> | null };
+async function access(userId: string): Promise<Access> {
+  const [r] = await q<{ verified: boolean; role: string; value: unknown }>(
+    `SELECT u.verified, u.role, s.value FROM users u LEFT JOIN user_ai_settings s ON s.user_id = u.id WHERE u.id = $1`, [userId]);
+  const own = UserStored.safeParse(r?.value);
+  return { verified: !!r && (r.verified || r.role === "owner"), own: own.success ? own.data : null };
+}
+// Workers re-read a user's access every TTL, like the owner's setting; saves in the app process forget it at once.
+const accessCache = new Map<string, { at: number; row: Promise<Access> }>();
+const cachedAccess = (userId: string) => {
+  let c = accessCache.get(userId);
+  if (!c || Date.now() - c.at > TTL_MS) accessCache.set(userId, c = { at: Date.now(), row: access(userId) });
+  return c.row;
+};
+export const forgetUserAi = (userId: string) => accessCache.delete(userId);
+function ownEngine(a: Access): Ai | null {
+  if (!a.own) return null;
+  const e = USER_ENDPOINTS.find((x) => x.id === a.own!.endpoint)!;
+  const apiKey = tryDecrypt(a.own.apiKey);
+  return apiKey ? { provider: e.provider, model: a.own.model, baseUrl: "baseUrl" in e ? e.baseUrl : undefined, apiKey, source: "user" } : null;
+}
+
+/** May this user start AI work? Verified: the owner's engine. Unverified: only with their own engine saved. */
+export async function canUseAi(userId: string): Promise<boolean> {
+  const a = await access(userId);
+  return a.verified || !!ownEngine(a);
+}
+/** Throws OwnAiRequired (route() answers 403 own_ai_required) when the user can't start AI work. */
+export async function assertAi(userId: string): Promise<void> {
+  if (!(await canUseAi(userId))) throw new OwnAiRequired();
+}
+
+/** Settings > AI engine for a non-owner: verified or not, their own engine (key as set), the endpoints they can pick. */
+export async function userAiView(userId: string) {
+  const a = await access(userId);
+  return {
+    verified: a.verified,
+    own: a.own ? { endpoint: a.own.endpoint, model: a.own.model, apiKey: "set" as const } : null,
+    endpoints: USER_ENDPOINTS.map(({ id, label }) => ({ id, label })),
+  };
+}
+/** Save an unverified user's engine. Omitted apiKey keeps the stored one while the endpoint stays the same. */
+export async function saveUserAi(userId: string, input: z.infer<typeof UserAiInput>): Promise<"ok" | "key_required" | "secret_missing"> {
+  if (!config.BETTER_AUTH_SECRET) return "secret_missing";
+  const [old] = await q<{ value: unknown }>(`SELECT value FROM user_ai_settings WHERE user_id = $1`, [userId]);
+  const prev = UserStored.safeParse(old?.value);
+  const apiKey = input.apiKey ? encrypt(input.apiKey) : prev.success && prev.data.endpoint === input.endpoint ? prev.data.apiKey : null;
+  if (!apiKey) return "key_required";
+  await q(`INSERT INTO user_ai_settings (user_id, value) VALUES ($1, $2) ON CONFLICT (user_id) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`,
+    [userId, JSON.stringify({ endpoint: input.endpoint, model: input.model, apiKey })]);
+  forgetUserAi(userId);
+  return "ok";
+}
+export async function deleteUserAi(userId: string): Promise<void> {
+  await q(`DELETE FROM user_ai_settings WHERE user_id = $1`, [userId]);
+  forgetUserAi(userId);
 }
 
 /** Back to .env: forget the owner's choice (and its stored key). */
@@ -230,13 +325,16 @@ export async function aiStatus() {
 const TESTS_PER_HOUR = 20;
 const REAP_TESTS = `UPDATE ai_tests SET status = 'failed', error = 'worker lost', updated_at = now() WHERE status IN ('queued', 'running') AND updated_at < now() - interval '15 minutes'`;
 
-export async function requestAiTest(): Promise<{ id: string } | "rate_limited"> {
+/** Owner: test the owner's engine. `userId` (an unverified user): test their own engine. */
+export async function requestAiTest(userId?: string): Promise<{ id: string } | "rate_limited"> {
   await q(REAP_TESTS);
-  // ponytail: count-then-insert without a lock; owner-only, so a race costs one extra tiny call.
-  const [{ n }] = await q<{ n: number }>(`SELECT count(*)::int AS n FROM ai_tests WHERE created_at > now() - interval '1 hour'`);
+  // ponytail: count-then-insert without a lock; a race costs one extra tiny call.
+  const [{ n }] = await q<{ n: number }>(
+    `SELECT count(*)::int AS n FROM ai_tests WHERE created_at > now() - interval '1 hour' AND user_id IS NOT DISTINCT FROM $1`, [userId ?? null]);
   if (n >= TESTS_PER_HOUR) return "rate_limited";
-  const ai = resolveAi(await loadStored());
-  const [{ id }] = await q<{ id: string }>(`INSERT INTO ai_tests (provider, model) VALUES ($1, $2) RETURNING id`, [ai.provider, ai.model || null]);
+  const ai = userId ? ownEngine(await access(userId)) : resolveAi(await loadStored());
+  if (!ai) throw new OwnAiRequired();
+  const [{ id }] = await q<{ id: string }>(`INSERT INTO ai_tests (provider, model, user_id) VALUES ($1, $2, $3) RETURNING id`, [ai.provider, ai.model || null, userId ?? null]);
   try {
     await (await getBoss()).send("ai-test", { id }, { retryLimit: 0, expireInSeconds: 600 });
   } catch (e) {
@@ -248,10 +346,21 @@ export async function requestAiTest(): Promise<{ id: string } | "rate_limited"> 
 
 /** Worker: run the test with the freshly read settings; store latency or a redacted error. */
 export async function runAiTest(id: string): Promise<void> {
-  const [row] = await q(`UPDATE ai_tests SET status = 'running', updated_at = now() WHERE id = $1 AND status = 'queued' RETURNING id`, [id]);
+  const [row] = await q<{ user_id: string | null }>(`UPDATE ai_tests SET status = 'running', updated_at = now() WHERE id = $1 AND status = 'queued' RETURNING user_id`, [id]);
   if (!row) return;
+  if (row.user_id) {
+    forgetUserAi(row.user_id);
+    return aiUser.run(row.user_id, () => testCall(id));
+  }
   forgetAi();
-  const ai = await currentAi();
+  return testCall(id);
+}
+async function testCall(id: string): Promise<void> {
+  const ai = await currentAi().catch(() => null);
+  if (!ai) {
+    await q(`UPDATE ai_tests SET status = 'failed', error = $2, updated_at = now() WHERE id = $1`, [id, OWN_AI_REQUIRED]);
+    return;
+  }
   const t0 = performance.now();
   try {
     await llmObject(z.object({ ok: z.boolean() }), { task: "ping" }, "You are a connection test. Answer with JSON only.", 'Return {"ok": true}.');

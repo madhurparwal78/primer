@@ -8,7 +8,9 @@ FROM deps AS build
 RUN npm run build
 
 FROM build AS run
-ENV NODE_ENV=production HF_HOME=/app/.cache
+# Headless Chromium: reads profile links that only render in a browser (src/lib/profile-link.ts).
+RUN apt-get update && apt-get install -y --no-install-recommends chromium && rm -rf /var/lib/apt/lists/*
+ENV NODE_ENV=production HF_HOME=/app/.cache CHROME_PATH=/usr/bin/chromium
 RUN mkdir -p /app/.cache && chown -R node:node /app/.cache /app/.next
 USER node
 EXPOSE 3000

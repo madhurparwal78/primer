@@ -2,12 +2,18 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { betterAuth } from "better-auth";
 import { APIError, createAuthMiddleware } from "better-auth/api";
 import { config } from "@/lib/config";
-import { LOCAL_USER, pool } from "@/lib/db";
+import { LOCAL_USER, pool, q } from "@/lib/db";
+import { forgetUserAi } from "@/lib/ai-settings";
 
 const sha = (s: string) => createHash("sha256").update(s).digest();
 const sameSecret = (a: string, b: string) => timingSafeEqual(sha(a), sha(b));
 
-export const INVITE_REQUIRED = "That invite code isn't right. Ask the person who shared Primer with you for the code.";
+export const INVITE_REQUIRED = "That invite code isn't right. Check it, or leave it empty to sign up and connect your own AI.";
+
+// Emails that passed the invite check in the sign-up hook, read once by onUserCreated.
+// ponytail: in-memory, like the rate limiter (one app process); a sign-up that fails after the hook leaves one entry.
+const invited = new Set<string>();
+const validInvite = (code: string) => !!config.INVITE_CODE && sameSecret(code.trim().toLowerCase(), config.INVITE_CODE.trim().toLowerCase());
 
 /** Hosts the auth cookies/redirects may be issued for: PUBLIC_URL, localhost, and quick tunnels when no PUBLIC_URL is set. */
 function allowedHosts(): string[] {
@@ -28,7 +34,9 @@ export async function onUserCreated(u: { id: string; email: string }): Promise<v
     const ownerEmail = config.OWNER_EMAIL?.toLowerCase();
     const isOwner = !!ownerEmail && u.email.toLowerCase() === ownerEmail &&
       !(await client.query(`SELECT 1 FROM users WHERE role = 'owner'`)).rowCount;
-    await client.query(`INSERT INTO users (id, role) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING`, [u.id, isOwner ? "owner" : "user"]);
+    // Verified (uses the owner's AI engine): signed up with the invite code, or no code is configured, or the owner.
+    const verified = !config.INVITE_CODE || invited.delete(u.email.toLowerCase()) || isOwner;
+    await client.query(`INSERT INTO users (id, role, verified) VALUES ($1, $2, $3) ON CONFLICT (id) DO NOTHING`, [u.id, isOwner ? "owner" : "user", verified]);
     if (isOwner) await claimLocalData(client, u.id);
     await client.query("COMMIT");
   } catch (e) {
@@ -68,14 +76,28 @@ function build() {
     hooks: {
       before: createAuthMiddleware(async (ctx) => {
         if (ctx.path !== "/sign-up/email" || !config.INVITE_CODE) return;
+        // Open signup: no code → an unverified account (it brings its own AI); a wrong code is refused, not downgraded.
         const code = typeof ctx.body?.inviteCode === "string" ? ctx.body.inviteCode.trim() : "";
-        if (!code || !sameSecret(code.toLowerCase(), config.INVITE_CODE.trim().toLowerCase())) {
-          throw new APIError("FORBIDDEN", { message: INVITE_REQUIRED, error: INVITE_REQUIRED, code: "invite_required" });
-        }
+        if (!code) return;
+        if (!validInvite(code)) throw new APIError("FORBIDDEN", { message: INVITE_REQUIRED, error: INVITE_REQUIRED, code: "invite_required" });
+        invited.add(String(ctx.body?.email ?? "").trim().toLowerCase());
       }),
     },
     databaseHooks: { user: { create: { after: async (user) => onUserCreated(user) } } },
   });
+}
+
+// ponytail: per-process attempt counter; enough to stop guessing the code through this route.
+const tries = new Map<string, number[]>();
+/** An unverified user enters the invite code later (Settings): true = now verified. At most 5 tries an hour. */
+export async function redeemInvite(userId: string, code: string): Promise<boolean | "rate_limited"> {
+  const recent = (tries.get(userId) ?? []).filter((t) => Date.now() - t < 3_600_000);
+  if (recent.length >= 5) return "rate_limited";
+  tries.set(userId, [...recent, Date.now()]);
+  if (!validInvite(code)) return false;
+  await q(`UPDATE users SET verified = true WHERE id = $1`, [userId]);
+  forgetUserAi(userId);
+  return true;
 }
 
 type Auth = ReturnType<typeof build>;

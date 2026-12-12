@@ -212,7 +212,7 @@ export async function requestJobSearch(userId: string, searchId: string): Promis
 
 /** Run job: fetch every usable source, filter, dedupe, cache listings, score for the user. No LLM. */
 export const searchJob = defineJob<{ search_id: string; user_id: string }>({
-  table: "job_search_runs", queue: "job-search", tag: "jobs", cap: () => config.JOB_SEARCH_DAILY_CAP, failMsg: SEARCH_FAILED, claim: "search_id, user_id",
+  table: "job_search_runs", queue: "job-search", tag: "jobs", cap: () => config.JOB_SEARCH_DAILY_CAP, failMsg: SEARCH_FAILED, claim: "search_id, user_id", llm: "none",
   work: async (run, runId) => {
     const [search] = await q<SearchRow>(
       `SELECT id, user_id AS "userId", query, location, remote, sources, companies FROM job_searches WHERE id = $1`, [run.search_id]);

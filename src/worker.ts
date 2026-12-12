@@ -14,9 +14,14 @@ import { rerankScores } from "@/lib/rerank";
 import { dailyJobSearches } from "@/lib/jobsearch/search";
 import { USER_JOBS } from "@/lib/user-jobs";
 import { dailyTrends } from "@/lib/trends";
-import { publishHeartbeat, runAiTest } from "@/lib/ai-settings";
+import { aiUser, publishHeartbeat, runAiTest } from "@/lib/ai-settings";
 
 const boss = await getBoss();
+// LLM calls run on the engine of the user the job is for (ai-settings currentAi); no user found → the owner's.
+const asUser = async (sql: string, id: string, run: () => Promise<unknown>) => {
+  const [r] = await q<{ u: string | null }>(sql, [id]);
+  return r?.u ? aiUser.run(r.u, run) : run();
+};
 // WORKER_ROLE: render = only the sidecar queue (no LLM, no research; e.g. in Docker next to the animator); llm = everything
 // else (e.g. on the host where the Codex/Claude CLI logins live); all = both.
 const role = config.WORKER_ROLE;
@@ -32,10 +37,15 @@ if (role !== "render") {
   // Interactive jobs (a user is waiting) get 2 workers each, and their LLM calls jump the background lane (llm.ts).
   const interactive = <T>(name: (typeof INTERACTIVE_QUEUES)[number], run: (data: T) => Promise<unknown>) =>
     boss.work<T>(name, { localConcurrency: 2 }, async ([job]) => llmLane.run("interactive", () => run(job.data)));
-  await boss.work<{ runId: string }>("research", async ([job]) => runResearch(job.data.runId));
-  await boss.work<{ animationId: string }>("animate", async ([job]) => writeAnimation(job.data.animationId));
-  await boss.work<{ itemId: string }>("deepdive", async ([job]) => runDeepDive(job.data.itemId));
-  await interactive<{ goalId: string }>("interview-questions", (d) => runInterviewQuestions(d.goalId));
+  await boss.work<{ runId: string }>("research", async ([job]) => asUser(
+    `SELECT g.user_id AS u FROM research_runs r JOIN goals g ON g.id = r.goal_id WHERE r.id = $1`, job.data.runId, () => runResearch(job.data.runId)));
+  await boss.work<{ animationId: string }>("animate", async ([job]) => asUser(
+    `SELECT coalesce(a.ai_user, g.user_id) AS u FROM animations a LEFT JOIN goals g ON g.id = a.goal_id WHERE a.id = $1`, job.data.animationId,
+    () => writeAnimation(job.data.animationId)));
+  await boss.work<{ itemId: string }>("deepdive", async ([job]) => asUser(
+    `SELECT ai_user AS u FROM deepdives WHERE item_id = $1`, job.data.itemId, () => runDeepDive(job.data.itemId)));
+  await interactive<{ goalId: string }>("interview-questions", (d) => asUser(`SELECT user_id AS u FROM goals WHERE id = $1`, d.goalId,
+    () => runInterviewQuestions(d.goalId)));
   for (const j of USER_JOBS) {
     if ((INTERACTIVE_QUEUES as readonly string[]).includes(j.queue)) await interactive<{ id: string }>(j.queue as (typeof INTERACTIVE_QUEUES)[number], (d) => j.process(d.id));
     else await boss.work<{ id: string }>(j.queue, async ([job]) => j.process(job.data.id));

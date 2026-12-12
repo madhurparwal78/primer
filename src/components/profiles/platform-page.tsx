@@ -12,7 +12,7 @@ import { ImproveStep } from "./step-improve";
 type Step = 1 | 2 | 3;
 const STEPS: { n: Step; title: string; lede: (name: string) => string; testid: string }[] = [
   { n: 1, title: "Bring in your profile", testid: "profile-import",
-    lede: (name) => `Copy your profile from ${name} and paste it here, or upload a file. You check what we read before anything is saved.` },
+    lede: (name) => `Paste the link to your ${name} profile and Primer reads it, or paste the text or upload a file. You check what we read before anything is saved.` },
   { n: 2, title: "See what recruiters see", testid: "profile-checks",
     lede: (name) => `We look at your ${name} profile the way a recruiter search does, score it, and list what to fix first.` },
   { n: 3, title: "Improve wording", testid: "profile-rewrite",

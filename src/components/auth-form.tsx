@@ -33,7 +33,7 @@ const MESSAGES: Record<string, string> = {
   PASSWORD_TOO_LONG: "That password is too long. Use 128 characters or fewer.",
 };
 
-/** `invite`: the server has INVITE_CODE set, so signup needs the code (otherwise the field is not shown). */
+/** `invite`: the server has INVITE_CODE set, so signup offers the (optional) code field (otherwise it is not shown). */
 export function AuthForm({ mode, invite: inviteRequired = false }: { mode: "login" | "signup"; invite?: boolean }) {
   const signup = mode === "signup";
   const next = safeNext(useSearchParams().get("next"));
@@ -64,7 +64,7 @@ export function AuthForm({ mode, invite: inviteRequired = false }: { mode: "logi
       const d = (await r.json().catch(() => ({}))) as { error?: unknown; message?: unknown; code?: unknown };
       const code = typeof d.code === "string" ? d.code : "";
       if (code === "invite_required") {
-        setError(friendlyError(d.error ?? d.message, "Enter the invite code you were given to create an account."));
+        setError(friendlyError(d.error ?? d.message, "That invite code isn't right. Check it, or leave it empty to sign up and connect your own AI."));
         inviteRef.current?.focus();
       } else if (r.status === 429) {
         setError("Too many attempts. Wait a minute, then try again.");
@@ -113,9 +113,10 @@ export function AuthForm({ mode, invite: inviteRequired = false }: { mode: "logi
         </div>
         {signup && inviteRequired && (
           <label className="field">
-            <span>Invite code</span>
+            <span>Invite code (optional)</span>
             <input ref={inviteRef} data-testid="signup-invite" name="invite" autoComplete="off" autoCapitalize="none" spellCheck={false}
-              required aria-invalid={error && !invite.trim() ? true : undefined} value={invite} onChange={(e) => setInvite(e.target.value)} />
+              aria-describedby="invite-hint" aria-invalid={error && invite.trim() ? true : undefined} value={invite} onChange={(e) => setInvite(e.target.value)} />
+            <small id="invite-hint">With a code, AI features use this Primer&apos;s AI. Without one you can still sign up and connect your own AI in Settings.</small>
           </label>
         )}
 

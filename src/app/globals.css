@@ -1487,6 +1487,9 @@ input[type="range"] { width: 100%; min-height: 44px; padding: 0; border: 0; back
 }
 
 /* --- U3 --- */
+.import-link { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: flex-end; }
+.import-link .field { flex: 1 1 18rem; min-width: 0; margin: 0; }
+.import-link .btn { min-height: 44px; }
 .import-paste-toggle { align-self: flex-start; min-height: 44px; margin-top: 0.5rem; }
 .import-paste { display: grid; gap: 0.75rem; margin-top: 0.75rem; }
 .import-paste textarea { width: 100%; min-width: 0; }

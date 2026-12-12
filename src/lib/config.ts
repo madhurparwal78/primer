@@ -20,6 +20,7 @@ const Env = z.object({
   CRAWL4AI_URL: opt,
   CRAWL4AI_API_TOKEN: opt,
   GITHUB_TOKEN: opt,
+  CHROME_PATH: opt,                                         // headless Chromium for profile links (set in the Docker image)
   CONTACT_EMAIL: opt,
   RESEARCH_DAILY_CAP: z.coerce.number().default(3),
   RESEARCH_COOLDOWN_MIN: z.coerce.number().default(30),
@@ -35,7 +36,7 @@ const Env = z.object({
   MIN_PER_TOPIC: z.coerce.number().int().default(3),
   PUBLIC_URL: opt,                                          // e.g. https://primer.example.com (named tunnel); empty = localhost + quick tunnels
   BETTER_AUTH_SECRET: opt,                                  // required in production
-  INVITE_CODE: opt,                                         // set = signup needs this code
+  INVITE_CODE: opt,                                         // set = signing up with it gives the owner's AI; without it, bring your own
   OWNER_EMAIL: opt,                                         // first signup with this email owns the instance + the old 'local' data
   IMPORT_DAILY_CAP: z.coerce.number().int().default(10),   // resume file imports per user per 24h (1 LLM call each)
   TAILOR_DAILY_CAP: z.coerce.number().int().default(10),   // resume tailoring jobs per user per 24h (1 LLM call each)

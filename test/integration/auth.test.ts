@@ -71,8 +71,8 @@ describe("auth basics", () => {
     expect([res.status, await res.json()]).toEqual([401, { error: "Please sign in.", code: "unauthenticated" }]);
     expect(await (await me(new Request("http://localhost:3000/api/me"))).json()).toEqual({ user: null });
   });
-  it("/api/me → {id, email, name, role}", async () => {
-    expect(await (await me(req(A.cookie))).json()).toEqual({ user: { id: A.id, email: `a-${TAG}@example.com`, name: `a-${TAG}`, role: "user" } });
+  it("/api/me → {id, email, name, role, verified}", async () => {
+    expect(await (await me(req(A.cookie))).json()).toEqual({ user: { id: A.id, email: `a-${TAG}@example.com`, name: `a-${TAG}`, role: "user", verified: true } });
   });
   it("signup inserts our users row with the same id", async () => {
     expect(await q(`SELECT role FROM users WHERE id = $1`, [B.id])).toEqual([{ role: "user" }]);
@@ -166,19 +166,25 @@ describe("two-user isolation", () => {
 });
 
 describe("invite code", () => {
-  it("INVITE_CODE set: missing/wrong code → 403 invite_required; right code (any case) → signed up", async () => {
+  const verifiedOf = async (email: string) =>
+    (await q<{ verified: boolean }>(`SELECT u.verified FROM users u JOIN "user" a ON a.id = u.id WHERE a.email = $1`, [email]))[0]?.verified;
+  it("INVITE_CODE set: no code → unverified account; wrong code → 403 invite_required; right code (any case) → verified", async () => {
     process.env.INVITE_CODE = "Purple Otter Jumps";
     const none = await signUpHttp({ email: `n-${TAG}@example.com` });
-    expect(none.status).toBe(403);
-    expect(await none.json()).toMatchObject({ code: "invite_required", error: expect.stringContaining("invite code") });
-    expect((await signUpHttp({ email: `w-${TAG}@example.com`, inviteCode: "nope" })).status).toBe(403);
-    expect(await q(`SELECT 1 FROM "user" WHERE email IN ($1, $2)`, [`n-${TAG}@example.com`, `w-${TAG}@example.com`])).toHaveLength(0);
+    expect(none.status).toBe(200);
+    expect(await verifiedOf(`n-${TAG}@example.com`)).toBe(false);
+    const wrong = await signUpHttp({ email: `w-${TAG}@example.com`, inviteCode: "nope" });
+    expect(wrong.status).toBe(403);
+    expect(await wrong.json()).toMatchObject({ code: "invite_required", error: expect.stringContaining("invite code") });
+    expect(await q(`SELECT 1 FROM "user" WHERE email = $1`, [`w-${TAG}@example.com`])).toHaveLength(0);
     const ok = await signUpHttp({ email: `i-${TAG}@example.com`, inviteCode: " purple otter jumps " });
     expect(ok.status).toBe(200);
     expect(ok.headers.get("set-cookie")).toMatch(/session_token/);
+    expect(await verifiedOf(`i-${TAG}@example.com`)).toBe(true);
   });
-  it("no INVITE_CODE: open signup", async () => {
+  it("no INVITE_CODE: open signup, verified", async () => {
     expect((await signUpHttp({ email: `o-${TAG}@example.com` })).status).toBe(200);
+    expect(await verifiedOf(`o-${TAG}@example.com`)).toBe(true);
   });
 });
 
