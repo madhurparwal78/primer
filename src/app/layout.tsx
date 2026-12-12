@@ -61,7 +61,6 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <main className="container">{children}</main>
         <footer className="site-footer">
           <p>Primer · self-hosted · AGPL-3.0</p>
-          <p>Thank you to arXiv for use of its open access interoperability.</p>
         </footer>
       </body>
     </html>
