@@ -28,6 +28,7 @@ let O: U, B: U;
 beforeAll(async () => {
   O = await signUp("owner-ai@example.com");
   B = await signUp("user-ai@example.com");
+  await q(`UPDATE users SET role = 'user' WHERE role = 'owner'`); // another file's owner may be left over (users_one_owner)
   await q(`UPDATE users SET role = 'owner' WHERE id = $1`, [O.id]);
   await q(`DELETE FROM app_settings`);
   forgetAi();
