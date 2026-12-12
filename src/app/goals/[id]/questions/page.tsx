@@ -12,6 +12,7 @@ import { clean } from "@/components/text";
 import { plural } from "@/components/format";
 import { matchSim } from "@/components/sims/logic";
 import { SimDialogButton } from "@/components/sims/sims";
+import { PageGuide } from "@/components/page-guide";
 
 export default function QuestionsPage() {
   const { id } = useParams<{ id: string }>();
@@ -55,6 +56,7 @@ export default function QuestionsPage() {
       <Link href={`/goals/${id}`} className="back-link"><ArrowLeft size={16} aria-hidden="true" /> {title || "Back to goal"}</Link>
       <h1 className="page-title">Practice questions</h1>
       <p className="lede">Answer each one before you reveal the outline. Mark it Confident or Practice again so the next session knows what to bring back.</p>
+      <PageGuide page="questions" />
 
       {failed && !questions ? (
         <div className="error-box" role="alert"><p>Could not load the questions.</p><button className="btn" onClick={load}>Retry</button></div>

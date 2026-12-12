@@ -7,6 +7,7 @@ import Link from "next/link";
 import { Loader2, MessagesSquare, Pencil, Plus, RotateCcw, Trash2, Wand2 } from "lucide-react";
 import { send } from "@/components/careers";
 import { friendlyError } from "@/components/format";
+import { PageGuide } from "@/components/page-guide";
 
 export const FILL = "[add detail]";
 // Examples all tell one story, so the four parts read as a whole.
@@ -33,46 +34,6 @@ function readStory(v: unknown): Story {
 const HOLE = /\[add [^\]\n]{1,40}\]/i;
 const holes = (t: string) => t.match(new RegExp(HOLE, "gi"))?.length ?? 0;
 const fills = (d: Draft) => [d.title, d.situation, d.task, d.action, d.result, ...d.metrics].reduce((n, t) => n + holes(t), 0);
-
-const INTRO_KEY = "primer.stories.intro-closed";
-
-/** What a story is and how to start; stays closed once the user closes it (this browser only). */
-function StoryIntro() {
-  const [open, setOpen] = useState(true);
-  useEffect(() => { try { setOpen(localStorage.getItem(INTRO_KEY) !== "1"); } catch { /* private mode */ } }, []);
-  const toggle = (e: React.SyntheticEvent<HTMLDetailsElement>) => {
-    const o = e.currentTarget.open;
-    setOpen(o);
-    try { if (o) localStorage.removeItem(INTRO_KEY); else localStorage.setItem(INTRO_KEY, "1"); } catch { /* private mode */ }
-  };
-  return (
-    <details className="panel story-intro" open={open} onToggle={toggle} data-testid="story-intro">
-      <summary><span className="story-intro-h">How stories work</span><span className="meta" aria-hidden="true">{open ? "Hide" : "Show"}</span></summary>
-      <div className="story-intro-body">
-        <div>
-          <h3>One real situation, in four parts</h3>
-          <p>Tell what happened as <strong>Situation</strong>, <strong>Task</strong>, <strong>Action</strong> and <strong>Result</strong>. Keep the Action about what you did. End the Result with a number: time saved, money, errors, users.</p>
-        </div>
-        <div>
-          <h3>Why 8 to 12 stories</h3>
-          <p>Most &ldquo;tell me about a time&hellip;&rdquo; questions come back to about ten themes, like conflict, failure or leadership. With 8 to 12 stories you have one ready for each, and one story can answer several questions.</p>
-        </div>
-        <div>
-          <h3>Where they are used</h3>
-          <p>Tag each story with the skills it shows. Mock interview asks about the skills you have the fewest stories for, and the practice questions in your feed draw on your stories.</p>
-        </div>
-        <div>
-          <h3>Three ways to start</h3>
-          <ul>
-            <li><strong>Draft from your resume.</strong> We turn your resume into rough stories. You fill in what only you know.</li>
-            <li><strong>Write one yourself.</strong> Pick a time you fixed something that was broken.</li>
-            <li><strong>Practise in Mock.</strong> Answer a few questions out loud. The answers that went well are worth writing down here.</li>
-          </ul>
-        </div>
-      </div>
-    </details>
-  );
-}
 
 export function StoryBank() {
   const [stories, setStories] = useState<Story[] | null>(null);
@@ -124,7 +85,7 @@ export function StoryBank() {
           <p className="lede">Short, true accounts of your work that answer &ldquo;tell me about a time&hellip;&rdquo; questions. Write them once, then reuse them in every interview.</p>
         </div>
       </div>
-      <StoryIntro />
+      <PageGuide page="stories" />
       <div className="row">
         <button type="button" className="btn primary" data-testid="story-draft" aria-expanded={drafting} onClick={() => setDrafting(true)}><Wand2 size={16} aria-hidden="true" /> Draft from my resume</button>
         <button type="button" className="btn" data-testid="story-new" onClick={() => startNew()}><Plus size={18} aria-hidden="true" /> Write one myself</button>

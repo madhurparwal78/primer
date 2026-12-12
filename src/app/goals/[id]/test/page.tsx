@@ -10,6 +10,7 @@ import { friendlyError, plural } from "@/components/format";
 import { ProgressRing } from "@/components/progress-ring";
 import { clean } from "@/components/text";
 import { readAttempt, clock, type Attempt, type SelfRating, type TQ } from "@/components/tests";
+import { PageGuide } from "@/components/page-guide";
 
 type Kind = "mixed" | "topic" | "interview" | "aptitude";
 const KINDS: { value: Kind; label: string; note: string }[] = [
@@ -108,6 +109,7 @@ function Setup({ goalId, onStart }: { goalId: string; onStart: (a: Attempt) => v
     <section className="panel test-setup" aria-labelledby="setup-h">
       <h1 id="setup-h" className="page-title">Take a test</h1>
       <p className="lede">One question at a time against the clock. You see answers and explanations when you finish.</p>
+      <PageGuide page="test" />
       <fieldset className="test-kinds">
         <legend>Questions</legend>
         {KINDS.map((k) => (

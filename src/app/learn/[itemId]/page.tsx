@@ -15,6 +15,7 @@ import { clean, cleanAll } from "@/components/text";
 import { QaThrow } from "@/components/error-view";
 import { readVideo, videoBusy } from "@/components/video-status";
 import { httpHref } from "@/lib/safe-url";
+import { PageGuide } from "@/components/page-guide";
 
 // The player and scene engine (KaTeX) are split out of the first load; the stage-sized skeleton avoids a layout jump.
 const SlidePlayer = dynamic(() => import("@/components/slide-player").then((m) => m.SlidePlayer), {
@@ -128,6 +129,7 @@ export default function ArticlePage() {
               <span>{a.sources.length} {a.sources.length === 1 ? "source" : "sources"}</span>
               {a.readMinutes > 0 && <span>{a.readMinutes} min read</span>}
             </p>
+            <PageGuide page="article" />
           </header>
 
           <SlidePlayer slides={Array.isArray(a.slides) && a.slides.length ? a.slides : slidesFromArticle(a)} flow={a.flow ?? null}
@@ -194,6 +196,7 @@ export default function ArticlePage() {
             <title>{`${clean(item?.title) || "Preparing article"} · Primer`}</title>
             <h1>{clean(item?.title) || "Preparing your article"}</h1>
             {item?.about && <p className="article-sub">{clean(item.about)}</p>}
+            <PageGuide page="article" />
           </header>
           {item && keyPoints.length > 0 && (
             <section className="prose" aria-labelledby="kp-h">

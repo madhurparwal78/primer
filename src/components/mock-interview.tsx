@@ -8,6 +8,8 @@ import { send } from "@/components/careers";
 import { friendlyError } from "@/components/format";
 import { when } from "@/components/dashboard";
 import { RubricCard, readRubric, type Rubric } from "@/components/mock-rubric";
+import { InfoTip } from "@/components/info-tip";
+import { PageGuide } from "@/components/page-guide";
 
 const ROUNDS = [
   { value: "behavioral", label: "Behavioral" }, { value: "technical", label: "Technical" }, { value: "system_design", label: "System design" },
@@ -96,7 +98,8 @@ export function MockInterview() {
       <div>
         <h1 className="page-title">Mock interview</h1>
         <p className="lede">Answer in writing, one question at a time. Each answer gets a rubric score and one follow-up question.</p>
-        <p className="meta">Each skill is scored 0-5 (0 = not attempted) and the answer gets a total out of 100.</p>
+        <p className="meta">Each skill is scored 0-5 (0 = not attempted) and the answer gets a total out of 100.<InfoTip tip="mock.scoreScale" label="Score scale" /></p>
+        <PageGuide page="mock" />
       </div>
       <form className="panel mock-setup" onSubmit={start}>
         <fieldset>

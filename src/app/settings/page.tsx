@@ -9,6 +9,8 @@ import { getMe, type Me } from "@/components/account-menu";
 import { ProfileForm, useProfile } from "@/components/career-profile";
 import { AiEngine } from "@/components/ai-engine";
 import { ReportedCards } from "@/components/reported-cards";
+import { InfoTip } from "@/components/info-tip";
+import { PageGuide } from "@/components/page-guide";
 
 interface Storage { goals?: unknown; items?: unknown; curatedItems?: unknown; deepdives?: unknown; animations?: unknown; mediaBytes?: unknown; dbBytes?: unknown }
 interface Freed { items?: unknown; deepdives?: unknown; animations?: unknown; cacheRows?: unknown; runs?: unknown; bytes?: unknown }
@@ -113,6 +115,8 @@ export default function SettingsPage() {
     <div className="settings">
       <title>Settings · Primer</title>
       <h1 className="page-title">Settings</h1>
+      <p className="lede">Set the role you are aiming for, pick a theme, and manage your data.</p>
+      <PageGuide page="settings" />
 
       <section className="panel" aria-labelledby="account-h" data-testid="account-panel">
         <h2 id="account-h"><UserRound size={18} aria-hidden="true" /> Account</h2>
@@ -152,7 +156,7 @@ export default function SettingsPage() {
         )}
         <div className="settings-action">
           <div>
-            <h3>Clean up unused data</h3>
+            <h3>Clean up unused data<InfoTip tip="settings.cleanup" label="Clean up" /></h3>
             <p className="muted">Removes cards no goal uses, their articles and explainers, expired search results and old research logs. Your goals and progress stay.</p>
           </div>
           <button className="btn" data-testid="cleanup-btn" onClick={cleanup} disabled={cleaning || loadError}>

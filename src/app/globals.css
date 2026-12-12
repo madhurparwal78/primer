@@ -236,7 +236,7 @@ body:has(.feed) .container { padding: 0; max-width: none; }
 .ring-track, .ring-fill { fill: none; stroke-width: 8; }
 .ring-track { stroke: var(--surface-2); }
 .ring-fill { stroke: var(--accent-bg); stroke-linecap: round; stroke-dashoffset: var(--off); }
-.ring-value { font: 700 1.35rem/1 var(--font); letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
+.ring-value { position: relative; font: 700 1.35rem/1 var(--font); letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
 .ring-value small { font-size: 0.7em; color: var(--muted); margin-left: 1px; }
 .coach-cta { display: grid; gap: 0.75rem; }
 .coach-cta > .btn.xl { width: 100%; }
@@ -710,7 +710,7 @@ body:has(.feed) .container { padding: 0; max-width: none; }
 }
 @media (max-width: 999px) {
   /* Thumb-reachable save state + PDF action pinned above the gesture bar. */
-  .resume-page { padding-bottom: 5rem; }
+  body:has(.resume-page) .site-footer { padding-bottom: calc(5.5rem + env(safe-area-inset-bottom)); }
   .resume-toolbar {
     position: fixed; z-index: 20; left: 0; right: 0; bottom: 0; margin: 0;
     padding: 0.6rem max(1rem, env(safe-area-inset-right)) calc(0.6rem + env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left));
@@ -1708,15 +1708,6 @@ li[data-status="pass"] .pp-item-h svg { color: var(--accent); }
 /* end jobs: posted filter */
 
 /* stories */
-.story-intro { padding: 0.4rem 1.25rem; }
-.story-intro > summary { display: flex; align-items: center; justify-content: space-between; gap: 1rem; min-height: 48px; cursor: pointer; list-style: none; }
-.story-intro > summary::-webkit-details-marker { display: none; }
-.story-intro-h { font-size: 1.125rem; font-weight: 650; }
-.story-intro-body { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: 1rem 1.5rem; padding: 0.5rem 0 1rem; }
-.story-intro-body h3 { font-size: 0.95rem; font-weight: 650; margin-bottom: 0.3rem; }
-.story-intro-body p, .story-intro-body ul { color: var(--muted); font-size: 0.9375rem; }
-.story-intro-body strong { color: var(--ink); }
-.story-intro-body ul { margin: 0; padding-left: 1.1rem; display: grid; gap: 0.35rem; }
 .story-hint { display: block; color: var(--muted); font-size: 0.8125rem; font-weight: 400; }
 .story-tags .story-hint { margin: -0.25rem 0 0.25rem; }
 
@@ -1823,3 +1814,150 @@ a.nb-title:hover, button.nb-title:hover { text-decoration: underline; }
 .reported-title { display: inline-flex; align-items: center; gap: 0.35rem; font-weight: 600; overflow-wrap: anywhere; }
 .reported-notes { margin: 0; padding-left: 1.2rem; color: var(--muted); font-size: 0.9375rem; }
 .reported-sub { font-size: 1rem; margin: 1.25rem 0 0.6rem; }
+
+/* help */
+.info-tip {
+  position: relative; display: inline-grid; place-items: center; width: 22px; height: 22px; padding: 0; margin: 0 0 0 0.35rem;
+  vertical-align: middle; flex: none; border-radius: 50%; border: 1px solid var(--line-strong); background: transparent;
+  color: var(--muted); font: italic 700 0.75rem/1 Georgia, serif; cursor: pointer;
+}
+.info-tip::after { content: ""; position: absolute; inset: -6px; } /* 34px hit area around the 22px dot */
+.info-tip:hover, .info-tip:focus-visible { color: var(--ink); border-color: var(--ink); }
+.info-pop {
+  inset: auto; width: min(20rem, calc(100vw - 16px)); padding: 0.85rem 1rem; display: none; gap: 0.4rem;
+  background: var(--surface); color: var(--ink); border: 1px solid var(--line-strong); border-radius: var(--r);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.25); font: 400 0.9375rem/1.45 var(--font); text-align: left; letter-spacing: 0; text-transform: none;
+}
+.info-pop:popover-open { display: grid; }
+.info-pop strong { font-weight: 650; }
+.info-pop .btn { justify-self: end; min-height: 36px; }
+.page-guide { margin-top: 0.75rem; max-width: 40rem; }
+.page-guide > summary {
+  display: inline-flex; align-items: center; gap: 0.4rem; min-height: 44px; cursor: pointer; list-style: none;
+  color: var(--muted); font: 600 0.9375rem/1.2 var(--font);
+}
+.page-guide > summary::-webkit-details-marker { display: none; }
+.page-guide > summary:hover, .page-guide[open] > summary { color: var(--ink); }
+.page-guide .guide-steps { margin: 0.25rem 0 0.5rem; padding: 0.85rem 1rem 0.85rem 2.25rem; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); }
+.guide-steps { display: grid; gap: 0.45rem; color: var(--muted); font-size: 0.9375rem; line-height: 1.45; }
+.guide-steps li::marker { color: var(--ink); font-weight: 650; }
+.guide-dialog .guide-steps { margin: 0; padding-left: 1.25rem; }
+
+/* jobs: filters */
+/* One calm bar: search, a chip row that scrolls sideways inside itself (edge fades show there is more), sort.
+   Under 900px the chips and sort move into a bottom sheet behind "Filters". Nothing is sticky or overlaps results. */
+.jf { display: grid; gap: 0.6rem; min-width: 0; }
+.jf-bar { display: flex; align-items: center; gap: 0.6rem; min-width: 0; }
+.jf-search { position: relative; display: block; flex: 0 1 15rem; min-width: 11rem; }
+.jf-search svg { position: absolute; left: 0.85rem; top: 50%; translate: 0 -50%; color: var(--muted); pointer-events: none; }
+.jf-search input { padding-left: 2.5rem; border-radius: 999px; border-color: var(--line); background: var(--surface); }
+.jf-search input:hover { border-color: var(--line-strong); }
+.jf-search input::-webkit-search-cancel-button { cursor: pointer; }
+.jf-chips {
+  flex: 1 1 auto; min-width: 0; display: flex; gap: 0.4rem; overflow-x: auto; overscroll-behavior-x: contain;
+  scrollbar-width: none; padding: 4px; margin: -4px; scroll-padding-inline: 3rem;
+}
+.jf-chips::-webkit-scrollbar, .jf-pills::-webkit-scrollbar { display: none; }
+.jf-chips[data-fade="end"], .jf-pills[data-fade="end"] { mask-image: linear-gradient(to right, #000 calc(100% - 3rem), transparent); }
+.jf-chips[data-fade="start"], .jf-pills[data-fade="start"] { mask-image: linear-gradient(to left, #000 calc(100% - 3rem), transparent); }
+.jf-chips[data-fade="both"], .jf-pills[data-fade="both"] { mask-image: linear-gradient(to right, transparent, #000 3rem, #000 calc(100% - 3rem), transparent); }
+.jf-chip { flex: none; display: inline-flex; align-items: center; gap: 0.4rem; white-space: nowrap; color: var(--muted); font-weight: 600; background: var(--surface); }
+.jf-chip:hover, .jf-chip[aria-expanded="true"] { color: var(--ink); border-color: var(--line-strong); }
+.jf-chip[data-active] { color: var(--ink); border-color: var(--accent); background: var(--accent-soft); }
+.jf-chip-val { color: var(--accent); font-variant-numeric: tabular-nums; }
+.jf-chip-val::before { content: "·"; margin-right: 0.4rem; color: var(--muted); }
+.jf-chip svg { flex: none; color: var(--muted); transition: rotate 160ms var(--ease); }
+.jf-chip[aria-expanded="true"] svg { rotate: 180deg; }
+.jf-sort { flex: none; display: flex; align-items: center; gap: 0.45rem; }
+.jf-sort select { width: auto; border-radius: 999px; border-color: var(--line); background: var(--surface); font-size: 0.9375rem; font-weight: 600; }
+.jf-bar > .jf-open { display: none; flex: none; border-radius: 999px; }
+.jf-badge { display: inline-grid; place-items: center; min-width: 1.35rem; height: 1.35rem; padding: 0 0.3rem; border-radius: 999px; background: var(--accent-bg); color: var(--on-accent); font: 700 0.75rem/1 var(--mono); }
+@media (max-width: 899px) {
+  .jf-chips, .jf-summary > .jf-sort { display: none; }
+  .jf-bar > .jf-open { display: inline-flex; }
+  .jf-search { flex: 1 1 auto; min-width: 0; }
+}
+
+/* Chip panels: one popover each, never nested. Shown only while open (author display would beat the UA's hiding). */
+.jf-panel { inset: auto; width: min(21rem, calc(100vw - 16px)); max-height: min(72dvh, 34rem); overflow-y: auto; overscroll-behavior: contain; padding: 0.75rem; }
+.jf-panel:popover-open { display: grid; gap: 0.65rem; }
+.jf-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; padding-left: 0.35rem; }
+.jf-panel-head h3 { font-size: 0.9375rem; }
+.jf-opts { display: grid; gap: 0.15rem; }
+.jf-opt { display: flex; align-items: center; gap: 0.7rem; min-height: 44px; padding: 0 0.65rem; border-radius: var(--r); color: var(--ink); font-size: 0.9375rem; font-weight: 550; transition: background-color 160ms var(--ease); }
+.jf-opt:hover { background: var(--surface-2); }
+.jf-opt:has(:checked) { background: var(--accent-soft); }
+.jf-opt:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
+.jf-opt input { flex: none; }
+.jf-opt input[type="radio"] { width: 1.1rem; height: 1.1rem; min-height: 0; margin: 0; padding: 0; accent-color: var(--accent-bg); }
+.jf-opt input:focus-visible { outline: none; }
+.jf-opt[data-disabled] { color: var(--muted); opacity: 0.55; cursor: not-allowed; }
+.jf-opt[data-disabled]:hover { background: transparent; }
+.jf-opt-label { flex: 1; min-width: 0; }
+.jf-count { font: 600 0.8125rem/1 var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; }
+.jf-unknown { border-top: 1px solid var(--line); padding-top: 0.4rem; }
+.jf-note { color: var(--muted); font-size: 0.8125rem; line-height: 1.45; padding: 0 0.35rem; }
+.jf-salary { display: grid; gap: 0.7rem; }
+.jf-range { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: end; gap: 0.4rem; }
+.jf-range input { font-variant-numeric: tabular-nums; }
+.jf-dash { color: var(--muted); padding-bottom: 0.65rem; }
+.jf-presets { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+.jf-preset { min-height: 36px; padding: 0.3rem 0.8rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.jf-link {
+  display: inline-flex; align-items: center; min-height: 32px; padding: 0 0.4rem; border: 0; border-radius: var(--r-sm); background: none;
+  color: var(--accent); font: 600 0.875rem/1 var(--font); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px;
+}
+.jf-link:hover { text-decoration-thickness: 2px; }
+
+/* Under the bar: the count, what missing data hid, then active filters as removable pills. */
+/* Count on the left, Sort on the right (sort lives in the sheet on phones). */
+.jf-summary { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.5rem 1rem; font-size: 0.9375rem; min-width: 0; }
+.jf-summary-text { display: grid; gap: 0.2rem; min-width: 0; padding-top: 0.15rem; }
+.js-check-row { display: flex; align-items: center; gap: 0.1rem; }
+.jf-summary strong { font-weight: 650; font-variant-numeric: tabular-nums; }
+.jf-hidden { color: var(--muted); font-size: 0.875rem; }
+.jf-hidden .jf-link { min-height: 28px; padding: 0 0.2rem; vertical-align: baseline; }
+.jf-active { display: flex; align-items: center; gap: 0.5rem; min-width: 0; }
+.jf-pills { list-style: none; display: flex; gap: 0.35rem; min-width: 0; overflow-x: auto; scrollbar-width: none; padding: 4px; margin: -4px; scroll-padding-inline: 3rem; }
+.jf-pills li { flex: none; }
+.jf-pill {
+  display: inline-flex; align-items: center; gap: 0.3rem; min-height: 32px; padding: 0 0.45rem 0 0.75rem; border-radius: 999px;
+  border: 1px solid var(--line); background: var(--surface-2); color: var(--ink); font: 600 0.8125rem/1 var(--font); white-space: nowrap;
+  transition: border-color 160ms var(--ease);
+}
+.jf-pill svg { color: var(--muted); }
+.jf-pill:hover { border-color: var(--line-strong); }
+.jf-pill:hover svg { color: var(--ink); }
+.jf-clear { flex: none; }
+.jf-empty { display: grid; gap: 0.75rem; justify-items: start; }
+.js-cards[aria-busy="true"] { opacity: 0.6; transition: opacity 160ms var(--ease); }
+
+/* Match cards: what is known about the job, next to the fit ring. */
+.jf-tags { list-style: none; margin: 0.15rem 0 0.1rem; padding: 0; display: flex; flex-wrap: wrap; gap: 0.3rem; }
+.jf-tags .pill { min-height: 24px; }
+.jf-tags .pill[data-kind="salary"] { background: var(--accent-soft); color: var(--accent); font-variant-numeric: tabular-nums; }
+
+/* Phone filter sheet: a modal <dialog> (focus stays inside), body scrolls, footer always visible. */
+.jf-sheet {
+  padding: 0; margin: auto auto 0; width: min(100%, 40rem); max-width: 100%; max-height: 90dvh; color: var(--ink); background: var(--bg);
+  border: 1px solid var(--line-strong); border-bottom: 0; border-radius: var(--r-lg) var(--r-lg) 0 0;
+}
+.jf-sheet[open] { display: flex; flex-direction: column; }
+.jf-sheet::backdrop { background: var(--scrim); }
+.jf-sheet-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 0.6rem 0.6rem 0.6rem 1.25rem; border-bottom: 1px solid var(--line); }
+.jf-sheet-head h2 { font-size: 1.15rem; }
+.jf-sheet-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 1.25rem; }
+.jf-sec { display: grid; gap: 0.6rem; padding: 1.1rem 0; border-bottom: 1px solid var(--line); }
+.jf-sec:last-child { border-bottom: 0; }
+.jf-sec h3 { font-size: 0.9375rem; }
+.jf-sheet-foot {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.5rem; background: var(--bg); border-top: 1px solid var(--line);
+  padding: 0.75rem max(1.25rem, env(safe-area-inset-right)) calc(0.75rem + env(safe-area-inset-bottom)) max(1.25rem, env(safe-area-inset-left));
+}
+@media (pointer: coarse) { .jf-pill, .jf-link, .jf-preset { min-height: 44px; } .jf-opt { min-height: 48px; } }
+@media (prefers-reduced-motion: no-preference) {
+  .jf-sheet[open] { animation: jf-up 300ms var(--ease); }
+  .jf-sheet[open]::backdrop { animation: fade-in 300ms var(--ease); }
+}
+@media (prefers-reduced-motion: reduce) { .jf-chip svg, .jf-opt, .jf-pill, .js-cards[aria-busy="true"] { transition: none; } }
+@keyframes jf-up { from { transform: translateY(32px); opacity: 0; } }

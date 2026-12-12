@@ -11,6 +11,8 @@ import { send } from "@/components/careers";
 import { friendlyError, plural } from "@/components/format";
 import { httpHref } from "@/lib/safe-url";
 import { when } from "@/components/dashboard";
+import { InfoTip } from "@/components/info-tip";
+import { PageGuide } from "@/components/page-guide";
 
 type Filter = "all" | "saved" | "liked" | "notes";
 const FILTERS: { value: Filter; label: string }[] = [
@@ -132,7 +134,8 @@ export function BoardView() {
       <div className="nb-head">
         <div>
           <h1 className="page-title">Board</h1>
-          <p className="lede">Everything you saved, with your notes and comments. Move cards along as you work through them.</p>
+          <p className="lede">Everything you saved, with your notes and comments. Move cards along as you work through them.<InfoTip tip="board.columns" label="Columns" /></p>
+          <PageGuide page="board" />
         </div>
         <button type="button" className="btn primary" data-testid="nb-new" aria-expanded={adding} onClick={() => setAdding((a) => !a)}>
           <Plus size={18} aria-hidden="true" /> New note

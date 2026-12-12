@@ -9,6 +9,7 @@ import { clean } from "@/components/text";
 import { friendlyError, plural } from "@/components/format";
 import { GoalMenu } from "@/components/goal-menu";
 import { Dashboard } from "@/components/dashboard";
+import { PageGuide } from "@/components/page-guide";
 
 interface GoalRow { id: string; title: string; level: string; itemCount: number; lastRunStatus: string | null }
 
@@ -129,6 +130,7 @@ export default function Home() {
         </div>
         <h1 id="ask-h" className="ask-title">{HEAD[mode][0]}</h1>
         <p className="ask-sub">{HEAD[mode][1]}</p>
+        <PageGuide page="home" />
 
         {mode === "topic" && (
           <>

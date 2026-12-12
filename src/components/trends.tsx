@@ -9,6 +9,7 @@ import { clean } from "@/components/text";
 import { plural } from "@/components/format";
 import { when } from "@/components/dashboard";
 import { useProfile, type CareerProfile } from "@/components/career-profile";
+import { PageGuide } from "@/components/page-guide";
 
 interface Skill { skill: string; share: number; change: number | null; postings: number }
 interface News { title: string; url: string; source: string; date: string; topic: string }
@@ -146,6 +147,7 @@ export function TrendsView() {
         <h1>Skill trends</h1>
         <p className="muted">{who ? `What employers hiring for ${who} ask for.` : "What employers ask for."}
           {profile && <>{" "}<Link href="/settings#profile">Change role</Link></>}</p>
+        <PageGuide page="trends" />
       </header>
       {!t || !t.skills.length ? <Empty t={t} profile={profile} /> : (
         <>

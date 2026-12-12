@@ -8,6 +8,8 @@ import { ChevronRight, Plus, Search } from "lucide-react";
 import { useProfile } from "@/components/career-profile";
 import { arr, base, hasContent, obj, Platform, PlatformInfo, readAdded, readChecks, readPlatform, readPlatformProfile, Relevance, remember } from "@/components/profiles/shared";
 import { PlatformPage } from "@/components/profiles/platform-page";
+import { InfoTip } from "@/components/info-tip";
+import { PageGuide } from "@/components/page-guide";
 
 export type { Platform, PlatformInfo, PlatformProfile } from "@/components/profiles/shared";
 export { readChecks, readPlatform, readPlatformProfile } from "@/components/profiles/shared";
@@ -73,9 +75,10 @@ function Hub({ list, personal, open }: { list: PlatformInfo[]; personal: boolean
       <p className="lede">Recruiters look you up on these sites before they open your resume. Pick one and Primer walks you through three steps:</p>
       <ol className="pp-how">
         <li><strong>Bring in your profile.</strong> Paste it or upload a file.</li>
-        <li><strong>See what recruiters see.</strong> A score and a list of what to fix.</li>
+        <li><strong>See what recruiters see.</strong> A score and a list of what to fix.<InfoTip tip="profiles.score" label="Profile score" /></li>
         <li><strong>Improve wording.</strong> Suggestions you copy back to the site.</li>
       </ol>
+      <PageGuide page="profiles" />
       {!personal && <p className="notice" data-testid="platforms-generic">These groups are for most roles. <Link href="/settings#profile">Set your target role and region</Link> to see which ones matter most for you.</p>}
       {list.length === 0 && <p className="muted">No platforms are set up on this server yet. Ask whoever runs Primer to check the platform list.</p>}
       {/* Each group keeps the API's ranking order: most relevant for the user's role and region first. */}

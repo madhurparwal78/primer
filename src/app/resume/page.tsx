@@ -7,6 +7,7 @@ import { scoreBullet } from "@/components/bullet-coach";
 import { ResumeTailor, type Version } from "@/components/resume-tailor";
 import { ResumeImport } from "@/components/resume-import";
 import { ResumeChecks } from "@/components/resume-checks";
+import { PageGuide } from "@/components/page-guide";
 
 interface Entry { company: string; title: string; location: string; start: string; end: string; bullets: string[] }
 interface Edu { school: string; degree: string; start: string; end: string; details: string }
@@ -319,6 +320,7 @@ export default function ResumePage() {
           One plain, single-column resume that hiring systems can read. It saves as you type, and the checks
           below show what a parser and a skimming recruiter see.
         </p>
+        <PageGuide page="resume" />
       </div>
 
       {loaded === "loading" && <p className="status no-print" aria-busy="true">Loading your resume…</p>}

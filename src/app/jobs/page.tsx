@@ -13,6 +13,7 @@ import { ApplicationDrawer, followUpDue } from "@/components/application-drawer"
 import { when } from "@/components/dashboard";
 import { useProfile } from "@/components/career-profile";
 import { httpHref } from "@/lib/safe-url";
+import { PageGuide } from "@/components/page-guide";
 
 type View = "search" | "matches" | "tracker";
 const VIEWS: { value: View; label: string }[] = [{ value: "search", label: "Search" }, { value: "matches", label: "Matches" }, { value: "tracker", label: "Tracker" }];
@@ -35,6 +36,7 @@ export default function JobsPage() {
   const [view, setView] = useState<View>("search");
   const [searchId, setSearchId] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
+  const [matchQs, setMatchQs] = useState(""); // Matches' filter params, kept while on other tabs so coming back restores them
   const showMatches = (id: string, n = "") => { setSearchId(id); setNotice(n); go("matches"); };
   const [applyFor, setApplyFor] = useState<string | null>(null);
   const [detail, setDetail] = useState<string | null>(null);
@@ -50,8 +52,21 @@ export default function JobsPage() {
     if (VIEWS.some((x) => x.value === v)) setView(v as View);
     else if (p.get("app")) setView("tracker");
     setDetail(p.get("app"));
+    if (v === "matches") {
+      setSearchId(p.get("search"));
+      for (const k of ["tab", "search", "app"]) p.delete(k);
+      setMatchQs(p.toString()); // Matches validates these
+    }
   }, []);
-  const go = (v: View) => { setView(v); history.replaceState(null, "", v === "search" ? "/jobs" : `/jobs?tab=${v}`); };
+  // Matches' URL carries the search and its filters (replaceState: reload and shared links keep them; Back is not promised).
+  // Other tabs drop them; go() writes those.
+  useEffect(() => {
+    if (view !== "matches") return;
+    const p = new URLSearchParams({ tab: "matches", ...(searchId && { search: searchId }) });
+    for (const [k, v] of new URLSearchParams(matchQs)) p.append(k, v);
+    history.replaceState(null, "", `/jobs?${p}`);
+  }, [view, searchId, matchQs]);
+  const go = (v: View) => { setView(v); if (v !== "matches") history.replaceState(null, "", v === "search" ? "/jobs" : `/jobs?tab=${v}`); };
 
   const load = useCallback(() => {
     fetch("/api/applications").then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
@@ -118,6 +133,7 @@ export default function JobsPage() {
         <div>
           <h1 className="page-title">Jobs</h1>
           <p className="lede">Search many job boards, see how well each posting fits, and get each application ready. You submit it yourself on the employer&apos;s site.</p>
+          <PageGuide page="jobs" />
         </div>
         {view === "tracker" && <button type="button" className="btn primary" data-testid="jobs-add" onClick={() => setEditing({ id: null, d: { ...EMPTY, status: tab === "active" || tab === "all" ? "saved" : tab } })}>
           <Plus size={18} aria-hidden="true" /> Add a job
@@ -127,7 +143,7 @@ export default function JobsPage() {
         {VIEWS.map((v) => <button key={v.value} type="button" aria-pressed={view === v.value} data-testid={`jobs-view-${v.value}`} onClick={() => { setNotice(""); go(v.value); }}>{v.label}</button>)}
       </div>
       {view === "search" && <SearchSetup key={profileRole || goalRole} initialQuery={profileRole || goalRole} onRan={showMatches} onOpen={(id) => showMatches(id)} />}
-      {view === "matches" && <Matches searchId={searchId} notice={notice} fallbackRole={profileRole || goalRole} onPick={(id) => { setSearchId(id); setNotice(""); }} onSaved={load} />}
+      {view === "matches" && <Matches searchId={searchId} notice={notice} fallbackRole={profileRole || goalRole} initialQuery={matchQs} onQuery={setMatchQs} onPick={(id) => { setSearchId(id); setNotice(""); }} onSaved={load} />}
       {view === "tracker" && <>
       {msg && <p className="error" role="alert">{msg}</p>}
 
