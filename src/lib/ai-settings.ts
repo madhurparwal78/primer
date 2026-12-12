@@ -148,6 +148,28 @@ export const aiUser = new AsyncLocalStorage<string>();
 export const OWN_AI_REQUIRED = "Connect your own AI in Settings > AI engine to use this. Accounts made with an invite code use the owner's.";
 export class OwnAiRequired extends Error { constructor() { super(OWN_AI_REQUIRED); } }
 
+// --- AI_WHEN_ACTIVE: the owner's engine (their subscription CLI) only while they are at the worker's computer ---
+export const AI_PAUSED = "AI is paused right now: it only runs while the owner is at their computer. Everything else works; try the AI features again later.";
+export class AiPaused extends Error { constructor() { super(AI_PAUSED); } }
+/** Seconds since the last keyboard/mouse input, from macOS `ioreg` (HIDIdleTime, ns); null where it can't be read. */
+export const parseIdle = (ioreg: string) => { const m = ioreg.match(/"HIDIdleTime" = (\d+)/); return m ? Number(m[1]) / 1e9 : null; };
+/** Is the owner at this (worker's) computer? Unknown (not macOS, sleeping) counts as away. */
+export async function ownerAtComputer(): Promise<boolean> {
+  const r = await sh("/usr/sbin/ioreg", ["-c", "IOHIDSystem"]); // full path: the launchd agent's PATH has no /usr/sbin
+  const idle = r.ok ? parseIdle(r.out) : null;
+  return idle !== null && idle < config.AI_IDLE_MINUTES * 60;
+}
+/** Worker side, before every call on the owner's engine: no subscription calls while the owner is away (scheduled jobs too). */
+export async function assertOwnerActive(ai: Ai): Promise<void> {
+  if (config.AI_WHEN_ACTIVE && ai.source !== "user" && !(await ownerAtComputer())) throw new AiPaused();
+}
+/** App side: a worker heartbeat in the last 2 minutes says the owner is at its computer (the Mac's asleep or off: none). */
+async function ownerAvailable(): Promise<boolean> {
+  const [r] = await q(`SELECT 1 FROM worker_heartbeats WHERE role <> 'render' AND seen_at > now() - interval '2 minutes'
+    AND (info->>'active')::boolean IS TRUE LIMIT 1`);
+  return !!r;
+}
+
 /**
  * Hosted APIs an unverified user can bring. Fixed endpoints: a non-owner never makes the server send requests (or their
  * key) to an address they choose, and never runs the owner's local Ollama or logged-in CLIs.
@@ -191,15 +213,25 @@ function ownEngine(a: Access): Ai | null {
   return apiKey ? { provider: e.provider, model: a.own.model, baseUrl: "baseUrl" in e ? e.baseUrl : undefined, apiKey, source: "user" } : null;
 }
 
-/** May this user start AI work? Verified: the owner's engine. Unverified: only with their own engine saved. */
-export async function canUseAi(userId: string): Promise<boolean> {
+/**
+ * Why this user can't start AI work now, or null. Unverified: they need their own engine. Verified (the owner's engine):
+ * with AI_WHEN_ACTIVE, the owner must be at the worker's computer.
+ */
+export const AI_BLOCKS = { own_ai_required: OWN_AI_REQUIRED, ai_paused: AI_PAUSED } as const;
+export async function aiBlock(userId: string): Promise<keyof typeof AI_BLOCKS | null> {
   const a = await access(userId);
-  return a.verified || !!ownEngine(a);
+  if (!a.verified) return ownEngine(a) ? null : "own_ai_required";
+  return config.AI_WHEN_ACTIVE && !(await ownerAvailable()) ? "ai_paused" : null;
 }
-/** Throws OwnAiRequired (route() answers 403 own_ai_required) when the user can't start AI work. */
+export const canUseAi = async (userId: string) => !(await aiBlock(userId));
+/** Throws OwnAiRequired (route(): 403) or AiPaused (503) when the user can't start AI work now. */
 export async function assertAi(userId: string): Promise<void> {
-  if (!(await canUseAi(userId))) throw new OwnAiRequired();
+  const b = await aiBlock(userId);
+  if (b === "own_ai_required") throw new OwnAiRequired();
+  if (b) throw new AiPaused();
 }
+/** The refusal research / deep-dive requests return (they answer with objects, not exceptions). */
+export const aiRefusal = (b: keyof typeof AI_BLOCKS) => ({ error: AI_BLOCKS[b], code: b, status: b === "ai_paused" ? 503 as const : 403 as const });
 
 /** Settings > AI engine for a non-owner: verified or not, their own engine (key as set), the endpoints they can pick. */
 export async function userAiView(userId: string) {
@@ -247,6 +279,7 @@ type Caps = {
   claude: { installed: boolean; version: string | null; loggedIn: boolean };
   codex: { installed: boolean; version: string | null; loggedIn: boolean };
   ollama: { reachable: boolean; models: string[] };
+  active?: boolean | null;
 };
 const sh = (cmd: string, args: string[]) => new Promise<{ ok: boolean; out: string }>((resolve) =>
   execFile(cmd, args, { timeout: 15_000, maxBuffer: 1 << 20 }, (e, out) => resolve({ ok: !e, out: String(out) })));
@@ -285,7 +318,8 @@ export async function publishHeartbeat(role: string): Promise<void> {
   if (role !== "render") {
     const [asked] = await q<{ at: Date }>(`SELECT updated_at AS at FROM app_settings WHERE key = 'ai_probe'`);
     if (!probe || Date.now() - probe.at > PROBE_MS || (asked && asked.at.getTime() > probe.at)) probe = { at: Date.now(), caps: capabilities() };
-    info = await probe.caps;
+    // Not cached with the probe: whether the owner is at this computer right now (AI_WHEN_ACTIVE).
+    info = { ...(await probe.caps), active: config.AI_WHEN_ACTIVE ? await ownerAtComputer() : null };
   }
   await q(`INSERT INTO worker_heartbeats (id, role, info) VALUES ($1, $2, $3)
     ON CONFLICT (id) DO UPDATE SET role = EXCLUDED.role, info = EXCLUDED.info, seen_at = now()`, [`${os.hostname()}:${process.pid}`, role, JSON.stringify(info)]);

@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, afterEach } from "vitest";
 import { q, pool } from "@/lib/db";
 import { getAuth } from "@/lib/auth";
 import { stopBoss } from "@/lib/research/enqueue";
-import { aiUser, canUseAi, currentAi, OwnAiRequired } from "@/lib/ai-settings";
+import { aiBlock, aiUser, canUseAi, currentAi, OwnAiRequired, parseIdle } from "@/lib/ai-settings";
 import { storyDraftJob } from "@/lib/stories";
 import { POST as authPost } from "@/app/api/auth/[...all]/route";
 import { GET as getMine, PUT as putMine, DELETE as deleteMine } from "@/app/api/ai/mine/route";
@@ -119,6 +119,34 @@ describe("open signup: invite code → owner's AI, none → bring your own", () 
     expect((await putMine(send(S.cookie, "PUT", { endpoint: "groq", model: "m", apiKey: KEY }))).status).toBe(200);
     expect((await wipeRoute(send(S.cookie, "POST", { confirm: "DELETE MY DATA" }))).status).toBe(200);
     expect(await q(`SELECT 1 FROM user_ai_settings WHERE user_id = $1`, [S.id])).toHaveLength(0);
+  });
+
+  it("AI_WHEN_ACTIVE: the owner's engine only while a worker reports the owner at their computer; own engines unaffected", async () => {
+    process.env.AI_WHEN_ACTIVE = "true";
+    try {
+      await q(`DELETE FROM worker_heartbeats`);
+      const r = await researchRoute(send(V.cookie, "POST", {}), ctx(await goalFor(V)));
+      expect(r.status).toBe(503);
+      expect(await r.json()).toMatchObject({ code: "ai_paused", error: expect.stringContaining("paused") });
+      const beat = (id: string, active: boolean, ago: string) => q(
+        `INSERT INTO worker_heartbeats (id, role, info, seen_at) VALUES ($1, 'all', $2, now() - $3::interval)`, [id, JSON.stringify({ active }), ago]);
+      await beat("idle-mac", false, "0 seconds");
+      await beat("stale-mac", true, "10 minutes");
+      expect(await aiBlock(V.id)).toBe("ai_paused"); // idle now, or active long ago: still paused
+      await beat("active-mac", true, "30 seconds");
+      expect(await aiBlock(V.id)).toBeNull();
+      expect((await researchRoute(send(V.cookie, "POST", {}), ctx(await goalFor(V)))).status).toBe(202);
+      await q(`DELETE FROM worker_heartbeats`);
+      // An unverified user with their own engine never waits for the owner.
+      expect((await putMine(send(S.cookie, "PUT", { endpoint: "xai", model: "m", apiKey: KEY }))).status).toBe(200);
+      expect(await aiBlock(S.id)).toBeNull();
+      await deleteMine(send(S.cookie, "DELETE"));
+    } finally {
+      delete process.env.AI_WHEN_ACTIVE;
+      await q(`DELETE FROM worker_heartbeats`);
+    }
+    expect(parseIdle('    | |   "HIDIdleTime" = 2378031875\n')).toBeCloseTo(2.378, 2);
+    expect(parseIdle("no such key")).toBeNull();
   });
 
   it("entering the invite code later verifies the account (wrong code refused)", async () => {

@@ -247,6 +247,7 @@ Primer runs on this machine; a [Cloudflare Tunnel](https://developers.cloudflare
 1. In `.env`:
    - `BETTER_AUTH_SECRET` (required): `openssl rand -base64 32`. Changing it signs everyone out.
    - `OWNER_EMAIL`: your email. The first account with it becomes the owner and receives the goals, progress and resume made before accounts existed. Only the owner can run global cleanup.
+   - `AI_WHEN_ACTIVE=true` (host worker on a Mac): your engine only runs while you're at that Mac (keyboard or mouse used within `AI_IDLE_MINUTES`, default 15). Otherwise the site keeps working and AI features answer `503 ai_paused`; scheduled AI work waits too, so your subscription is never used while you're away. Users with their own AI aren't affected.
    - `INVITE_CODE`: any phrase. People who sign up with it are **verified** and use your AI engine. Anyone else can still sign up without it: their account is **unverified**, everything works except the AI features, which run on an AI they connect themselves in **Settings > AI engine** (a hosted API from a fixed list: Anthropic, Gemini, OpenAI, xAI, Groq, OpenRouter; never your Ollama or CLI logins; the key is encrypted like yours). A wrong code is refused (`403 invite_required`), and an unverified user can enter the code later in Settings. Empty = everyone is verified and uses your engine.
    - `PUBLIC_URL`: your named-tunnel URL (step 3b). Leave empty for quick tunnels.
    - Optional caps: `MAX_GOALS_PER_USER` (20), `RESEARCH_DAILY_CAP` and `DEEPDIVE_DAILY_CAP` (per user), `POST_RATE_PER_MIN` (per IP).
