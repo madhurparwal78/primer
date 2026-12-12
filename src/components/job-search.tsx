@@ -2,7 +2,7 @@
 
 // Job search UI: saved searches across many sources, and the ranked matches they produce. The API is owned by
 // another module, so everything it returns is coerced before rendering.
-import { useCallback, useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Check, ExternalLink, Loader2, Play, Plus, Trash2, X } from "lucide-react";
 import { send } from "@/components/careers";
 import { friendlyError } from "@/components/format";
@@ -10,8 +10,10 @@ import { ProgressRing } from "@/components/progress-ring";
 import { FindOpenings } from "@/components/find-openings";
 import { getMe } from "@/components/account-menu";
 import { httpHref } from "@/lib/safe-url";
+import { InfoTip } from "@/components/info-tip";
+import { JOB_TYPES, JOB_TYPE_LABEL, JobFilters, SENIORITIES, SENIORITY_LABEL, WORK_LABEL, WORK_MODES, filtersFrom, filtersQs, moneyRange, type Filters, type Summary } from "@/components/job-filters";
 
-import type { JobMatch, JobMatchStatus, JobSearch, JobSourceInfo } from "@/lib/types";
+import type { JobFacets, JobMatch, JobMatchStatus, JobSearch, JobSourceInfo } from "@/lib/types";
 
 type Ats = JobSearch["companies"][number]["ats"];
 type MatchStatus = JobMatchStatus;
@@ -34,7 +36,34 @@ export const readSearch = (o: Record<string, unknown>): JobSearch | null => !s(o
   companies: list(o.companies).filter((c) => ATS.includes(c.ats as Ats) && s(c.slug)).map((c) => ({ ats: c.ats as Ats, slug: s(c.slug) })),
   daily: o.daily === true, lastRunAt: sn(o.lastRunAt), newCount: typeof o.newCount === "number" ? Math.max(0, o.newCount) : 0,
 };
-const readMatch = (o: Record<string, unknown>): JobMatch | null => {
+type Match = Omit<JobMatch, "facets"> & { facets: JobFacets | null }; // null: an older API without facets
+const oneOf = <T extends string>(all: readonly T[], x: unknown) => (all as readonly unknown[]).includes(x) ? (x as T) : null;
+const count = (x: unknown) => (typeof x === "number" && Number.isFinite(x) ? Math.max(0, Math.round(x)) : null);
+const counts = (x: unknown) => (x && typeof x === "object" ? Object.fromEntries(Object.entries(x).flatMap(([k, v]) => (count(v) === null ? [] : [[k, count(v) as number]]))) : null);
+const readFacets = (x: unknown): JobFacets | null => {
+  if (!x || typeof x !== "object") return null;
+  const o = obj(x), pay = obj(o.salary);
+  return {
+    salary: typeof pay.min === "number" && typeof pay.max === "number" && /^[A-Z]{3}$/.test(s(pay.currency)) ? { min: pay.min, max: pay.max, currency: s(pay.currency) } : null,
+    workMode: oneOf(WORK_MODES, o.workMode), seniority: oneOf(SENIORITIES, o.seniority), jobType: oneOf(JOB_TYPES, o.jobType),
+    yearsAsked: typeof o.yearsAsked === "number" ? o.yearsAsked : null,
+  };
+};
+const readResults = (x: unknown): { matches: Match[]; running: boolean; undated: number; summary: Summary } => {
+  const o = obj(x), fc = obj(o.facets);
+  const range = (v: unknown): [number, number] | null => (Array.isArray(v) && typeof v[0] === "number" && typeof v[1] === "number" ? [v[0], v[1]] : null);
+  return {
+    matches: list(o.matches).map(readMatch).filter((m): m is Match => !!m), running: o.running === true, undated: count(o.undated) ?? 0,
+    summary: {
+      total: count(o.total), shown: count(o.shown), hidden: counts(o.hidden) ?? {}, currency: /^[A-Z]{3}$/.test(s(o.currency)) ? s(o.currency) : "",
+      facets: {
+        workMode: counts(fc.workMode), seniority: counts(fc.seniority), years: counts(fc.years), currency: counts(fc.currency),
+        salaryRange: Object.fromEntries(Object.entries(obj(fc.salaryRange)).flatMap(([k, v]) => (range(v) ? [[k, range(v) as [number, number]]] : []))),
+      },
+    },
+  };
+};
+const readMatch = (o: Record<string, unknown>): Match | null => {
   const l = obj(o.listing);
   const url = httpHref(s(l.url));
   if (!s(l.id) || !s(l.title) || !url) return null;
@@ -43,6 +72,7 @@ const readMatch = (o: Record<string, unknown>): JobMatch | null => {
     score: Math.round(Math.min(100, Math.max(0, typeof o.score === "number" ? o.score : 0))),
     reasons: strs(o.reasons, 3), missing: strs(o.missing, 6),
     status: STATUS.includes(o.status as MatchStatus) ? (o.status as MatchStatus) : "new", applicationId: sn(o.applicationId),
+    facets: readFacets(o.facets),
   };
 };
 
@@ -66,8 +96,6 @@ export async function startSearch(query: string): Promise<{ id: string } | { err
   const ran = await send(`/api/job-searches/${id}/run`, "POST", {});
   return ran.ok ? { id } : { error: limitMsg(ran.status, ran.data.error, "Could not start the search.") };
 }
-
-const POSTED = [{ value: "", label: "Any time" }, { value: "1", label: "Past 24 hours" }, { value: "3", label: "Past 3 days" }, { value: "7", label: "Past week" }, { value: "30", label: "Past month" }];
 
 function sourceWhy(src: JobSource, owner: boolean) {
   if (src.ownerOnly) return "Owner only";
@@ -163,7 +191,7 @@ export function SearchSetup({ initialQuery, onRan, onOpen }: { initialQuery: str
         <label className="js-check"><input type="checkbox" checked={d.remote} onChange={(e) => set({ remote: e.target.checked })} /> Remote only</label>
 
         <fieldset className="js-fieldset">
-          <legend>Sources</legend>
+          <legend>Sources <InfoTip tip="jobs.sources" label="Sources" /></legend>
           {sources === null ? <div className="skeleton js-chip-skel" aria-busy="true" /> : sources.length === 0 ? (
             <p className="muted">{loadErr ? "Could not load the source list." : "No sources are set up yet."}</p>
           ) : (
@@ -192,7 +220,7 @@ export function SearchSetup({ initialQuery, onRan, onOpen }: { initialQuery: str
         </fieldset>
 
         <fieldset className="js-fieldset">
-          <legend>Company boards <span className="muted">(optional)</span></legend>
+          <legend>Company boards <span className="muted">(optional)</span> <InfoTip tip="jobs.companyBoards" label="Company boards" /></legend>
           <p className="meta">The slug is the last part of the company&apos;s careers link, like <code>stripe</code> in boards.greenhouse.io/stripe or jobs.lever.co/stripe.</p>
           {d.companies.map((c, i) => (
             <div className="js-company" key={i}>
@@ -209,7 +237,10 @@ export function SearchSetup({ initialQuery, onRan, onOpen }: { initialQuery: str
           )}
         </fieldset>
 
-        <label className="js-check"><input type="checkbox" checked={d.daily} onChange={(e) => set({ daily: e.target.checked })} /> Run daily and flag new matches</label>
+        <div className="js-check-row">{/* the tip sits outside the label so tapping it never toggles the box */}
+          <label className="js-check"><input type="checkbox" checked={d.daily} onChange={(e) => set({ daily: e.target.checked })} /> Run daily and flag new matches</label>
+          <InfoTip tip="jobs.daily" label="Daily search" />
+        </div>
         {msg && <p className="error" role="alert">{msg}</p>}
         <div className="row">
           <button type="submit" className="btn primary" disabled={busy} data-testid="job-search-run">
@@ -247,19 +278,28 @@ export function SearchSetup({ initialQuery, onRan, onOpen }: { initialQuery: str
 
 const SLOW_MS = 90_000;
 
-export function Matches({ searchId, notice, fallbackRole, onPick, onSaved }: { searchId: string | null; notice?: string; fallbackRole: string; onPick: (id: string) => void; onSaved: () => void }) {
+/** Matches for one search. Filters come from and go back to the page URL (`initialQuery` / `onQuery`). */
+export function Matches({ searchId, notice, fallbackRole, initialQuery, onQuery, onPick, onSaved }: { searchId: string | null; notice?: string; fallbackRole: string; initialQuery: string; onQuery: (qs: string) => void; onPick: (id: string) => void; onSaved: () => void }) {
   const [searches, setSearches] = useState<JobSearch[] | null>(null);
   const [sources, setSources] = useState<Record<string, string>>({});
-  const [status, setStatus] = useState<MatchStatus>("new");
-  const [min, setMin] = useState(0);
-  const [posted, setPosted] = useState("");
-  const [sort, setSort] = useState<"match" | "newest">("match");
-  const [data, setData] = useState<{ matches: JobMatch[]; running: boolean; undated: number } | null>(null);
+  const [f, setF] = useState<Filters>(() => filtersFrom(initialQuery));
+  const set = useCallback((p: Partial<Filters>) => setF((cur) => ({ ...cur, ...p })), []);
+  const [data, setData] = useState<{ matches: Match[]; running: boolean; undated: number; summary: Summary } | null>(null);
+  const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const [slow, setSlow] = useState(false);
   const [msg, setMsg] = useState("");
   const [nonce, setNonce] = useState(0);
+  const seq = useRef(0);
   const id = searchId ?? searches?.[0]?.id ?? null;
+
+  // Typed fields (search, salary) wait 300ms after the last keystroke; clicks apply at once.
+  const typed = JSON.stringify([f.q, f.salaryMin, f.salaryMax]);
+  const [settled, setSettled] = useState(typed);
+  useEffect(() => { const t = setTimeout(() => setSettled(typed), 300); return () => clearTimeout(t); }, [typed]);
+  const [q, salaryMin, salaryMax] = JSON.parse(settled) as string[];
+  const qs = filtersQs({ ...f, q, salaryMin, salaryMax });
+  useEffect(() => { onQuery(qs); }, [qs, onQuery]);
 
   const loadSearches = useCallback(() => {
     fetch("/api/job-searches").then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
@@ -271,30 +311,36 @@ export function Matches({ searchId, notice, fallbackRole, onPick, onSaved }: { s
       .then((x: { sources?: unknown } | null) => setSources(Object.fromEntries(list(x?.sources).map((o) => [s(o.id), s(o.label)])))).catch(() => {});
   }, [loadSearches]);
 
+  useEffect(() => { setData(null); }, [id]); // another search: drop the old list; a filter change keeps it visible while refetching
   useEffect(() => {
     if (!id) return;
     // Keep polling while a run is active; after SLOW_MS say so plainly (no worker, or slow sources) but keep waiting.
+    // Only the newest request's answer is applied (seq), so a slow older response never overwrites newer filters.
     let stop = false, wasRunning = false, t: ReturnType<typeof setTimeout> | undefined;
     const started = Date.now();
-    setData(null); setFailed(false); setSlow(false);
-    const qs = new URLSearchParams({ status, sort, ...(posted && { postedWithin: posted }) });
-    const tick = () => fetch(`/api/job-searches/${id}/results?${qs}`).then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
-      .then((x: { matches?: unknown; running?: unknown; undated?: unknown }) => {
-        if (stop) return;
-        const running = x.running === true;
-        const undated = typeof x.undated === "number" ? Math.max(0, x.undated) : 0;
-        setData({ matches: list(x.matches).map(readMatch).filter((m): m is JobMatch => !!m), running, undated });
-        setSlow(running && Date.now() - started > SLOW_MS);
-        if (wasRunning && !running) loadSearches();
-        wasRunning = running;
-        if (running) t = setTimeout(tick, 3000);
-      })
-      .catch(() => { if (!stop) setFailed(true); });
+    setFailed(false); setSlow(false); setBusy(true);
+    const p = new URLSearchParams(qs);
+    if (!p.has("status")) p.set("status", "new");
+    if (!p.has("sort")) p.set("sort", "match");
+    const tick = () => {
+      const n = ++seq.current;
+      fetch(`/api/job-searches/${id}/results?${p}`).then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
+        .then((x: unknown) => {
+          if (stop || n !== seq.current) return;
+          const next = readResults(x);
+          setData(next); setBusy(false);
+          setSlow(next.running && Date.now() - started > SLOW_MS);
+          if (wasRunning && !next.running) loadSearches();
+          wasRunning = next.running;
+          if (next.running) t = setTimeout(tick, 3000);
+        })
+        .catch(() => { if (!stop && n === seq.current) { setFailed(true); setBusy(false); } });
+    };
     tick();
     return () => { stop = true; clearTimeout(t); };
-  }, [id, status, posted, sort, nonce, loadSearches]);
+  }, [id, qs, nonce, loadSearches]);
 
-  async function act(m: JobMatch, next: MatchStatus) {
+  async function act(m: Match, next: MatchStatus) {
     setMsg("");
     const r = await send<{ applicationId?: string }>(`/api/job-matches/${m.listing.id}`, "PATCH", { status: next });
     if (!r.ok) { setMsg(limitMsg(r.status, r.data.error, next === "saved" ? "Could not save that job." : "Could not update that job.")); return; }
@@ -303,9 +349,9 @@ export function Matches({ searchId, notice, fallbackRole, onPick, onSaved }: { s
   }
 
   if (searches && searches.length === 0 && !searchId) return <p className="panel muted">No searches yet. Set one up in Search and run it; matches show up here.</p>;
-  const shown = data?.matches.filter((m) => m.score >= min) ?? [];
   const current = searches?.find((x) => x.id === id);
   const otherSitesRole = current?.query || fallbackRole;
+  const filtered = !!data && (data.summary.total ?? 0) > 0 && qs.replace(/(^|&)(status|sort)=[^&]*/g, "") !== "";
   return (
     <div className="js-matches">
       <div className="js-filters">
@@ -317,22 +363,10 @@ export function Matches({ searchId, notice, fallbackRole, onPick, onSaved }: { s
           </label>
         )}
         <div className="status-tabs" role="group" aria-label="Show matches">
-          {STATUS.map((v) => <button key={v} type="button" aria-pressed={status === v} onClick={() => setStatus(v)}>{v[0].toUpperCase() + v.slice(1)}</button>)}
+          {STATUS.map((v) => <button key={v} type="button" aria-pressed={f.status === v} onClick={() => set({ status: v })}>{v[0].toUpperCase() + v.slice(1)}</button>)}
         </div>
-        <label className="field js-min"><span>Minimum fit <output className="meta">{min}</output></span>
-          <input type="range" min={0} max={90} step={10} value={min} onChange={(e) => setMin(Number(e.target.value))} />
-        </label>
-        <label className="field"><span>Posted</span>
-          <select value={posted} data-testid="job-posted" onChange={(e) => setPosted(e.target.value)}>
-            {POSTED.map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
-          </select>
-        </label>
-        <label className="field"><span>Sort</span>
-          <select value={sort} data-testid="job-sort" onChange={(e) => setSort(e.target.value === "newest" ? "newest" : "match")}>
-            <option value="match">Best match</option><option value="newest">Newest</option>
-          </select>
-        </label>
       </div>
+      <JobFilters f={f} set={set} summary={data?.summary ?? null} count={data?.matches.length ?? 0} busy={busy && !!data} />
       {current && <p className="meta">{current.query}{current.location ? ` in ${current.location}` : ""}{data?.running ? "" : ` · ${lastRun(current.lastRunAt)}`}</p>}
       {notice && <p className="meta" role="status" data-testid="job-search-notice">{notice}</p>}
       {msg && <p className="error" role="alert">{msg}</p>}
@@ -343,11 +377,14 @@ export function Matches({ searchId, notice, fallbackRole, onPick, onSaved }: { s
       )}
       {failed ? (
         <div className="error-box" role="alert"><p>Could not load matches.</p><button className="btn" onClick={() => setNonce((n) => n + 1)}>Retry</button></div>
-      ) : !data ? <div className="skeleton list-skel" aria-busy="true" /> : shown.length === 0 && !data.running ? (
-        <p className="muted">{data.matches.length ? `No ${status} matches at ${min} or above. Lower the minimum fit.` : `No ${status} matches.`}</p>
+      ) : !data ? <div className="skeleton list-skel" aria-busy="true" /> : data.matches.length === 0 && !data.running ? (
+        filtered ? (
+          <div className="jf-empty"><p className="muted">No {f.status} matches fit these filters.</p>
+            <button type="button" className="btn" onClick={() => set(filtersFrom(`status=${f.status}&sort=${f.sort}`))}>Clear all filters</button></div>
+        ) : <p className="muted">No {f.status} matches.</p>
       ) : (
-        <ul className="js-cards">
-          {shown.map((m) => <MatchCard key={m.listing.id} m={m} sourceLabel={sources[m.listing.source] || m.listing.source} onAct={(v) => act(m, v)} />)}
+        <ul className="js-cards" aria-busy={busy || undefined}>
+          {data.matches.map((m) => <MatchCard key={m.listing.id} m={m} sourceLabel={sources[m.listing.source] || m.listing.source} onAct={(v) => act(m, v)} />)}
         </ul>
       )}
       {otherSitesRole && <FindOpenings key={current?.id ?? otherSitesRole} initialRole={otherSitesRole} initialLocation={current?.location ?? ""} />}
@@ -355,9 +392,15 @@ export function Matches({ searchId, notice, fallbackRole, onPick, onSaved }: { s
   );
 }
 
-function MatchCard({ m, sourceLabel, onAct }: { m: JobMatch; sourceLabel: string; onAct: (s: MatchStatus) => void }) {
-  const l = m.listing;
-  const where = [l.location, l.remote ? "Remote" : null].filter(Boolean).join(" · ");
+function MatchCard({ m, sourceLabel, onAct }: { m: Match; sourceLabel: string; onAct: (s: MatchStatus) => void }) {
+  const l = m.listing, fx = m.facets;
+  const where = [l.location, l.remote && !fx?.workMode ? "Remote" : null].filter(Boolean).join(" · ");
+  const tags = [
+    fx?.salary && { k: "salary", t: `${moneyRange(fx.salary.min, fx.salary.max, fx.salary.currency)} / yr` },
+    fx?.workMode && { k: "mode", t: WORK_LABEL[fx.workMode] },
+    fx?.seniority && { k: "level", t: SENIORITY_LABEL[fx.seniority] },
+    fx?.jobType && { k: "type", t: JOB_TYPE_LABEL[fx.jobType] },
+  ].filter((x): x is { k: string; t: string } => !!x);
   return (
     <li className="job-card js-card" data-testid="job-match-card" data-status={m.status}>
       <div className="js-card-top">
@@ -365,7 +408,8 @@ function MatchCard({ m, sourceLabel, onAct }: { m: JobMatch; sourceLabel: string
         <div className="job-card-title">
           <strong>{l.title}</strong>
           <span>{l.company}{where && ` · ${where}`}</span>
-          <span className="meta">{[l.salary, l.postedAt ? `Posted ${ago(l.postedAt)}` : null].filter(Boolean).join(" · ")}</span>
+          {tags.length > 0 && <ul className="jf-tags" aria-label="At a glance">{tags.map((x) => <li key={x.k} className="pill" data-kind={x.k}>{x.t}</li>)}</ul>}
+          <span className="meta">{[fx?.salary ? null : l.salary, l.postedAt ? `Posted ${ago(l.postedAt)}` : null].filter(Boolean).join(" · ")}</span>
         </div>
       </div>
       {m.reasons.length > 0 && <ul className="js-reasons">{m.reasons.map((r, i) => <li key={i}>{r}</li>)}</ul>}

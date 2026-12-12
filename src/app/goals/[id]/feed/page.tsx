@@ -16,6 +16,8 @@ import { goalKind, readQuestion } from "@/components/careers";
 import { QuestionCard } from "@/components/question-card";
 import { matchSim, type SimId } from "@/components/sims/logic";
 import { Sim } from "@/components/sims/sims";
+import { InfoTip } from "@/components/info-tip";
+import { PageGuideButton } from "@/components/page-guide";
 
 type Kind = "view" | "like" | "unlike" | "save" | "unsave" | "skip" | "got_it" | "not_yet";
 type Post = (itemId: string, kind: Kind, dwellMs?: number) => void;
@@ -336,6 +338,7 @@ export default function FeedPage() {
           <Link className="icon-btn" href={`/goals/${goalId}`} aria-label="Close and go back to goal"><X size={22} aria-hidden="true" /></Link>
           {filterChip}
           <span className="meta" aria-label={`Card ${current + 1} of ${total}`}>{current + 1} / {total}</span>
+          <PageGuideButton page="feed" />
           <button className="icon-btn" data-testid="feed-refresh" onClick={refresh} aria-label="Refresh feed" title="Refresh feed">
             <RefreshCw size={20} aria-hidden="true" />
           </button>
@@ -661,6 +664,7 @@ function Lesson({ itemId, points, summary, post, memory }: { itemId: string; poi
           <div className="verdict-row" role="group" aria-label="Did this make sense?">
             <button ref={gotItRef} className="btn primary lg" data-testid="got-it-btn" onClick={() => mark("got_it")}>Got it</button>
             <button className="btn lg" data-testid="not-yet-btn" onClick={() => mark("not_yet")}>Not yet</button>
+            <InfoTip tip="feed.verdict" label="Got it and Not yet" />
           </div>
         )}
       </div>

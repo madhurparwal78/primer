@@ -8,6 +8,7 @@ import type { TailorV2 } from "@/components/careers";
 import { PLACEHOLDER, goalKind, learnGoal, readTailor, send } from "@/components/careers";
 import { friendlyError } from "@/components/format";
 import { clean } from "@/components/text";
+import { InfoTip } from "@/components/info-tip";
 
 interface GoalRow { id: string; title: string; kind?: unknown; isJob?: unknown }
 export interface Version { id: string; name: string; goalId: string | null; createdAt: string }
@@ -223,7 +224,7 @@ function TailorView({ jobId, title, r, appId, onSaved, onReset }: {
   return (
     <div className="tailor-result" data-testid="tailor-result">
       <div className="score" data-testid="tailor-score" style={{ "--b": r.scoreBefore, "--a": r.scoreAfter } as React.CSSProperties}>
-        <p className="score-nums"><strong>{r.scoreBefore}</strong><span aria-hidden="true">→</span><strong className="after">{r.scoreAfter}</strong><span className="meta">/ 100 recruiter search match</span></p>
+        <p className="score-nums"><strong>{r.scoreBefore}</strong><span aria-hidden="true">→</span><strong className="after">{r.scoreAfter}</strong><span className="meta">/ 100 recruiter search match</span><InfoTip tip="resume.tailorScore" label="Recruiter search match" /></p>
         <div className="score-bar" role="img" aria-label={`Recruiter search match ${r.scoreBefore} now, up to ${r.scoreAfter} with every suggestion accepted`}>
           <i className="after" /><i className="before" />
         </div>
@@ -250,7 +251,7 @@ function TailorView({ jobId, title, r, appId, onSaved, onReset }: {
 
       {r.gaps.length > 0 && (
         <div>
-          <h3>Gaps to learn, not to claim</h3>
+          <h3>Gaps to learn, not to claim<InfoTip tip="resume.gaps" label="Gaps" /></h3>
           <p className="meta">The job asks for these and your resume does not show them. Primer will not add them; it can help you learn them.</p>
           <ul className="gap-list">
             {r.gaps.map((g) => {

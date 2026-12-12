@@ -7,6 +7,7 @@ import { Check, Cpu, Loader2, PlugZap, TriangleAlert } from "lucide-react";
 import { send } from "@/components/careers";
 import { friendlyError } from "@/components/format";
 import { clean } from "@/components/text";
+import { InfoTip } from "@/components/info-tip";
 
 type Need = "baseUrl" | "apiKey";
 interface Provider { id: string; label: string; ready: boolean; reason: string; models: string[]; needs: Need[]; keySet: boolean; baseUrl: string }
@@ -69,7 +70,7 @@ export function AiEngine({ owner }: { owner: boolean }) {
   const label = (id: string) => e?.available.find((p) => p.id === id)?.label ?? NAMES[id] ?? id;
   return (
     <section className="panel" aria-labelledby="ai-h" data-testid="ai-panel" aria-busy={st.s === "loading"}>
-      <h2 id="ai-h"><Cpu size={18} aria-hidden="true" /> AI engine</h2>
+      <h2 id="ai-h"><Cpu size={18} aria-hidden="true" /> AI engine <InfoTip tip="settings.aiEngine" label="AI engine" /></h2>
       {st.s === "loading" && <div className="skeleton list-skel" />}
       {st.s === "error" && <div className="error-box" role="alert"><p>Could not read the AI engine settings.</p><button type="button" className="btn" onClick={load}>Retry</button></div>}
       {e && !owner && (

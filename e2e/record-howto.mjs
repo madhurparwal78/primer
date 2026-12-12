@@ -109,7 +109,7 @@ if (CLIPS.includes("find-jobs")) {
     await page.goto(`${BASE}/jobs?tab=matches`);
     const pick = page.locator(".js-filters select").first();
     await page.getByTestId("job-match-card").first().waitFor({ timeout: 30_000 });
-    if (await page.getByTestId("job-posted").count() && await pick.getAttribute("data-testid") !== "job-posted") {
+    if (await pick.count()) { // only there when the user has more than one search
       const label = new RegExp(`^${ROLE.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}( \\(|$)`, "i");
       const value = await pick.locator("option").filter({ hasText: label }).first().getAttribute("value");
       if (value) await pick.selectOption(value);
@@ -118,11 +118,16 @@ if (CLIPS.includes("find-jobs")) {
     await page.waitForTimeout(1500);
     await page.getByTestId("job-match-card").first().locator(".js-reasons").hover();
     await page.waitForTimeout(2000);
-    const fit = page.locator(".js-min input[type=range]");
-    await fit.hover();
-    await fit.fill(process.env.MIN_FIT ?? "20");
-    await page.waitForTimeout(1000);
-    await choose(page, page.getByTestId("job-posted"), "7");
+    // Filter chips each open one panel; pick an option, then Escape closes it.
+    const option = async (chip, text) => {
+      await tap(page, page.getByTestId(chip));
+      await page.waitForTimeout(500);
+      await tap(page, page.locator(".jf-panel:popover-open .jf-opt").filter({ hasText: text }));
+      await page.waitForTimeout(1000);
+      await page.keyboard.press("Escape");
+    };
+    await option("job-filter-fit", `${process.env.MIN_FIT ?? "20"} or more`);
+    await option("job-filter-posted", "Past week");
     await page.waitForTimeout(1200);
     await choose(page, page.getByTestId("job-sort"), "newest");
     await page.getByTestId("job-match-card").first().waitFor();

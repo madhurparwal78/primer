@@ -19,6 +19,7 @@ import { when } from "@/components/dashboard";
 import { mockHref } from "@/components/mock-interview";
 import { BlueprintCard } from "@/components/blueprint";
 import { RoadmapCard } from "@/components/roadmap";
+import { PageGuide } from "@/components/page-guide";
 
 interface Progress {
   stage: string; message?: string; done?: number; total?: number;
@@ -430,6 +431,7 @@ export default function GoalPage() {
           )}
         </div>
       </section>
+      <PageGuide page="goal" />
 
       <div className="coach-cta">
         {ready ? (

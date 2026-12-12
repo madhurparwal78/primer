@@ -8,5 +8,6 @@ next-env.d.ts
 # internal build notes (not published)
 SPEC.md
 AGENTS.md
+agent.md
 .playwright-mcp
 .worker.log

@@ -147,9 +147,9 @@ export function yearsRequired(text: string): number | null {
   }
   return best;
 }
-const TITLE_SENIOR = /\b(senior|sr\.?|lead|staff|principal|head|director|vp|architect)\b/i;
-const TITLE_STAFF = /\b(staff|principal|head|director|vp|distinguished)\b/i;
-const TITLE_JUNIOR = /\b(junior|jr\.?|intern(ship)?|graduate|entry[- ]level|trainee|fresher|associate)\b/i;
+export const TITLE_SENIOR = /\b(senior|sr\.?|lead|staff|principal|head|director|vp|architect)\b/i;
+export const TITLE_STAFF = /\b(staff|principal|head|director|vp|distinguished)\b/i;
+export const TITLE_JUNIOR = /\b(junior|jr\.?|intern(ship)?|graduate|entry[- ]level|trainee|fresher|associate)\b/i;
 export type FitProfile = Pick<CareerProfile, "level" | "region"> & { yearsExperience?: number | null };
 
 /** Multiplier (<= 1) and reasons for how well a listing's level and location suit the profile. */

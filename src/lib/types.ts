@@ -355,6 +355,39 @@ export interface JobMatch {
   missing: string[];
   status: JobMatchStatus;
   applicationId: string | null;
+  facets: JobFacets;
+}
+
+/** Facts parsed from a listing on read (src/lib/jobsearch/facets.ts); null = the listing doesn't say. */
+export interface JobFacets {
+  salary: { min: number; max: number; currency: string } | null; // annual, in that currency
+  workMode: "remote" | "hybrid" | "onsite" | null;
+  seniority: "entry" | "mid" | "senior" | "lead" | null;
+  yearsAsked: number | null;
+  jobType: "full_time" | "part_time" | "contract" | "internship" | null;
+}
+export type WorkMode = NonNullable<JobFacets["workMode"]>;
+export type Seniority = NonNullable<JobFacets["seniority"]>;
+export type YearsBucket = "0-2" | "3-5" | "6+";
+/** Facets whose missing values can be kept with ?unknown=. */
+export type UnknownFacet = "salary" | "workMode" | "seniority" | "years";
+
+/** GET /api/job-searches/[id]/results */
+export interface ResultsResponse {
+  matches: JobMatch[];
+  running: boolean;
+  undated: number;
+  total: number;  // status + posted filters only
+  shown: number;  // after every filter, before the 300 cap
+  hidden: Record<UnknownFacet | "otherCurrency", number>;
+  facets: {
+    workMode: Record<WorkMode | "unknown", number>;
+    seniority: Record<Seniority | "unknown", number>;
+    years: Record<YearsBucket | "unknown", number>;
+    currency: Record<string, number>;
+    salaryRange: Record<string, [number, number]>;
+  };
+  currency: string;
 }
 
 export interface JobSourceInfo {
