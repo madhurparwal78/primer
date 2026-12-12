@@ -15,6 +15,8 @@ export const INVITE_REQUIRED = "That invite code isn't right. Check it, or leave
 const invited = new Set<string>();
 const validInvite = (code: string) => !!config.INVITE_CODE && sameSecret(code.trim().toLowerCase(), config.INVITE_CODE.trim().toLowerCase());
 
+export const googleEnabled = () => !!(config.GOOGLE_CLIENT_ID && config.GOOGLE_CLIENT_SECRET);
+
 /** Hosts the auth cookies/redirects may be issued for: PUBLIC_URL, localhost, and quick tunnels when no PUBLIC_URL is set. */
 function allowedHosts(): string[] {
   const pub = config.PUBLIC_URL ? new URL(config.PUBLIC_URL).host : null;
@@ -65,6 +67,11 @@ function build() {
     baseURL: { allowedHosts: allowedHosts(), fallback: config.PUBLIC_URL ?? "http://localhost:3000" },
     trustedOrigins: ["http://localhost:3000", ...(config.PUBLIC_URL ? [new URL(config.PUBLIC_URL).origin] : [])],
     emailAndPassword: { enabled: true, minPasswordLength: 10 },
+    // Google sign-in when configured (redirect URI: <PUBLIC_URL>/api/auth/callback/google). A Google signup goes through
+    // onUserCreated like any other: unverified when INVITE_CODE is set (it can enter the code later), owner by OWNER_EMAIL.
+    ...(googleEnabled() ? { socialProviders: { google: { clientId: config.GOOGLE_CLIENT_ID!, clientSecret: config.GOOGLE_CLIENT_SECRET!, prompt: "select_account" as const } } } : {}),
+    // An existing email/password account can also sign in with Google for the same (Google-verified) address.
+    account: { accountLinking: { enabled: true, trustedProviders: ["google"] } },
     session: { expiresIn: 60 * 60 * 24 * 30, updateAge: 60 * 60 * 24 },
     // Built-in limiter (sign-in/up have stricter defaults). Memory store: one app process.
     rateLimit: { enabled: process.env.NODE_ENV !== "test", window: 60, max: 60 },

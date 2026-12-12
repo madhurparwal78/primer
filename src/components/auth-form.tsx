@@ -33,20 +33,39 @@ const MESSAGES: Record<string, string> = {
   PASSWORD_TOO_LONG: "That password is too long. Use 128 characters or fewer.",
 };
 
-/** `invite`: the server has INVITE_CODE set, so signup offers the (optional) code field (otherwise it is not shown). */
-export function AuthForm({ mode, invite: inviteRequired = false }: { mode: "login" | "signup"; invite?: boolean }) {
+/**
+ * `invite`: the server has INVITE_CODE set, so signup offers the (optional) code field (otherwise it is not shown).
+ * `google`: the server has Google keys, so "Continue with Google" is offered.
+ */
+export function AuthForm({ mode, invite: inviteRequired = false, google = false }: { mode: "login" | "signup"; invite?: boolean; google?: boolean }) {
   const signup = mode === "signup";
-  const next = safeNext(useSearchParams().get("next"));
+  const params = useSearchParams();
+  const next = safeNext(params.get("next"));
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [invite, setInvite] = useState("");
   const [show, setShow] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState(params.get("google") === "failed" ? "Google sign-in didn't finish. Try again, or use your email." : "");
   const inviteRef = useRef<HTMLInputElement>(null);
   const hint = strength(password);
   const q = next !== "/" ? `?next=${encodeURIComponent(next)}` : "";
+
+  async function withGoogle() {
+    setError("");
+    setBusy(true);
+    try {
+      const r = await fetch("/api/auth/sign-in/social", { method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ provider: "google", callbackURL: next, errorCallbackURL: `/${mode}?google=failed` }) });
+      const d = (await r.json().catch(() => ({}))) as { url?: string };
+      if (!r.ok || !d.url) throw new Error();
+      location.assign(d.url);
+    } catch {
+      setBusy(false);
+      setError("Couldn't reach Google. Try again, or use your email.");
+    }
+  }
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -83,6 +102,14 @@ export function AuthForm({ mode, invite: inviteRequired = false }: { mode: "logi
       <h1 className="page-title">{signup ? "Create your account" : "Sign in"}</h1>
       <p className="muted">{signup ? "Your goals and progress are saved to your account." : "Pick up your goals where you left off."}</p>
 
+      {google && (
+        <>
+          <button type="button" className="btn lg auth-google" onClick={withGoogle} disabled={busy} data-testid="auth-google">
+            <GoogleMark /> Continue with Google
+          </button>
+          <p className="auth-or"><span>or with email</span></p>
+        </>
+      )}
       <form className="panel auth-form" onSubmit={submit} aria-describedby={error ? "auth-error" : undefined}>
         {signup && (
           <label className="field">
@@ -133,5 +160,17 @@ export function AuthForm({ mode, invite: inviteRequired = false }: { mode: "logi
         <Link href={`${signup ? "/login" : "/signup"}${q}`}>{signup ? "Sign in" : "Create an account"}</Link>
       </p>
     </div>
+  );
+}
+
+/** Google's "G" (brand colours, per Google's sign-in branding guidelines). */
+function GoogleMark() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true">
+      <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" />
+      <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z" />
+      <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" />
+      <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
+    </svg>
   );
 }
