@@ -2,6 +2,13 @@
 # Deterministic pre-push gate; CI (.github/workflows/ci.yml) runs the same checks plus the build against Postgres.
 # Skip once with: git push --no-verify
 set -e
+# Secret scan of the commits being pushed (not yet on any remote); CI runs gitleaks too.
+if command -v gitleaks >/dev/null; then
+  echo "pre-push: secret scan"
+  gitleaks git --no-banner --redact --log-opts="--branches --not --remotes" .
+else
+  echo "pre-push: gitleaks not installed (brew install gitleaks), skipping secret scan; CI will run it"
+fi
 echo "pre-push: typecheck"
 npm run typecheck
 # Every vitest run needs the test Postgres (test/global-setup.ts); skip tests instead of blocking the push when it's down.
