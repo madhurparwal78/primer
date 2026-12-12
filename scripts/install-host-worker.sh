@@ -8,5 +8,6 @@ for c in claude codex; do p="$(command -v $c || true)"; [ -n "$p" ] && PATHDIRS=
 DEST="$HOME/Library/LaunchAgents/com.primer.worker.plist"
 sed -e "s#__DIR__#$DIR#g" -e "s#__NPM__#$NPM#g" -e "s#__PATHDIRS__#$PATHDIRS#g" "$DIR/scripts/com.primer.worker.plist.template" > "$DEST"
 launchctl bootout "gui/$(id -u)/com.primer.worker" 2>/dev/null || true
-launchctl bootstrap "gui/$(id -u)" "$DEST"
+# bootstrap fails (error 5) outside the GUI login session, e.g. from an agent shell; load -w works there.
+launchctl bootstrap "gui/$(id -u)" "$DEST" 2>/dev/null || launchctl load -w "$DEST"
 echo "Installed $DEST; logs: $DIR/.worker.log"
