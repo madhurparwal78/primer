@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, writeFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -13,7 +13,9 @@ const script = (name: string, body: string) => {
   writeFileSync(path.join(bin, name), `#!/bin/sh\ncat > "${bin}/${name}.stdin.$$"\necho "$@" > "${bin}/${name}.args.$$"\n${body}\n`);
   chmodSync(path.join(bin, name), 0o755);
 };
-const calls = (name: string) => readdirSync(bin).filter((f) => f.startsWith(`${name}.stdin.`));
+// Oldest first by write time: the files are named by PID, and "9999" sorts after "10000" as text.
+const calls = (name: string) => readdirSync(bin).filter((f) => f.startsWith(`${name}.stdin.`))
+  .sort((a, b) => statSync(path.join(bin, a)).mtimeMs - statSync(path.join(bin, b)).mtimeMs);
 const saved = { PATH: process.env.PATH, LLM_PROVIDER: process.env.LLM_PROVIDER };
 afterEach(() => Object.assign(process.env, saved));
 
