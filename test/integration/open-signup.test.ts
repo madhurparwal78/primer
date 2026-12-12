@@ -142,7 +142,7 @@ describe("open signup: invite code → owner's AI, none → bring your own", () 
       expect(await aiBlock(S.id)).toBeNull();
       await deleteMine(send(S.cookie, "DELETE"));
     } finally {
-      delete process.env.AI_WHEN_ACTIVE;
+      process.env.AI_WHEN_ACTIVE = "";
       await q(`DELETE FROM worker_heartbeats`);
     }
     expect(parseIdle('    | |   "HIDIdleTime" = 2378031875\n')).toBeCloseTo(2.378, 2);
