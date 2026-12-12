@@ -4,9 +4,9 @@ A self-hosted job-search companion. Primer finds openings that fit your resume, 
 
 ## How to use
 
-[![Watch the 3-minute walkthrough of Primer](docs/media/walkthrough.png)](docs/media/walkthrough.mp4)
+[![Watch the 3-minute walkthrough of Primer](docs/media/walkthrough.png)](https://madhurparwal78.github.io/primer/media/walkthrough.mp4)
 
-**[Watch the walkthrough](docs/media/walkthrough.mp4)** (3:26): 0:03 Start here · 0:16 Find jobs · 0:44 Track and apply · 0:55 Tailor your resume · 1:13 Profiles · 1:34 Trends · 1:42 Stories · 1:53 Interview prep · 2:27 Learn · 2:55 Board · 3:10 Settings
+**[Watch the walkthrough](https://madhurparwal78.github.io/primer/media/walkthrough.mp4)** (3:26): 0:03 Start here · 0:16 Find jobs · 0:44 Track and apply · 0:55 Tailor your resume · 1:13 Profiles · 1:34 Trends · 1:42 Stories · 1:53 Interview prep · 2:27 Learn · 2:55 Board · 3:10 Settings
 
 **Start here:** upload your resume on **Resume** and set your target role in **Settings**. Everything below works from them. Every page has a **How to use this page** guide, and the ⓘ buttons explain each control.
 
