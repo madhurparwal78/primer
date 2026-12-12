@@ -1,7 +1,7 @@
 import type { z } from "zod";
 import { q } from "@/lib/db";
 import { currentUser, type SessionUser } from "@/lib/session";
-import { OwnAiRequired } from "@/lib/ai-settings";
+import { AiPaused, OwnAiRequired } from "@/lib/ai-settings";
 
 /**
  * API errors are for learners: {error: one plain sentence, code: stable snake_case for the UI}. Technical detail
@@ -43,6 +43,7 @@ export function route<A extends unknown[]>(fn: (...args: A) => Promise<Response>
     } catch (e) {
       // An unverified user without their own engine asked for AI work (jobs, research, deep dives check it).
       if (e instanceof OwnAiRequired) return apiError("own_ai_required", 403, e.message);
+      if (e instanceof AiPaused) return apiError("ai_paused", 503, e.message);
       console.error("[api]", e);
       return apiError("server_error", 500);
     }

@@ -44,6 +44,9 @@ const Env = z.object({
   ADZUNA_APP_ID: opt,                                       // Adzuna job search API; both empty = source disabled
   ADZUNA_APP_KEY: opt,
   ENABLE_JOBSPY: z.string().optional().transform((v) => v?.trim().toLowerCase() === "true"), // owner-only scraper sidecar
+  // The owner's engine only while the owner is at the computer the worker runs on (macOS idle time); else AI is paused.
+  AI_WHEN_ACTIVE: z.string().optional().transform((v) => v?.trim().toLowerCase() === "true"),
+  AI_IDLE_MINUTES: z.coerce.number().positive().default(15),
   JOBSPY_URL: opt,                                          // e.g. http://jobspy:8000 (worker only, docker profile 'jobs')
   JOB_SEARCH_DAILY_CAP: z.coerce.number().int().default(30), // job search runs per user per 24h (no LLM)
   QUESTION_GEN_DAILY_CAP: z.coerce.number().int().default(5), // MCQ top-ups per user per 24h (1 LLM call each)

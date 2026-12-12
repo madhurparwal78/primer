@@ -1,5 +1,5 @@
 import { config } from "@/lib/config";
-import { canUseAi, OWN_AI_REQUIRED } from "@/lib/ai-settings";
+import { aiBlock, aiRefusal } from "@/lib/ai-settings";
 import { q, pool } from "@/lib/db";
 import { ITEM_COLS, getFeed } from "@/lib/feed";
 import { clip, jaccard, lexicalMatch, publisherLabel, terms } from "@/lib/rag";
@@ -18,7 +18,7 @@ export const DEEPDIVE_FAILED = "Couldn't write this article right now. Try again
 export type DeepDiveStatus = "none" | "queued" | "running" | "ready" | "failed";
 
 /** POST: idempotent (queued/running/ready are returned as-is; failed may be retried), DEEPDIVE_DAILY_CAP new articles per user per 24h. */
-export async function requestDeepDive(itemId: string, userId: string): Promise<{ status: DeepDiveStatus } | { error: string; code: string; status: 403 | 404 | 429 }> {
+export async function requestDeepDive(itemId: string, userId: string): Promise<{ status: DeepDiveStatus } | { error: string; code: string; status: 403 | 404 | 429 | 503 }> {
   const client = await pool.connect();
   let enqueue = false;
   let status: DeepDiveStatus;
@@ -35,9 +35,10 @@ export async function requestDeepDive(itemId: string, userId: string): Promise<{
       // Pre-generation queued it at low priority: re-send at on-demand priority (the job claim makes the duplicate a no-op).
       enqueue = row.status === "queued" && row.pregen;
     } else {
-      if (!(await canUseAi(userId))) { // a new article runs on the requester's engine (deepdives.ai_user)
+      const blocked = await aiBlock(userId); // a new article runs on the requester's engine (deepdives.ai_user)
+      if (blocked) {
         await client.query("ROLLBACK");
-        return { error: OWN_AI_REQUIRED, code: "own_ai_required", status: 403 };
+        return aiRefusal(blocked);
       }
       const { n } = (await client.query<{ n: number }>(
         `SELECT count(*)::int AS n FROM deepdive_requests WHERE user_id = $1 AND created_at > now() - interval '24 hours'`, [userId],

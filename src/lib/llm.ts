@@ -7,7 +7,7 @@ import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { createOllama } from "ollama-ai-provider-v2";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { z } from "zod";
-import { currentAi, type Ai } from "./ai-settings";
+import { assertOwnerActive, currentAi, type Ai } from "./ai-settings";
 import { cliObject, cliText, isCliProvider } from "./cli-llm";
 import type { LlmUsage } from "./types";
 
@@ -338,6 +338,7 @@ export type LlmCall = <T>(schema: z.ZodType<T>, task: LlmTask, prompt: string) =
 
 export async function llmObject<T>(schema: z.ZodType<T>, task: LlmTask, system: string, prompt: string): Promise<{ output: T; usage: LlmUsage }> {
   const ai = await currentAi();
+  await assertOwnerActive(ai); // AI_WHEN_ACTIVE: no calls on the owner's engine while they are away
   return oneAtATime(ai, async () => {
     if (isCliProvider(ai.provider)) return cliObject(schema, system, prompt, ai);
     if (ai.provider === "ollama") {
@@ -354,6 +355,7 @@ export async function llmText(task: LlmTask, system: string, messages: ModelMess
   // qwen3 on Ollama "thinks" inline in plain-text mode even with think:false (~18k chars, ~4 min, stray code fences,
   // then a literal </think>). Its documented soft switch "/no_think" on the last user turn turns that off.
   const ai = await currentAi();
+  await assertOwnerActive(ai); // AI_WHEN_ACTIVE: no calls on the owner's engine while they are away
   const noThink = ai.provider === "ollama" && /qwen3/i.test(ai.model);
   const last = messages.at(-1);
   const msgs = noThink && last?.role === "user" && typeof last.content === "string"
