@@ -1,5 +1,5 @@
 import { q } from "@/lib/db";
-import { REL, mmr, quizProblems, topicFits } from "@/lib/rag";
+import { REL, goalWideStems, mmr, quizProblems, toolNamed, topicFits } from "@/lib/rag";
 import { QUESTION_COLS } from "@/lib/interview";
 import { savedSql } from "@/lib/board";
 import { stripBreadcrumb } from "@/lib/connectors/curated";
@@ -66,15 +66,27 @@ export const descriptionWords = (text: string | null, title: string) => {
 };
 export const RESOURCE_MIN_WORDS = 8;
 
+// Text that says nothing about the subject: scraped site chrome ("Skip to the main content", menus) and descriptions of
+// where a link sits in a list rather than what it teaches ("listed under cloud resources", "in a section with additional
+// subject details", "a collection of resources").
+const BOILERPLATE = /^\s*(?:skip to\b|start here\b|sign (?:in|up)\b|log ?in\b|menu\b|cookies?\b|accept\b|javascript)|[▼▲►◄]/i;
+const LIST_META = /\b(?:listed (?:under|in)|in (?:a|the) [\w\s-]{0,40}section|section (?:of|on|with)|additional subject details|(?:a|an) (?:collection|list) of [\w\s-]{0,40}(?:resources|links)|(?:a|an) (?:[\w-]+ ){0,3}resource(?:s)? (?:on|for|about|listed))\b/i;
+// A bare section heading as a card title says nothing on its own.
+const GENERIC_TITLE = /^(?:overview|introduction|resources?|links?|solutions?|interviews?|notes|references?|documentation|misc(?:ellaneous)?|other|more|home|index|readme|general|start here)$/i;
+export const said = (s: string | null) => (s && !BOILERPLATE.test(s) && !LIST_META.test(s) ? s : null);
+
 /**
- * A card with no learning content. Resource: fewer than 8 description words (about or summary, see descriptionWords),
- * whatever its other fields. Others: no about/learn/key points and a summary that is empty or just repeats the title. Pure.
+ * A card with no learning content. Resource: a generic title, or fewer than 8 description words (about or summary, see
+ * descriptionWords) once site chrome and list-position text are discounted. Others: no about/learn/key points and a
+ * summary that is empty, site chrome or just repeats the title. Pure.
  */
 export const isStub = (c: Pick<FeedCandidate, "title" | "summary" | "about" | "learn" | "keyPoints"> & { type?: string }) => {
-  if (c.type === "resource") return Math.max(descriptionWords(c.about, c.title), descriptionWords(c.summary, c.title)) < RESOURCE_MIN_WORDS;
-  const summary = (c.summary ?? "").replace(/^curated list:?/i, "").replace(/[\s…:.\-–—]+/g, " ").trim().toLowerCase();
+  if (c.type === "resource") {
+    return GENERIC_TITLE.test(c.title.trim()) || Math.max(descriptionWords(said(c.about), c.title), descriptionWords(said(c.summary), c.title)) < RESOURCE_MIN_WORDS;
+  }
+  const summary = (said(c.summary) ?? "").replace(/^curated list:?/i, "").replace(/[\s…:.\-–—]+/g, " ").trim().toLowerCase();
   const title = c.title.replace(/[\s…:.\-–—]+/g, " ").trim().toLowerCase();
-  return !c.about && !c.learn && !(c.keyPoints?.length) && (summary.split(" ").filter(Boolean).length < 4 || summary === title);
+  return !said(c.about) && !c.learn && !(c.keyPoints?.length) && (summary.split(" ").filter(Boolean).length < 4 || summary === title);
 };
 
 const DAY_MS = 86_400_000;
@@ -397,15 +409,18 @@ export async function getFeed(goalId: string, rng = Math.random, filter: FeedFil
   // Items linked before the role/topic gates existed: off-role specialisations, items that fail their topic's gate
   // (homonyms, generic-word matches) and stub cards with nothing to learn never show.
   const topicOf = new Map((goal?.topics ?? []).map((t) => [t.name, t]));
+  const goalWide = goalWideStems(goal?.topics ?? []);
+  const goalText = `${goal?.title ?? ""}\n${goal?.context ?? ""}\n${(goal?.topics ?? []).map((t) => `${t.name} ${t.phrases.join(" ")}`).join("\n")}`;
   const cands = rows.filter((c) => {
     if (hiring && goal.context && offRole(c.title, { title: goal.title, job: goal.context })) return false;
+    if (c.curated && !toolNamed(c.source, c.title, goalText, [c.about, c.learn, c.summary].filter(Boolean).join("\n"))) return false; // a tool the goal never names
     const t = c.topic === null ? undefined : topicOf.get(c.topic);
     // A curated list card's heading path (its stored topic) still counts for the topic gate; it is no longer in the summary.
-    if (t && !topicFits(t, `${c.summary ?? ""} ${c.about ?? ""} ${c.listPath ?? ""}`, c.title)) return false;
+    if (t && !topicFits(t, `${c.summary ?? ""} ${c.about ?? ""} ${c.listPath ?? ""}`, c.title, goalWide)) return false;
     return !isStub(c);
   }).map(({ emb, listPath: _path, ...c }) => {
     if (emb) embeddings.set(c.id, JSON.parse(emb));
-    return c;
+    return { ...c, about: said(c.about) }; // a filler one-liner ("listed under…") gives way to the summary on the card
   });
   const affinity = Object.fromEntries(aff.map((a) => [a.type, 0.5 + 0.5 * Math.tanh(a.s / 5)]));
   const mastery = Object.fromEntries(stats.map((s) => [s.topic, masteryOf(s)]));

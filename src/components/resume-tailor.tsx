@@ -24,7 +24,9 @@ const isSafe = (b: TailorResult["bullets"][number]) => {
   return [...digits(b.after)].every((d) => had.has(d)) && b.after.length <= b.before.length * 1.6 + 20;
 };
 
-export function ResumeTailor({ beforeStart, onOpen, onPrint, preselectGoal, appId }: {
+/** `hasResume`: tailoring rewrites the user's own resume, so without one it explains that and offers learning instead. */
+export function ResumeTailor({ beforeStart, onOpen, onPrint, preselectGoal, appId, hasResume = true }: {
+  hasResume?: boolean;
   beforeStart: () => Promise<void>;
   onOpen: (v: Version) => void;
   onPrint: (v: Version) => void;
@@ -36,6 +38,16 @@ export function ResumeTailor({ beforeStart, onOpen, onPrint, preselectGoal, appI
   const [jd, setJd] = useState("");
   const [phase, setPhase] = useState<Phase>({ s: "idle" });
   const [startErr, setStartErr] = useState("");
+  const [learning, setLearning] = useState(false);
+  // No resume needed: the pasted job becomes a learning goal (its skills, then interview questions).
+  async function learnJob() {
+    setStartErr("");
+    setLearning(true);
+    const { ok, data } = await send<{ id?: string }>("/api/goals/from-job", "POST", { jobText: jd.trim() });
+    if (ok && data.id) { location.assign(`/goals/${data.id}`); return; }
+    setLearning(false);
+    setStartErr(friendlyError(data.error, "Could not make a learning goal from that job. Try again."));
+  }
   const [versions, setVersions] = useState<Version[] | null>(null);
 
   const loadVersions = useCallback(() => {
@@ -107,6 +119,13 @@ export function ResumeTailor({ beforeStart, onOpen, onPrint, preselectGoal, appI
     <section className="panel tailor no-print" aria-labelledby="tailor-h">
       <div className="panel-head"><h2 id="tailor-h">Tailor to a job</h2></div>
       <p className="tailor-promise">Primer only rewords what your resume already says. It never adds experience.</p>
+      {!hasResume && (
+        <p className="notice" role="note" data-testid="tailor-needs-resume">
+          <strong>Add your resume first.</strong> Tailoring rewrites your own resume for a job, so upload or paste it above
+          (or start from scratch). No resume yet? Paste the job below and press <strong>Learn what this job needs</strong>:
+          Primer builds a learning feed from the job&apos;s skills and its likely interview questions.
+        </p>
+      )}
 
       {(phase.s === "idle" || phase.s === "failed") && (
         <form className="tailor-form" onSubmit={start}>
@@ -124,8 +143,14 @@ export function ResumeTailor({ beforeStart, onOpen, onPrint, preselectGoal, appI
             </label>
           )}
           <div className="row">
-            <button type="submit" className="btn primary" data-testid="tailor-start" disabled={goals === null}>Tailor my resume</button>
-            <span className="meta">Uses your saved resume. Nothing changes until you save a version.</span>
+            <button type="submit" className="btn primary" data-testid="tailor-start" disabled={goals === null || !hasResume}>Tailor my resume</button>
+            {source === "paste" && (
+              <button type="button" className="btn" data-testid="tailor-learn" disabled={learning || jd.trim().length < 50} onClick={learnJob}
+                title={jd.trim().length < 50 ? "Paste the job description first (at least 50 characters)" : undefined}>
+                {learning ? "Making your feed…" : "Learn what this job needs"}
+              </button>
+            )}
+            <span className="meta">{hasResume ? "Uses your saved resume. Nothing changes until you save a version." : "Tailoring needs your resume; learning doesn't."}</span>
           </div>
           {(startErr || phase.s === "failed") && <p className="error" role="alert">{startErr || (phase.s === "failed" ? phase.msg : "")}</p>}
         </form>

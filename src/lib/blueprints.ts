@@ -309,3 +309,19 @@ export function blueprintPlanText(b: InterviewBlueprint): string {
     `Plan interview-first: build the topics from these rounds' prep topics, most important rounds first, merged with the ` +
     `skills the job requires (name a topic after the job's own technology when the job names one).`;
 }
+
+/**
+ * The role a goal prepares for. A pasted job decides it when it names a known role family (a backend engineer preparing
+ * for a data-analyst job gets the analyst's rounds, not system design); the saved profile fills in what the job doesn't
+ * say (level, region) and decides alone when there is no job. Pure.
+ */
+export function goalProfile(
+  goal: { context: string | null; resume_text?: string | null; title: string; level: "beginner" | "intermediate" | "advanced" },
+  saved: Pick<CareerProfile, "roleFamily" | "level" | "region" | "roleTitle"> | null,
+): Pick<CareerProfile, "roleFamily" | "level" | "region"> & { roleTitle?: string } {
+  const job = goal.context ? inferProfile(goal.context, goal.level) : null;
+  if (!job || job.roleFamily === "other") return saved ?? inferProfile(goal.context ?? goal.resume_text ?? goal.title, goal.level);
+  const title = goal.context!.split("\n").map((l) => l.trim()).find(Boolean) ?? "";
+  const levelInJob = LEVEL_RE.some(([, re]) => re.test(title));
+  return { ...job, level: levelInJob || !saved ? job.level : saved.level, region: saved?.region ?? job.region };
+}

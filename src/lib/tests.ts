@@ -2,7 +2,7 @@ import { z } from "zod";
 import { pool, q } from "@/lib/db";
 import { masteryOf, topicActivity } from "@/lib/feed";
 import { generateAptitude } from "@/lib/aptitude";
-import { getBlueprint, inferProfile } from "@/lib/blueprints";
+import { getBlueprint, goalProfile } from "@/lib/blueprints";
 import { getProfile } from "@/lib/profile";
 import type { SelfRating, TestAttempt, TestAttemptSummary, TestKind, TestQuestion } from "@/lib/types";
 
@@ -107,7 +107,7 @@ async function aptitudePool(userId: string, goal: { kind: string; title: string;
   if (kind === "interview") return [];
   if (kind !== "aptitude") {
     if (goal.kind === "learn") return [];
-    const p = (await getProfile(userId)) ?? inferProfile(goal.context ?? goal.resume_text ?? goal.title, goal.level);
+    const p = goalProfile(goal, await getProfile(userId));
     if (!getBlueprint(p.roleFamily, p.level, p.region).rounds.some((r) => r.id === "aptitude")) return [];
   }
   const seed = Math.floor(rng() * 2 ** 31);

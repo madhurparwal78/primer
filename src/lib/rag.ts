@@ -73,15 +73,53 @@ const SUPERVISED = /(?<!semi-|self-|weakly )\bsupervised\b/;
 const UNSUPERVISED = /\bunsupervised\b/;
 
 /**
+ * A topic's concepts as key-word sets: name parts split on and/or/&/,/slash/colon, and each search phrase minus the
+ * goal-wide words (they don't tell this goal's topics apart: "python" in every phrase of a Python job's plan).
+ */
+export function conceptStems(topic: Pick<StoredTopic, "name" | "phrases">, goalWide: Set<string> = new Set()): Set<string>[] {
+  const names = topic.name.split(/\s+(?:and|or|&|vs\.?|versus)\s+|[,/:;()]/i).map((p) => stems(p));
+  const phrases = topic.phrases.map((p) => new Set([...stems(p)].filter((w) => !goalWide.has(w))));
+  return [...names, ...phrases].filter((c) => c.size > 0);
+}
+
+/** Key words in at least half of a goal's topics (3+ topics): goal-wide, so no evidence for any one topic. */
+export function goalWideStems(topics: Pick<StoredTopic, "name" | "phrases">[]): Set<string> {
+  if (topics.length < 3) return new Set();
+  const n = new Map<string, number>();
+  for (const t of topics) for (const w of stems(`${t.name} ${t.phrases.join(" ")}`)) n.set(w, (n.get(w) ?? 0) + 1);
+  return new Set([...n].filter(([, c]) => c >= Math.ceil(topics.length / 2)).map(([w]) => w));
+}
+
+// Curated lists that catalogue tools and services, not lessons: an entry is a card only when the learner's goal names
+// that tool (the job asks for FastAPI → the fastapi entry), never as filler for a broad topic.
+const TOOL_DIRECTORIES = /^github:(?:vinta\/awesome-python|ripienaar\/free-for-dev|trimstray\/the-book-of-secret-knowledge|Shubhamsaboo\/awesome-llm-apps)\b/i;
+// A curated entry that presents itself as a product ("Explore cuDF as a data analysis tool", "A library providing…")
+// is a tool, whatever list it came from; lessons, books and courses don't read like this.
+const TOOL_BLURB = /\bas an? [\w\s.-]{0,40}\b(?:tool|library|framework|package|platform|service|app)\b|^\s*(?:an? )?(?:[\w.+-]+ ){0,4}(?:library|tool|framework|package|toolkit|sdk|platform|service|app)\b(?:\s+(?:for|that|to|providing|which)\b|[.,])/i;
+/**
+ * False for a tool the goal text (title, job description, topics) doesn't name: an entry of a tool directory, or a
+ * curated entry whose blurb (about / learn / summary) presents it as a tool. Pure.
+ */
+export function toolNamed(source: string | null | undefined, title: string, goalText: string, blurb = ""): boolean {
+  if (!TOOL_DIRECTORIES.test(source ?? "") && !blurb.split("\n").some((b) => TOOL_BLURB.test(b))) return true;
+  const name = title.trim();
+  if (name.length < 2) return false;
+  return new RegExp(`(?<![\\p{L}\\p{N}])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}])`, "iu").test(goalText);
+}
+
+/**
  * Per-topic relevance gate on an item's text (title first): it must share a term of the topic's name, phrases or
  * objectives (generic words like "interview"/"questions" never count, plurals match), pass homonym disambiguation for
  * the topic name, and not be about the contrasting topic (supervised examples under "Unsupervised learning"). Pure.
  */
-export function topicFits(topic: Pick<StoredTopic, "name" | "phrases"> & { objectives?: string[] }, text: string, title = ""): boolean {
+export function topicFits(topic: Pick<StoredTopic, "name" | "phrases"> & { objectives?: string[] }, text: string, title = "", goalWide?: Set<string>): boolean {
   const core = stems(topic.name);
   const item = stems(`${title} ${text}`);
-  const need = stems(`${topic.name} ${topic.phrases.join(" ")} ${(topic.objectives ?? []).join(" ")}`);
-  if (need.size && ![...need].some((w) => item.has(w))) return false;
+  // The item must carry at least half the key words of one of the topic's concepts: a part of its name ("Data
+  // structures and algorithms" → "data structures" | "algorithms") or one of its search phrases. Objectives don't count,
+  // and one stray shared word isn't enough: "Python" in an objective let any Python repo into "Data structures".
+  const concepts = conceptStems(topic, goalWide);
+  if (concepts.length && !concepts.some((c) => [...c].filter((w) => item.has(w)).length >= Math.ceil(c.size / 2))) return false;
   const ctxText = `${topic.name} ${topic.phrases.join(" ")} ${(topic.objectives ?? []).join(" ")}`;
   const all = `${title} ${text}`;
   for (const h of HOMONYMS) {

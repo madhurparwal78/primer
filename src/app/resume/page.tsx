@@ -320,6 +320,13 @@ export default function ResumePage() {
           One plain, single-column resume that hiring systems can read. It saves as you type, and the checks
           below show what a parser and a skimming recruiter see.
         </p>
+        {loaded === "ok" && (
+          <ol className="resume-steps no-print" aria-label="How this page works" data-testid="resume-steps">
+            <li data-done={hasContent(r) || undefined}><strong>Add your resume</strong><span>{hasContent(r) ? "Done. Edit it below; it saves as you type." : "Upload, paste or type it. Everything else uses it."}</span></li>
+            <li data-done={hasContent(r) || undefined}><strong>Read the checks</strong><span>{hasContent(r) ? "What a parser and a recruiter see, and what to fix." : "They run once your resume is in."}</span></li>
+            <li><strong>Tailor it to a job</strong><span>{hasContent(r) ? "Pick or paste a job; accept the rewrites you want." : "Needs your resume. Only have a job? Learn what it needs instead."}</span></li>
+          </ol>
+        )}
         <PageGuide page="resume" />
       </div>
 
@@ -356,7 +363,7 @@ export default function ResumePage() {
       )}
 
       {loaded === "ok" && !review && (
-        <ResumeTailor preselectGoal={params.goal} appId={params.app}
+        <ResumeTailor preselectGoal={params.goal} appId={params.app} hasResume={hasContent(r)}
           beforeStart={async () => { if (status === "dirty" || status === "error") await save(r); }}
           onOpen={(v) => openVersion(v)} onPrint={(v) => openVersion(v, true)} />
       )}
@@ -489,7 +496,8 @@ export default function ResumePage() {
             <div className="resume-toolbar no-print">
               <span className="save-status" data-state={status} data-testid="resume-save-status" role="status">{review ? "Imported, not saved yet" : statusText}</span>
               {status === "error" && <button type="button" className="btn" onClick={() => save(r)}>Retry</button>}
-              <button type="button" className="btn primary" data-testid="resume-print" onClick={() => window.print()}><Download size={16} aria-hidden="true" /> {viewing ? "Download this version" : "Download PDF"}</button>
+              <button type="button" className="btn primary" data-testid="resume-print" onClick={() => window.print()} disabled={!hasContent(r)}
+                title={hasContent(r) ? undefined : "Add your resume first"}><Download size={16} aria-hidden="true" /> {viewing ? "Download this version" : "Download PDF"}</button>
             </div>
             <span id="resume-preview-top" />
             {viewErr && <p className="error no-print" role="alert">{viewErr}</p>}
