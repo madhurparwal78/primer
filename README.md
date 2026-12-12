@@ -4,35 +4,22 @@ A self-hosted job-search companion. Primer finds openings that fit your resume, 
 
 ## How to use
 
-**Start here:** upload your resume on **Resume** and set your target role in **Settings**. Everything below works from them.
+[![Watch the 3-minute walkthrough of Primer](docs/media/walkthrough.png)](docs/media/walkthrough.mp4)
 
-**1. Find jobs that fit.** Jobs opens on Search. Enter a role (and optionally a location) and press Run now. Each match gets a fit score, the reasons for it and the skills you're missing. Filter by posting date, sort by newest, and save the ones you want. ([MP4](docs/media/find-jobs.mp4))
+**[Watch the walkthrough](docs/media/walkthrough.mp4)** (3:26): 0:03 Start here · 0:16 Find jobs · 0:44 Track and apply · 0:55 Tailor your resume · 1:13 Profiles · 1:34 Trends · 1:42 Stories · 1:53 Interview prep · 2:27 Learn · 2:55 Board · 3:10 Settings
 
-![Searching jobs, filtering by posting date, saving a match](docs/media/find-jobs.gif)
+**Start here:** upload your resume on **Resume** and set your target role in **Settings**. Everything below works from them. Every page has a **How to use this page** guide, and the ⓘ buttons explain each control.
 
-**2. Track and apply.** Saved jobs land in the Tracker. Open a job's details and timeline, then press Prepare application to get a cover letter, answers to likely screening questions and a tailored resume copy, written from your resume and the listing only. Find openings runs a new in-app search for that job's role. ([MP4](docs/media/track-and-apply.mp4))
-
-![The tracker, a job's timeline, and a prepared application](docs/media/track-and-apply.gif)
-
-**3. Tailor your resume.** Pick a job and Primer rewrites your summary and bullets around its keywords, but only where your resume already backs them up. You see the fit score before and after, skills to add, and gaps to learn. Accept the changes you want and it saves a copy; your master resume is never changed. ([MP4](docs/media/tailor-resume.mp4))
-
-![Tailoring a resume to a job: score, skills to add, gaps](docs/media/tailor-resume.gif)
-
-**4. Fix your profiles.** Profiles covers LinkedIn, Naukri, Indeed, GitHub and 15 more, grouped by how much they matter for your role. For each one there are three steps: bring in your profile, see what recruiters see (score and fixes), and get better wording. ([MP4](docs/media/profiles.mp4))
-
-![Profiles: LinkedIn score, fixes and suggested rewrites](docs/media/profiles.gif)
-
-**5. Prepare for the interview.** Make an interview goal from a job. The feed opens each topic with a likely question ("Answer first"), then the cards that explain it. Mock interview scores a written answer from 0 to 5 on five skills, says what worked and what to improve, and asks a follow-up when the answer leaves a gap. ([MP4](docs/media/interview-prep.mp4))
-
-![Interview prep feed and a scored mock interview answer](docs/media/interview-prep.gif)
-
-**6. Learn the missing skills.** For any skill a job asks for, Primer researches real sources once and turns them into a swipeable feed: key points, Got it, quick checks, and previous/next buttons. Deeper opens a sourced article with a slideshow, and going back returns you to the same card. ([MP4](docs/media/learn-feed.mp4))
-
-![A learning feed: key points, a quick check, Deeper, and back to the same card](docs/media/learn-feed.gif)
-
-**7. Keep it on your Board.** Cards you save, or mark Explore later, land on the Board. Move them from To explore to In progress to Done, and add a note or comments. ([MP4](docs/media/board.mp4))
-
-![The Board: moving a card, writing a note, adding a comment](docs/media/board.gif)
+1. **Find jobs that fit.** Jobs opens on Search. Enter a role (and optionally a location) and press Run now. Each match gets a fit score, the reasons for it and the skills you're missing. Narrow the list by text, salary range, work mode, years of experience asked, seniority, date posted and minimum fit; listings that don't state a filtered detail are hidden and counted, with a link to include them. Sort by newest and save the ones you want.
+2. **Track and apply.** Saved jobs land in the Tracker. Open a job's details and timeline, then press Prepare application to get a cover letter, answers to likely screening questions and a tailored resume copy, written from your resume and the listing only. Find openings runs a new in-app search for that job's role.
+3. **Tailor your resume.** Pick a job and Primer rewrites your summary and bullets around its keywords, but only where your resume already backs them up. You see the fit score before and after, skills to add, and gaps to learn. Accept the changes you want and it saves a copy; your master resume is never changed.
+4. **Fix your profiles.** Profiles covers LinkedIn, Naukri, Indeed, GitHub and 15 more, grouped by how much they matter for your role. For each one there are three steps: bring in your profile, see what recruiters see (score and fixes), and get better wording.
+5. **Know the market.** Trends shows the skills employers hiring for your role ask for most, and how your resume compares with the top 12.
+6. **Bank your stories.** Stories holds short, true answers to "tell me about a time…" questions. Write one yourself, tagged with the skills it shows, or draft a few from your resume, then practise them in Mock.
+7. **Prepare for the interview.** Make an interview goal from a job. The feed opens each topic with a likely question ("Answer first"), then the cards that explain it. Mock interview scores a written answer from 0 to 5 on five skills, says what worked and what to improve, and asks a follow-up when the answer leaves a gap.
+8. **Learn the missing skills.** For any skill a job asks for, Primer researches real sources once and turns them into a swipeable feed: key points, Got it, quick checks, and previous/next buttons. Deeper opens a sourced article with a slideshow, and going back returns you to the same card.
+9. **Keep it on your Board.** Cards you save, or mark Explore later, land on the Board. Move them from To explore to In progress to Done, and add a note or comments.
+10. **Make it yours.** Settings holds your target role, level and region, the AI engine (owner only) and four themes, including dark and high contrast.
 
 ## How it works
 
@@ -158,7 +145,7 @@ One fixed enrichment batch (8 Wikipedia items: engines, photosynthesis, vaccines
 
 Modeled on [job-ops](https://github.com/DaKheera47/job-ops): Primer searches job sources, scores each listing against your saved resume and prepares an application. **It never submits anything.** You open the listing and apply on the employer's site, then press "mark applied".
 
-- **Searches** (`GET/POST /api/job-searches`, `PATCH/DELETE /api/job-searches/[id]`): `{query, location, remote, sources, companies: [{ats, slug}], daily}`. `POST /api/job-searches/[id]/run` → `202 {runId}` (worker, no LLM; `JOB_SEARCH_DAILY_CAP` per user, default 30). `GET /api/job-searches/[id]/results?status=` → `{matches, running}`, best first; without `status`, dismissed matches are hidden. `daily: true` searches rerun every morning (06:00), and the same job purges cached listings older than 45 days.
+- **Searches** (`GET/POST /api/job-searches`, `PATCH/DELETE /api/job-searches/[id]`): `{query, location, remote, sources, companies: [{ats, slug}], daily}`. `POST /api/job-searches/[id]/run` → `202 {runId}` (worker, no LLM; `JOB_SEARCH_DAILY_CAP` per user, default 30). `GET /api/job-searches/[id]/results` → `{matches, running, total, shown, hidden, facets, undated, currency}`, best first (`sort=newest` for newest), at most 300. Filters: `status` (new | saved | dismissed | applied; without it, dismissed matches are hidden), `postedWithin` (1 | 3 | 7 | 30 days), `q` (text), `salaryMin` / `salaryMax` with `currency` (ISO code; defaults to the most common currency in the results), `workMode` (remote,hybrid,onsite), `seniority` (entry,mid,senior,lead), `yearsMax` (experience asked), `minFit` (0-100). Salary, work mode, seniority and experience are read from each listing without an LLM; a listing that doesn't state a filtered one is dropped and counted in `hidden`, unless `unknown` (salary,workMode,seniority,years) keeps it. `facets` gives per-option counts against the other active filters. `daily: true` searches rerun every morning (06:00), and the same job purges cached listings older than 45 days.
 - **Fit score** (0-100, no LLM): 60% skill coverage, 40% embedding similarity (local MiniLM) between your resume and the listing, lowered when the listing asks for much more experience or seniority than your resume shows. Only skill-like terms count (a small local skills lexicon with aliases, your resume's own skills, and tool names written like AWS / gRPC that your resume mentions), never filler words; skills in nice-to-have lines weigh half, skills in the title 1.5x. A strong frontend resume scores ~65-90 against real React listings and under 20 against unrelated jobs. `reasons` says what matched; `missing` lists named skills the listing asks for that your resume doesn't show. The same job from several sources is shown once (normalized company + title + location; company boards win).
 - **Save / dismiss** (`PATCH /api/job-matches/[listingId] {status}`): `saved` (or `applied`) adds it to the job tracker with company, role, link and the job text, and returns `applicationId`.
 - **Apply prep** (`POST /api/applications/[id]/prepare` → `202 {id}`, poll `GET …/prepare`; `APPLY_PREP_DAILY_CAP` per user, default 10): one LLM call writes a cover letter and 4-6 likely screening answers from your resume and the listing only. Any sentence that adds a number or a name that is in neither is dropped, and gaps read `[add detail]`. A second call reuses resume tailoring to save a tailored copy, linked to the application. `POST /api/applications/[id]/mark-applied` sets status `applied` and `appliedAt`.
@@ -235,10 +222,7 @@ free-programming-books (subjects, courses), build-your-own-x, coding-interview-u
 
 ## Your data
 
-**Manage your data.** Settings shows what is stored and cleans up cards no goal uses. Each goal's three-dot menu can reset progress or delete the goal. ([MP4](docs/media/settings.mp4))
-
-![Settings: storage counts and Clean up](docs/media/settings.gif)
-
+**Manage your data.** Settings shows what is stored and cleans up cards no goal uses. Each goal's three-dot menu can reset progress or delete the goal.
 
 All JSON in, JSON out (`POST` bodies need `content-type: application/json`, else 415); errors are `{error, code}`. Every `/api/*` route except `/api/auth/*` and `/api/me` needs a session: `401 {error: "Please sign in.", code: "unauthenticated"}`.
 
@@ -276,11 +260,18 @@ Security notes: sessions are http-only cookies (`Secure` over https), auth endpo
 ## Tests
 
 ```bash
-npm test                        # unit + integration: mock LLM, fake embeddings; a fresh primer_test database (db container)
+docker compose up -d db         # every test run needs it, unit tests too (test/global-setup.ts makes a fresh primer_test database)
+npm run typecheck
+npm test                        # unit + integration: mock LLM, fake embeddings
+EMAIL=… PASSWORD=… npm run audit:layout   # every page at four widths against a running app; fails on overlap, overflow, clipped text
 node e2e/smoke.mjs              # real browser run against a running app + worker
 ```
 
 `e2e/smoke.mjs` needs Google Chrome installed and a working LLM provider, and uses one research run from the daily cap. Set `BASE` to target another URL (default `http://localhost:3000`).
+
+**Checks before push and in CI (no LLM).** `npm install` turns on `.githooks/pre-push`, which runs a [gitleaks](https://github.com/gitleaks/gitleaks) secret scan of the commits you're pushing (if gitleaks is installed), `npm run typecheck`, and `npm test` when the test database is up (otherwise it skips the tests and says so). Skip it once with `git push --no-verify`. GitHub Actions (`.github/workflows/ci.yml`) runs typecheck, the tests against Postgres and `next build` on every pull request and push to main, and scans the full history for secrets.
+
+**Walkthrough video.** `node e2e/record-howto.mjs` records the clips against a running app as a seeded user (see the top of the file), and `node e2e/walkthrough.mjs` edits them into `docs/media/walkthrough.mp4` (needs ffmpeg and Chrome). Captions, chapter order and zoom targets are in `walkthrough.mjs`; a zoom only runs while the page is still, so it never stays on screen through a scroll.
 
 ## Credits
 

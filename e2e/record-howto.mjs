@@ -1,4 +1,5 @@
-// Records the README "How to use" clips against a RUNNING app as a seeded user. Never presses destructive buttons.
+// Records the walkthrough clips against a RUNNING app as a seeded user, then `node e2e/walkthrough.mjs` edits them into one video.
+// Never presses destructive buttons.
 // Usage: EMAIL=… PASSWORD=… GOAL=<interview goal id> APP=<saved application id> node e2e/record-howto.mjs -> /tmp/primer-rec/*.webm
 // CLIPS=find-jobs,board re-records only those. Two-part clips (find-jobs, tailor-resume, profiles, interview-prep) write <clip>.1.webm
 // and <clip>.2.webm: part 1 starts a search or model job, the wait happens off camera, part 2 shows the result; concatenate them when converting.
@@ -14,7 +15,7 @@ const ROLE = process.env.ROLE ?? "Software engineer";
 const PLACE = process.env.PLACE ?? "Bengaluru";
 const OUT = "/tmp/primer-rec";
 const AUTH = process.env.AUTH ?? `${OUT}/auth.json`;
-const CLIPS = (process.env.CLIPS ?? "find-jobs,track-and-apply,tailor-resume,profiles,interview-prep,board,learn-feed").split(",");
+const CLIPS = (process.env.CLIPS ?? "dashboard,find-jobs,track-and-apply,tailor-resume,profiles,trends,stories,interview-prep,board,learn-feed,settings").split(",");
 const MOBILE = { width: 412, height: 915 };
 const DESKTOP = { width: 1280, height: 800 };
 mkdirSync(OUT, { recursive: true });
@@ -126,6 +127,7 @@ if (CLIPS.includes("find-jobs")) {
       await page.waitForTimeout(1000);
       await page.keyboard.press("Escape");
     };
+    await option("job-filter-experience", "Up to 5 years");
     await option("job-filter-fit", `${process.env.MIN_FIT ?? "20"} or more`);
     await option("job-filter-posted", "Past week");
     await page.waitForTimeout(1200);
@@ -335,6 +337,65 @@ if (CLIPS.includes("learn-feed")) await record("learn-feed", MOBILE, async (page
   await page.waitForTimeout(1500);
   log("  back on card", await current(page), "- left from", at);
   await page.waitForTimeout(1000);
+});
+
+// Browse-only tours (nothing is saved). A page guide is a <details> on some pages and a dialog button on others.
+const guide = async (page, name) => {
+  const g = page.getByTestId(`page-guide-${name}`).first();
+  const details = (await g.evaluate((e) => e.tagName)) === "DETAILS";
+  await tap(page, details ? g.locator("summary") : g);
+  await page.waitForTimeout(2600);
+  if (details) await tap(page, g.locator("summary")); else await page.keyboard.press("Escape");
+  await page.waitForTimeout(600);
+};
+// 8. Home: the three ways to start a goal, the page guide, then the dashboard of everything in progress.
+if (CLIPS.includes("dashboard")) await record("dashboard", DESKTOP, async (page) => {
+  await page.goto(BASE);
+  await page.getByTestId("dashboard").waitFor({ timeout: 30_000 });
+  await page.waitForTimeout(1200);
+  for (const m of ["mode-job", "mode-prep", "mode-topic"]) { await page.getByTestId(m).hover(); await page.waitForTimeout(700); }
+  await guide(page, "home");
+  await scroll(page, 420, 4, 900);
+  await page.waitForTimeout(1500);
+});
+// 9. Trends: what the target role asks for, and the gap against the resume.
+if (CLIPS.includes("trends")) await record("trends", DESKTOP, async (page) => {
+  await page.goto(`${BASE}/trends`);
+  await page.getByTestId("trends-sample").waitFor({ timeout: 30_000 });
+  await page.waitForTimeout(2500);
+  await scroll(page, 300, 2, 1400);
+  await page.getByTestId("trends-gap").scrollIntoViewIfNeeded();
+  await page.waitForTimeout(2500);
+});
+// 10. Stories: how stories work, the skills they should cover, and the editor (closed without saving).
+if (CLIPS.includes("stories")) await record("stories", DESKTOP, async (page) => {
+  await page.goto(`${BASE}/stories`);
+  await page.getByTestId("story-new").waitFor({ timeout: 30_000 });
+  await page.waitForTimeout(1200);
+  await guide(page, "stories");
+  await tap(page, page.getByTestId("story-new"));
+  await page.waitForTimeout(1200);
+  await scroll(page, 300, 3, 900);
+  await page.waitForTimeout(1500);
+});
+// 11. Settings: target role and level, the AI engine tip, and a theme switch (back to "Match device" at the end).
+if (CLIPS.includes("settings")) await record("settings", DESKTOP, async (page) => {
+  await page.goto(`${BASE}/settings`);
+  await page.getByTestId("profile-panel").waitFor({ timeout: 30_000 });
+  await page.waitForTimeout(1200);
+  await scroll(page, 260, 2, 900);
+  await page.getByTestId("ai-panel").scrollIntoViewIfNeeded();
+  await page.waitForTimeout(800);
+  await tap(page, page.getByTestId("tip-settings.aiEngine"));
+  await page.waitForTimeout(2200);
+  await page.keyboard.press("Escape");
+  for (const t of ["graphite", "system"]) {
+    await tap(page, page.getByTestId("theme-switcher"));
+    await page.waitForTimeout(500);
+    await page.getByTestId(`theme-option-${t}`).check({ force: true }); // the swatch sits on top of the radio
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(1800);
+  }
 });
 
 await browser.close();
