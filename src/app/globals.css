@@ -888,6 +888,11 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .auth .page-title { margin-bottom: 0; }
 .auth-form { display: grid; gap: 1rem; margin-top: 0.5rem; }
 .auth-form .btn { width: 100%; justify-content: center; }
+/* Signed out, the app's pages aren't reachable: sign-in/up show only the logo and the theme switch. */
+body:has(.auth) .nav-links { display: none; }
+.auth-google { width: 100%; justify-content: center; margin-top: 0.5rem; background: var(--surface); border: 1px solid var(--line-strong); }
+.auth-or { display: flex; align-items: center; gap: 0.75rem; margin: 0; color: var(--muted); font-size: 0.875rem; }
+.auth-or::before, .auth-or::after { content: ""; flex: 1; height: 1px; background: var(--line); }
 .pw-wrap { position: relative; }
 .pw-wrap input { padding-right: 3.25rem; }
 .pw-toggle { position: absolute; top: 50%; right: 2px; translate: 0 -50%; }

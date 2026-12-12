@@ -20,7 +20,9 @@ const Env = z.object({
   CRAWL4AI_URL: opt,
   CRAWL4AI_API_TOKEN: opt,
   GITHUB_TOKEN: opt,
-  CHROME_PATH: opt,                                         // headless Chromium for profile links (set in the Docker image)
+  CHROME_PATH: opt,
+  GOOGLE_CLIENT_ID: opt,                                    // both set = "Continue with Google" on sign-in/up
+  GOOGLE_CLIENT_SECRET: opt,                                         // headless Chromium for profile links (set in the Docker image)
   CONTACT_EMAIL: opt,
   RESEARCH_DAILY_CAP: z.coerce.number().default(3),
   RESEARCH_COOLDOWN_MIN: z.coerce.number().default(30),
