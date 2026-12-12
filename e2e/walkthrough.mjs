@@ -1,4 +1,4 @@
-// Edits the how-to clips into one README video: docs/media/walkthrough.mp4 (+ walkthrough.png poster).
+// Edits the how-to clips into one README video: docs/media/walkthrough.mp4 (+ walkthrough.gif, the moving README preview).
 // Intro card, one chapter per clip with a sidebar of timed captions (the active one highlighted), eased zooms on the key
 // moment, crossfades, outro card. Needs ffmpeg and Google Chrome (cards and panels are HTML, so ffmpeg needs no text support).
 // Sources live in docs/media/clips/<name>.mp4. A fresh recording from record-howto.mjs (/tmp/primer-rec/<name>.webm, or
@@ -138,6 +138,12 @@ await shot(card("Open source. <span style=\"color:#d4f53c\">Yours to run.</span>
   "Runs on a local model, your own API key, or your Claude / ChatGPT subscription. Your data stays on your server.",
   "github.com/madhurparwal78/primer"), `${TMP}/outro.png`);
 for (const [ci, c] of CHAPTERS.entries()) for (const si of c.steps.keys()) await shot(panel(ci, si), `${TMP}/p${ci}-${si}.png`);
+// Play button for the README preview (transparent around it).
+await tab.setViewportSize({ width: 140, height: 140 });
+await tab.setContent(`<body style="margin:0;background:transparent"><div style="width:140px;height:140px;border-radius:50%;background:rgb(11 12 14/.72);
+  box-shadow:0 0 0 4px #d4f53c;display:grid;place-items:center"><div style="margin-left:12px;width:0;height:0;border-left:46px solid #d4f53c;
+  border-top:30px solid transparent;border-bottom:30px solid transparent"></div></div></body>`);
+await tab.screenshot({ path: `${TMP}/play.png`, omitBackground: true });
 await browser.close();
 
 // Zoom curve in step-relative seconds: 1 outside [a, b], easing (smoothstep) to z over 0.6 s at each end.
@@ -199,12 +205,21 @@ if (process.env.MUSIC) ff("-stream_loop", "-1", "-i", process.env.MUSIC, "-t", S
 else ff("-f", "lavfi", "-i", `aevalsrc='0.018*(${pad})*${swell}+0.035*(1-exp(-70*mod(t,0.5)))*exp(-5*mod(t,0.5))*(${bell})':s=44100:d=${total}`, "-af",
   `lowpass=f=3200,aecho=0.8:0.6:90|170:0.35|0.22,afade=in:d=3,afade=out:st=${total - 4}:d=4,volume=9dB,alimiter=limit=0.6`, "-c:a", "aac", "-b:a", "160k", audio);
 ff("-i", `${TMP}/silent.mp4`, "-i", audio, "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "copy", "-shortest", "-movflags", "+faststart", `${MEDIA}/walkthrough.mp4`);
-ff("-i", `${TMP}/intro.png`, "-vf", "scale=1280:-2", `${MEDIA}/walkthrough.png`);
 
 // Chapter start times for the README.
+const starts = [];
 let at = lens[0] - FADE;
 for (const [ci, c] of CHAPTERS.entries()) {
+  starts.push(at);
   console.log(`${Math.floor(at / 60)}:${two(Math.floor(at % 60))} ${c.title}`);
   at += lens[ci + 1] - FADE;
 }
+
+// README preview: GitHub won't play an MP4 inline but does animate a GIF. 1.6 s of each chapter, 6 s in (past its
+// opening frame), looped, with a play button; it links to the full video.
+const clips = starts.map((st, i) => `[0:v]trim=start=${(st + 6).toFixed(2)}:duration=1.6,setpts=PTS-STARTPTS[g${i}];`).join("");
+ff("-i", `${MEDIA}/walkthrough.mp4`, "-i", `${TMP}/play.png`, "-filter_complex",
+  `${clips}${starts.map((_, i) => `[g${i}]`).join("")}concat=n=${starts.length}:v=1[cat];[cat]fps=10,scale=720:-2:flags=lanczos[s];` +
+  `[1:v]scale=80:80[pb];[s][pb]overlay=(W-w)/2:(H-h)/2,split[a][b];[a]palettegen=max_colors=128:stats_mode=diff[pal];` +
+  `[b][pal]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle`, "-loop", "0", `${MEDIA}/walkthrough.gif`);
 console.log(`total ${dur(`${MEDIA}/walkthrough.mp4`).toFixed(1)}s`);
