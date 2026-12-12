@@ -259,6 +259,18 @@ Primer runs on this machine; a [Cloudflare Tunnel](https://developers.cloudflare
 
 Security notes: sessions are http-only cookies (`Secure` over https), auth endpoints are rate-limited by Better Auth, and writes to `/api/*` are limited per IP. The app port stays bound to `127.0.0.1`; only the tunnel reaches it.
 
+
+**Free fixed link from your Mac: Tailscale Funnel.** One permanent `https://<name>.<tailnet>.ts.net` address that anyone can open while your Mac is awake (no Tailscale needed on their side, no domain):
+
+```bash
+brew install tailscale
+tailscaled --tun=userspace-networking --statedir=~/.local/share/tailscale --socket=~/.local/share/tailscale/tailscaled.sock &   # or a launchd agent, so it starts at login
+tailscale --socket=~/.local/share/tailscale/tailscaled.sock up --hostname=primer          # sign in once
+tailscale --socket=~/.local/share/tailscale/tailscaled.sock funnel --bg 3000              # approve Funnel once; the setting persists
+```
+
+Then set `PUBLIC_URL=https://primer.<tailnet>.ts.net` in `.env` and `docker compose up -d app`. With `AI_WHEN_ACTIVE=true` and the host worker installed (`scripts/install-host-worker.sh`), AI runs only while you're at the Mac; when it sleeps or is off, the site is offline.
+
 ## Tests
 
 ```bash
