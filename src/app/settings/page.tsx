@@ -125,6 +125,7 @@ export default function SettingsPage() {
             {me.name && <><dt>Name</dt><dd>{me.name}</dd></>}
             <dt>Email</dt><dd data-testid="account-email">{me.email}</dd>
             <dt>Role</dt><dd data-testid="account-role">{me.role === "owner" ? "Owner" : "Member"}</dd>
+            <dt>AI</dt><dd data-testid="account-ai">{me.verified === false ? "Unverified: AI features use the AI you connect below" : "Verified: uses this Primer's AI engine"}</dd>
           </dl>
         ) : <p className="muted">Not signed in.</p>}
       </section>
@@ -135,7 +136,7 @@ export default function SettingsPage() {
         {profile === undefined ? <div className="skeleton list-skel" aria-busy="true" /> : <ProfileForm key={profile ? "has" : "none"} initial={profile} flat onSaved={setProfile} />}
       </section>
 
-      {me && <AiEngine owner={owner} />}
+      {me && <AiEngine owner={owner} verified={me.verified !== false} />}
 
       {owner && <section className="panel" aria-labelledby="storage-h" data-testid="storage-panel">
         <div className="panel-head">

@@ -51,7 +51,12 @@ function readEngine(v: unknown): Engine {
   return { provider: s(cur.provider), model: s(cur.model), baseUrl: s(cur.baseUrl), available, presets, workers };
 }
 
-export function AiEngine({ owner }: { owner: boolean }) {
+export function AiEngine({ owner, verified = true }: { owner: boolean; verified?: boolean }) {
+  if (!owner && !verified) return <OwnAi />;
+  return <SharedEngine owner={owner} />;
+}
+
+function SharedEngine({ owner }: { owner: boolean }) {
   const [st, setSt] = useState<{ s: "loading" | "error" | "hidden" } | { s: "ok"; e: Engine }>({ s: "loading" });
   // The owner gets the full status; everyone else only which engine answers.
   const load = useCallback(() => {
@@ -204,6 +209,114 @@ function EngineForm({ e, onSaved }: { e: Engine; onSaved: () => void }) {
         </ul>
       </details>
     </form>
+  );
+}
+
+interface Mine { own: { endpoint: string; model: string } | null; endpoints: { id: string; label: string }[] }
+function readMine(v: unknown): Mine {
+  const o = obj(v), own = obj(o.own);
+  return {
+    own: s(own.endpoint) ? { endpoint: s(own.endpoint), model: s(own.model) } : null,
+    endpoints: (Array.isArray(o.endpoints) ? o.endpoints : []).map(obj).map((x) => ({ id: s(x.id), label: clean(s(x.label)) || s(x.id) })).filter((x) => x.id),
+  };
+}
+
+/** Accounts made without the invite code: AI features run on a hosted API the user connects (or they enter the code later). */
+function OwnAi() {
+  const [st, setSt] = useState<{ s: "loading" | "error" } | { s: "ok"; m: Mine }>({ s: "loading" });
+  const load = useCallback(() => {
+    fetch("/api/ai/mine").then(async (r) => {
+      if (!r.ok) throw r.status;
+      setSt({ s: "ok", m: readMine(await r.json()) });
+    }).catch(() => setSt({ s: "error" }));
+  }, []);
+  useEffect(load, [load]);
+  const m = st.s === "ok" ? st.m : null;
+  return (
+    <section className="panel" aria-labelledby="ai-h" data-testid="ai-panel" aria-busy={st.s === "loading"}>
+      <h2 id="ai-h"><Cpu size={18} aria-hidden="true" /> Your AI engine <InfoTip tip="settings.aiEngine" label="AI engine" /></h2>
+      <p className="muted">You signed up without an invite code, so the AI features (research, tailoring, cover letters, mock scoring,
+        profile and story drafts) run on an AI you connect here. Everything else works without it. Your key is encrypted on the server,
+        never shown again, and only sent to the provider you pick.</p>
+      {st.s === "loading" && <div className="skeleton list-skel" />}
+      {st.s === "error" && <div className="error-box" role="alert"><p>Could not read your AI settings.</p><button type="button" className="btn" onClick={load}>Retry</button></div>}
+      {m && <OwnForm key={`${m.own?.endpoint}|${m.own?.model}`} m={m} onSaved={(v) => setSt({ s: "ok", m: v })} />}
+      <InviteRedeem />
+    </section>
+  );
+}
+
+function OwnForm({ m, onSaved }: { m: Mine; onSaved: (m: Mine) => void }) {
+  const [endpoint, setEndpoint] = useState(m.own?.endpoint ?? m.endpoints[0]?.id ?? "");
+  const [model, setModel] = useState(m.own?.model ?? "");
+  const [apiKey, setApiKey] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  const keySet = !!m.own && m.own.endpoint === endpoint;
+  const dirty = endpoint !== m.own?.endpoint || model.trim() !== (m.own?.model ?? "") || !!apiKey.trim();
+
+  async function call(method: "PUT" | "DELETE") {
+    setBusy(true);
+    setMsg(null);
+    const r = await send("/api/ai/mine", method, method === "PUT" ? { endpoint, model: model.trim(), ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}) } : undefined);
+    setBusy(false);
+    if (!r.ok) return setMsg(friendlyError(r.data.error, "Could not save. Check the fields and try again."));
+    setApiKey("");
+    onSaved(readMine(r.data));
+  }
+
+  return (
+    <form className="ai-form" onSubmit={(ev) => { ev.preventDefault(); void call("PUT"); }}>
+      <div className="ai-fields">
+        <label className="field"><span>Provider</span>
+          <select value={endpoint} onChange={(ev) => { setEndpoint(ev.target.value); setMsg(null); }} data-testid="own-ai-endpoint">
+            {m.endpoints.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}
+          </select>
+        </label>
+        <label className="field"><span>Model</span>
+          <input value={model} onChange={(ev) => setModel(ev.target.value)} autoComplete="off" spellCheck={false} required
+            placeholder="The model id from your provider's docs" data-testid="own-ai-model" />
+        </label>
+        <label className="field"><span>API key {keySet && <span className="pill" data-state="succeeded" data-testid="own-ai-key-set">Set</span>}</span>
+          <input type="password" value={apiKey} onChange={(ev) => setApiKey(ev.target.value)} autoComplete="new-password" spellCheck={false}
+            required={!keySet} placeholder={keySet ? "Saved. Type a new key to replace it" : "Paste your API key"} data-testid="own-ai-key" />
+          <small>Usage is billed to you by the provider.</small>
+        </label>
+      </div>
+      <div className="row">
+        <button type="submit" className="btn primary" disabled={busy || !dirty || !model.trim() || (!keySet && !apiKey.trim())} data-testid="own-ai-save">{busy ? "Saving…" : "Save"}</button>
+        {m.own && <TestButton key={String(dirty)} disabled={busy || dirty} />}
+        {m.own && <button type="button" className="btn ghost" onClick={() => call("DELETE")} disabled={busy} data-testid="own-ai-remove">Remove</button>}
+      </div>
+      {dirty && m.own && <p className="meta">Save first, then test the connection.</p>}
+      {msg && <p className="error" role="alert">{msg}</p>}
+    </form>
+  );
+}
+
+function InviteRedeem() {
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  async function redeem(ev: React.FormEvent) {
+    ev.preventDefault();
+    setBusy(true);
+    const r = await send("/api/me/verify", "POST", { inviteCode: code.trim() });
+    setBusy(false);
+    if (!r.ok) return setMsg(friendlyError(r.data.error, "That invite code isn't right."));
+    location.reload(); // the whole app switches to the owner's engine
+  }
+  return (
+    <details className="more">
+      <summary>Have an invite code?</summary>
+      <form className="row" onSubmit={redeem}>
+        <label className="field"><span>Invite code</span>
+          <input value={code} onChange={(ev) => setCode(ev.target.value)} autoComplete="off" autoCapitalize="none" spellCheck={false} required data-testid="own-ai-invite" />
+        </label>
+        <button type="submit" className="btn" disabled={busy || !code.trim()} data-testid="own-ai-invite-submit">{busy ? "Checking…" : "Use this Primer's AI"}</button>
+      </form>
+      {msg && <p className="error" role="alert">{msg}</p>}
+    </details>
   );
 }
 

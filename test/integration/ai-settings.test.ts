@@ -56,24 +56,25 @@ describe("AI settings", () => {
     expect(redact(`401 for key ${KEY} Bearer abc.def`, KEY)).toBe("401 for key [redacted] Bearer [redacted]");
   });
 
-  it("owner only: everyone else gets 403", async () => {
+  it("owner only: everyone else gets 403 (and never sees the owner's tests)", async () => {
     expect((await aiGet(new Request("http://x"))).status).toBe(401);
-    for (const res of [await aiGet(req(B)), await put(B, { provider: "ollama", model: "x" }), await testPost(req(B, "POST")), await testGet(req(B), ctx("00000000-0000-4000-8000-000000000000"))]) {
+    for (const res of [await aiGet(req(B)), await put(B, { provider: "ollama", model: "x" }), await testPost(req(B, "POST"))]) {
       expect([res.status, (await res.json()).code]).toEqual([403, "owner_only"]);
     }
+    expect((await testGet(req(B), ctx("00000000-0000-4000-8000-000000000000"))).status).toBe(404);
     expect((await aiDelete(req(B, "DELETE"))).status).toBe(403);
   });
 
   it("GET /api/ai/current: any signed-in user sees {provider, model} only; DELETE resets to .env", async () => {
     expect((await currentGet(new Request("http://x"))).status).toBe(401);
     await put(O, { provider: "openai-compatible", model: "llama-3.3-70b", baseUrl: "https://api.groq.com/openai/v1", apiKey: KEY });
-    expect(await (await currentGet(req(B))).json()).toEqual({ provider: "openai-compatible", model: "llama-3.3-70b" });
+    expect(await (await currentGet(req(B))).json()).toEqual({ provider: "openai-compatible", model: "llama-3.3-70b", own: false });
     const res = await aiDelete(req(O, "DELETE"));
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ provider: "mock", apiKey: "not set", source: "env" });
     expect(await q(`SELECT 1 FROM app_settings WHERE key = 'ai'`)).toHaveLength(0); // the encrypted key is gone too
     const cur = await (await currentGet(req(B))).json();
-    expect([cur.provider, Object.keys(cur)]).toEqual(["mock", ["provider", "model"]]); // model: .env LLM_MODEL
+    expect([cur.provider, Object.keys(cur)]).toEqual(["mock", ["provider", "model", "own"]]); // model: .env LLM_MODEL
   });
 
   it("resolution: DB setting > .env; keys stored encrypted, never returned, dropped when the endpoint changes", async () => {

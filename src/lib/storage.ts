@@ -105,7 +105,7 @@ export const USER_DATA_TABLES = [
   "interactions", "mock_scorings", "mock_sessions", "story_drafts", "stories", "company_briefs", "apply_preps",
   "test_attempts", "question_gens", "interview_questions", "job_matches", "job_search_runs", "job_searches",
   "applications", "resume_versions", "tailor_jobs", "resume_imports", "deepdive_requests", "goals", "resumes",
-  "career_profiles",
+  "career_profiles", "user_ai_settings", "ai_tests",
 ] as const;
 
 export async function wipeUser(userId: string): Promise<void> {

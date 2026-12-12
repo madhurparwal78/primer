@@ -1,6 +1,7 @@
 import type { PoolClient } from "pg";
 import { pool, q } from "@/lib/db";
 import { getBoss } from "@/lib/research/enqueue";
+import { aiUser, assertAi } from "@/lib/ai-settings";
 
 const ENQUEUE_FAILED = "enqueue failed";
 /** pg-boss expires a job after 30 min (expireInSeconds below); an active row older than this can never finish. */
@@ -33,6 +34,11 @@ export function defineJob<Row>(def: {
   onFail?: (row: Row) => Promise<unknown>;
   /** SET clause for stale rows (default: failed with `failMsg`). */
   reapSet?: string;
+  /**
+   * Does `work` need the AI engine? "required" (default): request() refuses (OwnAiRequired) a user who can't use one.
+   * "optional": `work` copes without it. "none": no LLM call. `work` always runs as the job's user (aiUser).
+   */
+  llm?: "required" | "optional" | "none";
 }) {
   const { table } = def;
   const reapSet = def.reapSet ?? `status = 'failed', error = '${def.failMsg.replaceAll("'", "''")}', error_detail = 'worker lost'`;
@@ -51,6 +57,7 @@ export function defineJob<Row>(def: {
      * params from $2) instead of a new one; else count + insert under a per-user lock and enqueue.
      */
     async request(userId: string, insert: (c: PoolClient) => Promise<string>, active?: { where: string; params: unknown[] }): Promise<{ id: string } | "daily_limit"> {
+      if ((def.llm ?? "required") === "required") await assertAi(userId);
       await q(`${reapSql} AND user_id = $1`, [userId]);
       if (active) {
         const [row] = await q<{ id: string }>(
@@ -89,10 +96,10 @@ export function defineJob<Row>(def: {
 
     /** Worker entry: claim (a duplicate delivery or a reaped row is a no-op), work, finish. */
     async process(id: string): Promise<void> {
-      const [row] = await q<Row & object>(`UPDATE ${table} SET status = 'running', updated_at = now() WHERE id = $1 AND status = 'queued' RETURNING ${def.claim}`, [id]);
+      const [row] = await q<Row & { user_id: string }>(`UPDATE ${table} SET status = 'running', updated_at = now() WHERE id = $1 AND status = 'queued' RETURNING user_id, ${def.claim}`, [id]);
       if (!row) return;
       try {
-        await finish(id, { status: "ready", ...(await def.work(row, id)) });
+        await finish(id, { status: "ready", ...(await aiUser.run(row.user_id, () => def.work(row, id))) });
       } catch (e) {
         console.error(`[${def.tag}] ${id} failed:`, e);
         await def.onFail?.(row).catch(() => {});

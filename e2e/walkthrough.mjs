@@ -3,6 +3,7 @@
 // moment, crossfades, outro card. Needs ffmpeg and Google Chrome (cards and panels are HTML, so ffmpeg needs no text support).
 // Sources live in docs/media/clips/<name>.mp4. A fresh recording from record-howto.mjs (/tmp/primer-rec/<name>.webm, or
 // <name>.1/.2.webm for two-part clips) replaces its clip first, trimmed by its .trim file.
+// Music: an original ambient bed synthesized here (no licensing questions); MUSIC=<audio file> uses that track instead.
 // Usage: node e2e/walkthrough.mjs
 import { chromium } from "playwright-core";
 import { execFileSync } from "node:child_process";
@@ -181,8 +182,23 @@ for (let i = 1; i < segs.length; i++) {
   chain += `${prev}[${i}:v]xfade=transition=fade:duration=${FADE}:offset=${t.toFixed(3)}${out};`;
   prev = out;
 }
-ff(...segs.flatMap((f) => ["-i", f]), "-filter_complex", chain.slice(0, -1), "-map", "[out]", ...enc, "-crf", "24", "-movflags", "+faststart",
-  `${MEDIA}/walkthrough.mp4`);
+ff(...segs.flatMap((f) => ["-i", f]), "-filter_complex", chain.slice(0, -1), "-map", "[out]", ...enc, "-crf", "24", `${TMP}/silent.mp4`);
+
+// Music: slow warm chords (Cmaj9, Am9, Fmaj7, G6/9, 8 s each) swelling in and out, a soft bell arpeggio over them, a
+// little reverb; faded in and out, kept well under speech level.
+const total = dur(`${TMP}/silent.mp4`);
+const hz = (n) => (440 * 2 ** ((n - 69) / 12)).toFixed(3); // MIDI note → Hz
+const CHORDS = [[48, 52, 55, 59, 62], [45, 48, 52, 55, 59], [41, 45, 48, 52, 57], [43, 47, 50, 52, 57]];
+const pick = (exprs, idx) => exprs.reduceRight((acc, e, i) => (i === exprs.length - 1 ? e : `if(eq(${idx},${i}),${e},${acc})`), "");
+const chordIdx = "mod(floor(t/8),4)";
+const pad = pick(CHORDS.map((c) => c.map((n) => `sin(2*PI*${hz(n)}*t)+0.3*sin(2*PI*${hz(n + 12)}*t)`).join("+")), chordIdx);
+const swell = "pow(sin(PI*mod(t,8)/8),0.6)";
+const bell = pick(CHORDS.map((c) => pick([c[2] + 24, c[3] + 12, c[4] + 12, c[1] + 24].map((n) => `sin(2*PI*${hz(n)}*t)`), "mod(floor(t/0.5),4)")), chordIdx);
+const audio = `${TMP}/music.m4a`;
+if (process.env.MUSIC) ff("-stream_loop", "-1", "-i", process.env.MUSIC, "-t", String(total), "-af", `afade=in:d=2,afade=out:st=${total - 3}:d=3,volume=0.6`, "-c:a", "aac", "-b:a", "160k", audio);
+else ff("-f", "lavfi", "-i", `aevalsrc='0.018*(${pad})*${swell}+0.035*(1-exp(-70*mod(t,0.5)))*exp(-5*mod(t,0.5))*(${bell})':s=44100:d=${total}`, "-af",
+  `lowpass=f=3200,aecho=0.8:0.6:90|170:0.35|0.22,afade=in:d=3,afade=out:st=${total - 4}:d=4,volume=9dB,alimiter=limit=0.6`, "-c:a", "aac", "-b:a", "160k", audio);
+ff("-i", `${TMP}/silent.mp4`, "-i", audio, "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "copy", "-shortest", "-movflags", "+faststart", `${MEDIA}/walkthrough.mp4`);
 ff("-i", `${TMP}/intro.png`, "-vf", "scale=1280:-2", `${MEDIA}/walkthrough.png`);
 
 // Chapter start times for the README.

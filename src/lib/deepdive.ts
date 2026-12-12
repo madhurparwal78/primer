@@ -1,4 +1,5 @@
 import { config } from "@/lib/config";
+import { canUseAi, OWN_AI_REQUIRED } from "@/lib/ai-settings";
 import { q, pool } from "@/lib/db";
 import { ITEM_COLS, getFeed } from "@/lib/feed";
 import { clip, jaccard, lexicalMatch, publisherLabel, terms } from "@/lib/rag";
@@ -17,7 +18,7 @@ export const DEEPDIVE_FAILED = "Couldn't write this article right now. Try again
 export type DeepDiveStatus = "none" | "queued" | "running" | "ready" | "failed";
 
 /** POST: idempotent (queued/running/ready are returned as-is; failed may be retried), DEEPDIVE_DAILY_CAP new articles per user per 24h. */
-export async function requestDeepDive(itemId: string, userId: string): Promise<{ status: DeepDiveStatus } | { error: string; code: string; status: 404 | 429 }> {
+export async function requestDeepDive(itemId: string, userId: string): Promise<{ status: DeepDiveStatus } | { error: string; code: string; status: 403 | 404 | 429 }> {
   const client = await pool.connect();
   let enqueue = false;
   let status: DeepDiveStatus;
@@ -34,6 +35,10 @@ export async function requestDeepDive(itemId: string, userId: string): Promise<{
       // Pre-generation queued it at low priority: re-send at on-demand priority (the job claim makes the duplicate a no-op).
       enqueue = row.status === "queued" && row.pregen;
     } else {
+      if (!(await canUseAi(userId))) { // a new article runs on the requester's engine (deepdives.ai_user)
+        await client.query("ROLLBACK");
+        return { error: OWN_AI_REQUIRED, code: "own_ai_required", status: 403 };
+      }
       const { n } = (await client.query<{ n: number }>(
         `SELECT count(*)::int AS n FROM deepdive_requests WHERE user_id = $1 AND created_at > now() - interval '24 hours'`, [userId],
       )).rows[0];
@@ -42,9 +47,9 @@ export async function requestDeepDive(itemId: string, userId: string): Promise<{
         return { error: "You've opened today's limit of new articles. Try again tomorrow.", code: "daily_limit", status: 429 };
       }
       await client.query(
-        `INSERT INTO deepdives (item_id, status) VALUES ($1, 'queued')
-         ON CONFLICT (item_id) DO UPDATE SET status = 'queued', pregen = false, error = NULL, article = NULL, created_at = now(), updated_at = now()`,
-        [itemId],
+        `INSERT INTO deepdives (item_id, status, ai_user) VALUES ($1, 'queued', $2)
+         ON CONFLICT (item_id) DO UPDATE SET status = 'queued', pregen = false, ai_user = $2, error = NULL, article = NULL, created_at = now(), updated_at = now()`,
+        [itemId, userId],
       );
       await client.query(`INSERT INTO deepdive_requests (user_id, item_id) VALUES ($1, $2)`, [userId, itemId]);
       status = "queued";
@@ -139,10 +144,10 @@ export async function pregenDeepDives(goalId: string, max: number): Promise<numb
   const todo = ids.filter((id) => !busy.has(id)).slice(0, max);
   if (!todo.length) return 0;
   const queued = new Set((await q<{ item_id: string }>(
-    `INSERT INTO deepdives (item_id, status, pregen) SELECT unnest($1::uuid[]), 'queued', true
-     ON CONFLICT (item_id) DO UPDATE SET status = 'queued', pregen = true, error = NULL, article = NULL, created_at = now(), updated_at = now()
+    `INSERT INTO deepdives (item_id, status, pregen, ai_user) SELECT unnest($1::uuid[]), 'queued', true, (SELECT user_id FROM goals WHERE id = $2)
+     ON CONFLICT (item_id) DO UPDATE SET status = 'queued', pregen = true, ai_user = EXCLUDED.ai_user, error = NULL, article = NULL, created_at = now(), updated_at = now()
        WHERE deepdives.status = 'failed'
-     RETURNING item_id`, [todo],
+     RETURNING item_id`, [todo, goalId],
   )).map((r) => r.item_id));
   const toSend = todo.filter((x) => queued.has(x)); // feed order: equal priority runs FIFO
   if (toSend.length) {
