@@ -22,7 +22,7 @@ const req = (u: U, method = "GET", body?: unknown) =>
   new Request("http://x", { method, headers: { cookie: u.cookie, "content-type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) });
 const put = (u: U, body: unknown) => aiPut(req(u, "PUT", body));
 const ctx = (id: string) => ({ params: Promise.resolve({ id }) });
-const KEY = "sk-test-0123456789abcdefSECRET";
+const KEY = "sk-test-0123456789abcdefSECRET"; // gitleaks:allow (fake test key)
 
 let O: U, B: U;
 beforeAll(async () => {

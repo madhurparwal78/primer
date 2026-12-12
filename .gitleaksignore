@@ -1,0 +1,3 @@
+# Fake key in a test fixture (sk-test-…SECRET), not a real credential.
+924614b026e21dd14d64404e91b985f4cd770154:test/integration/ai-settings.test.ts:generic-api-key:26
+57f84b5a953f4962382415ac957ca37ebcfc874f:test/integration/ai-settings.test.ts:generic-api-key:26
