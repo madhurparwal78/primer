@@ -45,6 +45,7 @@ describe("interview prep is not stuck behind research", () => {
   });
 
   it("queued job/interview research runs are claimed before older learning runs", async () => {
+    await q(`DELETE FROM research_runs r USING goals g WHERE g.id = r.goal_id AND g.user_id = $1`, [LOCAL_USER]); // the test above used 2 of the 3/day
     const learn = await goal("learn");
     const prep = await goal("interview", "Analyst. SQL.");
     const a = await requestResearch(learn);
