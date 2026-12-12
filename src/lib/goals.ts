@@ -20,10 +20,19 @@ export function goalLevel(profile: Pick<CareerProfile, "level"> | null, jobText:
   return requested ?? "intermediate";
 }
 
+/**
+ * The role line of a pasted job: its first line, cut at the first sentence end, " | " or a section heading
+ * ("Junior Data Analyst at Acme. Requirements: SQL…" → "Junior Data Analyst at Acme"), at most 80 characters. Pure.
+ */
+export function jobHeadline(jobText: string): string {
+  const first = jobText.split("\n").map((l) => l.trim()).find(Boolean) ?? "";
+  const cut = first.split(/(?<=[\p{L}\p{N})])\.\s|\s\|\s|\s[-–—]\s(?=(?:about|requirements?|responsibilities|we\b))|\b(?:requirements?|responsibilities|qualifications|about the role)\s*:/iu)[0];
+  return (cut.trim() || first).slice(0, 80).trim();
+}
+
 /** Goal from a pasted job description. No LLM: the research PLAN reads goals.context later. */
 export async function createGoalFromJob(userId: string, input: { jobText: string; level?: Level; minutesPerDay?: number }): Promise<string> {
-  const firstLine = input.jobText.split("\n").map((l) => l.trim()).find(Boolean) ?? "";
-  const title = `Prepare for: ${firstLine.slice(0, 80).trim()}`;
+  const title = `Prepare for: ${jobHeadline(input.jobText)}`;
   const [vec] = await embed([`${title} ${input.jobText.slice(0, 1000)}`]);
   const [row] = await q<{ id: string }>(
     `INSERT INTO goals (user_id, title, level, minutes_per_day, context, embedding, kind)

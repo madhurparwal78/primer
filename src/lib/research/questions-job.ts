@@ -2,7 +2,7 @@ import type { z } from "zod";
 import { q, pool } from "@/lib/db";
 import { llmObject, type LlmCall } from "@/lib/llm";
 import { createInterviewQuestions } from "@/lib/interview";
-import { getBlueprint, inferProfile, prepTopics } from "@/lib/blueprints";
+import { getBlueprint, goalProfile, prepTopics } from "@/lib/blueprints";
 import { getProfile } from "@/lib/profile";
 import type { Level, StoredTopic } from "@/lib/types";
 
@@ -34,7 +34,7 @@ export async function runInterviewQuestions(goalId: string): Promise<number> {
     id: string; user_id: string; title: string; level: Level; topics: StoredTopic[]; context: string | null; kind: string; resume_text: string | null;
   }>(`SELECT id, user_id, title, level, topics, context, kind, resume_text FROM goals WHERE id = $1`, [goalId]);
   if (!goal || goal.kind === "learn") return 0;
-  const profile = (await getProfile(goal.user_id)) ?? inferProfile(goal.context ?? goal.resume_text ?? goal.title, goal.level);
+  const profile = goalProfile(goal, await getProfile(goal.user_id));
   const blueprint = getBlueprint(profile.roleFamily, profile.level, profile.region);
   const topics = goal.topics.length ? goal.topics : (blueprint ? prepTopics(blueprint, 5) : [goal.title]).map((name) => ({ name }));
   let calls = 0;

@@ -42,7 +42,8 @@ const LEXICON: Record<string, string[]> = {
   "vector databases": ["vector database", "vector db", "vector store", "vector stores", "pinecone", "weaviate", "milvus", "qdrant", "chromadb", "pgvector", "faiss"],
   transformers: ["transformer models"], opencv: [], spacy: [], nltk: [], "bayesian statistics": ["bayesian"],
   "dvc": [], "weights & biases": ["wandb"], "ml system design": ["ml systems design", "machine learning system design"], flink: [], hive: [], presto: ["trino"],
-  "delta lake": [], "data warehousing": ["data warehouse"], "data structures": ["data structures and algorithms", "dsa", "algorithms"], "model evaluation": [],
+  "delta lake": [], "data warehousing": ["data warehouse"], regression: ["linear regression", "logistic regression", "regression analysis"],
+  "window functions": ["window function"], cte: ["ctes", "common table expressions", "common table expression"], "data structures": ["data structures and algorithms", "dsa", "algorithms"], "model evaluation": [],
   testing: ["unit testing", "test automation", "tdd", "test coverage", "jest", "playwright", "cypress", "pytest"], "performance optimization": ["web performance", "performance"], "state management": ["redux", "zustand", "mobx", "recoil"],
 };
 const CASED: Record<string, RegExp> = { go: /(?<![\p{L}\p{N}])(?:Go|Golang|golang)(?![\p{L}\p{N}+#])/u, r: /(?<![\p{L}\p{N}])R(?![\p{L}\p{N}+#&])/u, c: /(?<![\p{L}\p{N}#+])C(?![\p{L}\p{N}+#])/u };
@@ -88,17 +89,23 @@ export function listingSkills(text: string, company: string, resumeSkills: strin
   let section: "required" | "nice" = "required";
   const terms = [...PATTERNS, ...extra, ...named];
   lines.forEach((line, i) => {
-    const niceLine = NICE.test(line);
-    // A short header line ("Nice to have:", "Requirements") switches the section; an inline "X is a plus" marks its line.
-    if (line.length <= 60 && niceLine) section = "nice";
+    // A short header line ("Nice to have:", "Requirements") switches the section; so does a line that opens with a nice
+    // marker ("Nice to have: Spark, Git"). Otherwise "X is a plus" marks only its own clause: "Tableau or Power BI;
+    // Looker is a plus" keeps Tableau and Power BI required.
+    const leadNice = NICE.test(line.split(":")[0]) && line.includes(":");
+    if (line.length <= 60 && NICE.test(line)) section = "nice";
     else if (line.length <= 60 && REQUIRED.test(line)) section = "required";
-    const w = i === 0 ? 1.5 : section === "nice" || niceLine ? 0.5 : 1;
-    for (const [term, re] of terms) {
-      if (!re.test(line) || (company && re.test(company))) continue;
-      if (term in LEXICON || term in CASED) lexicon.add(term);
-      weights.set(term, Math.max(weights.get(term) ?? 0, w));
+    for (const clause of leadNice ? [line] : line.split(/;|\.\s/)) {
+      const w = i === 0 ? 1.5 : section === "nice" || leadNice || NICE.test(clause) ? 0.5 : 1;
+      for (const [term, re] of terms) {
+        if (!re.test(clause) || (company && re.test(company))) continue;
+        if (term in LEXICON || term in CASED) lexicon.add(term);
+        weights.set(term, Math.max(weights.get(term) ?? 0, w));
+      }
     }
   });
+  // A bare term already inside a more specific match says nothing more ("testing" next to "a/b testing").
+  for (const t of [...weights.keys()]) if ([...weights.keys()].some((o) => o !== t && o.endsWith(` ${t}`))) weights.delete(t);
   return [...weights].map(([term, weight]) => ({ term, weight, lexicon: lexicon.has(term) })).sort((a, b) => b.weight - a.weight || a.term.localeCompare(b.term));
 }
 

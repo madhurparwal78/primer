@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { cleanSourceText, gateCard, isChromeSentence, topicFits } from "@/lib/rag";
-import { isStub } from "@/lib/feed";
+import { cleanSourceText, gateCard, goalWideStems, isChromeSentence, toolNamed, topicFits } from "@/lib/rag";
+import { isStub, said } from "@/lib/feed";
 
 // Real-user QA, goal "Machine learning for interviews".
 const neural = { name: "Neural networks", phrases: ["neural network interview questions", "backpropagation explained"] };
@@ -60,5 +60,59 @@ describe("isStub", () => {
   it("cards with learning content are not", () => {
     expect(isStub({ title: "Awesome ML", summary: "", about: "A list of ML libraries by language", learn: null, keyPoints: [] })).toBe(false);
     expect(isStub({ title: "K-means", summary: "k-means groups points around the nearest of k centroids.", about: null, learn: null, keyPoints: [] })).toBe(false);
+  });
+});
+
+// Real QA (Dec 2026), goal "Prepare for: Python Developer - Web Application Development": its feed showed tool repos and
+// list filler under the wrong topics.
+describe("job-goal feed relevance", () => {
+  const plan = [
+    { name: "Python and object-oriented programming", phrases: ["python oop", "python classes objects"] },
+    { name: "Data structures and algorithms", phrases: ["python data structures", "algorithms in python"] },
+    { name: "Databases and data analytics", phrases: ["python databases sql", "python data analytics"] },
+    { name: "Web applications and APIs", phrases: ["python web frameworks", "python rest api"] },
+  ];
+  const [oop, dsa, db, web] = plan;
+  const wide = goalWideStems(plan);
+
+  it("a word in every topic's phrases (python) is goal-wide and no evidence for any one topic", () => {
+    expect(wide.has("python")).toBe(true);
+    expect(topicFits(db, "Python library for building web applications and interactive dashboards.", "Taipy", wide)).toBe(false);
+    expect(topicFits(dsa, "A Python data ingestion and ETL project.", "dlt", wide)).toBe(false);
+    expect(topicFits(dsa, "Python for data science: notebooks, pandas and plotting.", "Python for Data Science", wide)).toBe(false);
+  });
+
+  it("an item has to carry the topic's own concept words; half of a multi-word concept is enough", () => {
+    expect(topicFits(dsa, "A Python module for learning all major algorithms.", "Pygorithm", wide)).toBe(true);
+    expect(topicFits(db, "MySQL driver; connect to a database and run SQL queries from Python.", "MySQL Connector/Python", wide)).toBe(true);
+    expect(topicFits(oop, "Classes, objects, inheritance and polymorphism.", "Python OOP: Object Oriented Programming", wide)).toBe(true);
+    expect(topicFits(web, "Build a REST API with routing, validation and auth.", "Implementing a RESTful Web API", wide)).toBe(true);
+    const k8s = { name: "Docker and Kubernetes deployment", phrases: ["kubernetes deployment tutorial"] };
+    expect(topicFits(k8s, "Pods, services and controllers explained.", "Kubernetes Core Concepts")).toBe(true);
+    const coding = { name: "Python coding interview", phrases: ["python coding interview questions"] };
+    expect(topicFits(coding, "Common Python questions with answers.", "Python Interview Questions")).toBe(true);
+  });
+
+  it("tool-directory entries only when the goal names the tool", () => {
+    const goal = "Prepare for: Python Developer\nWe use FastAPI and PostgreSQL.";
+    expect(toolNamed("github:vinta/awesome-python", "fastapi", goal)).toBe(true);
+    expect(toolNamed("github:vinta/awesome-python", "textual", goal)).toBe(false);
+    expect(toolNamed("github:ripienaar/free-for-dev", "cloud-init", goal)).toBe(false);
+    expect(toolNamed("github:EbookFoundation/free-programming-books", "Python from Scratch", goal)).toBe(true); // a lesson list
+    // A product blurb marks a tool from any list; a lesson's blurb doesn't.
+    expect(toolNamed("github:PavelGrigoryevDS/awesome-data-analysis", "cuDF", goal, "Explore cuDF as a data analysis tool.")).toBe(false);
+    expect(toolNamed("github:PavelGrigoryevDS/awesome-data-analysis", "Evidence", goal, "A BI tool for building dashboards in SQL and markdown.")).toBe(false);
+    expect(toolNamed("github:vinta/awesome-python", "pandas", "Analyst: SQL and pandas", "A library providing high-performance data structures.")).toBe(true);
+    expect(toolNamed("github:PavelGrigoryevDS/awesome-data-analysis", "Python For Data Analysis", goal, "An introduction to data science using Python and pandas, with notebooks.")).toBe(true);
+  });
+
+  it("list filler and site chrome are not content; a generic heading is not a card", () => {
+    expect(isStub({ type: "resource", title: "Overview", summary: "An overview in a section with additional subject details for this course.", about: null, learn: null, keyPoints: [] })).toBe(true);
+    expect(isStub({ type: "resource", title: "securitymonkey", summary: "", about: "A resource listed under systems and services in the cloud section.", learn: null, keyPoints: [] })).toBe(true);
+    expect(isStub({ type: "article", title: "Kubernetes Networking", summary: "Skip to the main content.", about: "Start Here Courses ▼▲) Learn", learn: null, keyPoints: [] })).toBe(true);
+    // Real material keeps its card; its filler one-liner gives way to the summary.
+    expect(isStub({ type: "resource", title: "DevOps Exercises", summary: "Linux, Jenkins, AWS, SRE, Prometheus, Docker, Python, Ansible, Git, Kubernetes, Terraform and SQL exercises.", about: "DevOps exercises listed under cloud infrastructure resources.", learn: null, keyPoints: [] })).toBe(false);
+    expect(said("DevOps exercises listed under cloud infrastructure resources.")).toBeNull();
+    expect(said("Practical questions, diagrams and solutions for architecture interviews.")).not.toBeNull();
   });
 });

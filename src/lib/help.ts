@@ -99,7 +99,7 @@ export const HELP = {
     guide: {
       title: "How to use this page",
       steps: [
-        "Import the resume you already have from a file or pasted text, or start from scratch.",
+        "Import the resume you already have from a file or pasted text, or start from scratch. Only have a job? Paste it in Tailor to a job and press Learn what this job needs.",
         "Check every section in the editor. It saves as you type, and the preview updates beside it.",
         "Under each bullet, aim for Result, Measure and Method: what changed, by how much, and how.",
         "In Tailor to a job, pick a job and accept only the rewording that is true. Save it as a new version.",

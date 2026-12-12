@@ -15,7 +15,7 @@ import { fetchWikipedia } from "@/lib/connectors/wikipedia";
 import {
   REL, terms, topicText, lexicalMatch, isRelevant, normalizeQuality, normalizeLevel, extractiveSummary, groundedQuiz, groundedSummary, groundedPoints, groundedFlow, fallbackCard, oneLine, fanOut, mmr, cleanTopicName,
   normalizeRole, cleanObjectives, isResearchyTopic, sourceBoost, cleanSourceText, gateCard, stripEmoji, humanSources, cleanTitle,
-  isBlockedUrl, nameTheSource, topicFits, MCQ_RULES,
+  isBlockedUrl, nameTheSource, goalWideStems, toolNamed, topicFits, MCQ_RULES,
   type Quiz,
 } from "@/lib/rag";
 import { createTopicAnimations } from "@/lib/animate";
@@ -23,7 +23,7 @@ import { pregenDeepDives } from "@/lib/deepdive";
 import { roleRelevant } from "@/lib/feed";
 import { createInterviewQuestions } from "@/lib/interview";
 import { withQuestionLock } from "@/lib/research/questions-job";
-import { blueprintPlanText, getBlueprint, inferProfile, prepTopics } from "@/lib/blueprints";
+import { blueprintPlanText, getBlueprint, goalProfile, prepTopics } from "@/lib/blueprints";
 import { getProfile } from "@/lib/profile";
 import type { CardRole, ConnectorName, Level, LlmUsage, RawItem, ResearchPlan, ResearchProgress, ResearchTrace, StoredTopic } from "@/lib/types";
 
@@ -177,7 +177,7 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
     const hadPlan = topics.length > 0 && topics.every((t) => t.phrases?.length);
     // Job and interview goals plan interview-first from the role x level blueprint (the user's profile, else inferred).
     const hiring = goal.kind === "job" || goal.kind === "interview";
-    const profile = hiring ? (await getProfile(goal.user_id)) ?? inferProfile(goal.context ?? goal.resume_text ?? goal.title, goal.level) : null;
+    const profile = hiring ? goalProfile(goal, await getProfile(goal.user_id)) : null;
     const blueprint = profile && getBlueprint(profile.roleFamily, profile.level, profile.region, goal.context?.split("\n").find((l) => l.trim()), goal.title, profile.roleTitle);
     if (!hadPlan && !budgetLeft()) {
       trace.budgetExhausted = true;
@@ -257,12 +257,15 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
       );
       return Object.fromEntries(topics.map((t) => [t.name, rows.find((r) => r.topic === t.name)?.n ?? 0]));
     };
+    // Words in most topics ("python" across a Python job's plan) and the goal's own text (which tools it names).
+    const goalWide = goalWideStems(topics);
+    const goalText = `${goal.title}\n${goal.context ?? ""}\n${topics.map((t) => `${t.name} ${t.phrases.join(" ")}`).join("\n")}`;
     // Only topics the item passes the per-topic gate for (core term, homonyms, supervised/unsupervised) compete.
     const bestTopic = (vec: number[], text: string) => {
       let best: StoredTopic | undefined;
       let sim = -Infinity;
       for (const t of topics) {
-        if (!topicFits(t, text)) continue;
+        if (!topicFits(t, text, "", goalWide)) continue;
         const s = cosine(vec, t.embedding!);
         if (s > sim) [best, sim] = [t, s];
       }
@@ -286,8 +289,8 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
       // ponytail: exact KNN scan (deterministic recall); fine to ~100k rows, then switch to SET LOCAL hnsw.ef_search/iterative_scan.
       await client.query("SET LOCAL enable_indexscan = off");
       for (const t of topics) {
-        const { rows } = await client.query<{ id: string; sim: number; lex: boolean; text: string }>(
-          `SELECT id, 1 - (embedding <=> $1::vector) AS sim,
+        const { rows } = await client.query<{ id: string; sim: number; lex: boolean; text: string; source: string; title: string; curated: boolean; blurb: string }>(
+          `SELECT id, source, title, curated, concat_ws(E'\\n', about, learn, summary) AS blurb, 1 - (embedding <=> $1::vector) AS sim,
                   title || ' ' || coalesce(summary, '') || CASE WHEN curated AND type = 'resource' THEN ' ' || coalesce(topic, '') ELSE '' END AS text,
                   search_tsv @@ replace(plainto_tsquery('english', $2)::text, '&', '|')::tsquery AS lex
              FROM content_items WHERE embedding IS NOT NULL AND hidden_at IS NULL
@@ -295,7 +298,8 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
           [toVec(t.embedding!), topicText(t), REL.LIBRARY_K],
         );
         for (const r of rows) {
-          if (isRelevant(r.sim, r.lex) && topicFits(t, r.text) && r.sim > (lib.get(r.id)?.sim ?? -1)) lib.set(r.id, { id: r.id, topic: t.name, sim: r.sim });
+          if (r.curated && !toolNamed(r.source, r.title, goalText, r.blurb)) continue; // a tool the goal never names
+          if (isRelevant(r.sim, r.lex) && topicFits(t, r.text, "", goalWide) && r.sim > (lib.get(r.id)?.sim ?? -1)) lib.set(r.id, { id: r.id, topic: t.name, sim: r.sim });
         }
       }
       await client.query("COMMIT");

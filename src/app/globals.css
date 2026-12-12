@@ -670,6 +670,16 @@ body:has(.feed) .container { padding: 0; max-width: none; }
 
 /* ---------- Resume ---------- */
 .lede { color: var(--muted); max-width: 40rem; margin-top: 0.4rem; }
+/* Resume page: the three steps at a glance, each with its state (a tick once done). */
+.resume-steps { list-style: none; counter-reset: rs; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.6rem; margin: 1rem 0 0; padding: 0; }
+.resume-steps li { counter-increment: rs; display: grid; grid-template-columns: 1.75rem minmax(0, 1fr); column-gap: 0.6rem; align-content: start;
+  padding: 0.75rem 0.85rem; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--surface); }
+.resume-steps li::before { content: counter(rs); grid-row: span 2; width: 1.75rem; height: 1.75rem; border-radius: 50%; display: grid; place-items: center;
+  font: 650 0.85rem/1 var(--font); background: var(--surface-2); color: var(--muted); }
+.resume-steps li[data-done]::before { content: "✓"; background: var(--accent-bg); color: var(--on-accent); }
+.resume-steps strong { font-size: 0.9375rem; }
+.resume-steps span { color: var(--muted); font-size: 0.8125rem; line-height: 1.35; }
+@media (max-width: 719px) { .resume-steps { grid-template-columns: 1fr; } }
 .status { color: var(--muted); padding: 1rem 0; }
 .folio { font: 600 0.8125rem/1 var(--mono); color: var(--muted); }
 .resume-layout { display: grid; gap: 2rem; margin-top: 1.5rem; }
