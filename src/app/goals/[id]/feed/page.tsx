@@ -515,6 +515,8 @@ const ItemCard = memo(function ItemCard({ item, idx, post, patch, goalId, deepRe
   const isResource = item.type === "resource";
   // ContentType "practice" (freeCodeCamp) may land in the shared types after this; compare loosely until then.
   const isPractice = (item.type as string) === "practice";
+  // Counts of key points and steps on the card.
+  const inside = [points.length >= 2 && `${points.length} key points`, flow.length >= 2 && `${flow.length} steps`].filter(Boolean).join(" · ");
   const kind = isPractice ? "practice" : isVideo ? "video" : isVisual ? "visual" : isResource ? "resource" : "concept";
 
   return (
@@ -553,6 +555,7 @@ const ItemCard = memo(function ItemCard({ item, idx, post, patch, goalId, deepRe
             <h2 id={`t-${item.id}`} className={keyIdea ? "card-title small" : "card-title"}>{title}</h2>
             {keyIdea && <p className="key-idea">{keyIdea}</p>}
             {learn && <p className="card-sub"><Check size={16} aria-hidden="true" /> {learn}</p>}
+            {inside && <p className="muted" data-testid="card-inside">{inside}</p>}
             {flow.length >= 2 && <div className="row"><FlowDialogButton steps={flow} title={title} id={item.id} /></div>}
             <Lesson memory={memory} itemId={item.id} points={points} summary={points.length || keyIdea ? "" : summary} post={post} />
           </>

@@ -290,13 +290,22 @@ export function clip(s: string, max: number): string {
 
 const normalizedSentences = (text: string) => sentences(text.replace(/\s+/g, " ").trim()).filter(Boolean);
 
-/** LLM key points: one line each, ≤160 chars, each must share a non-stopword token with the source; max 4. */
+// House style: marketing filler. Words that are also real technical terms (unlock, elevate, landscape) stay allowed.
+const BAN_WORDS = ["delve", "unleash", "game-changer", "testament", "tapestry", "crucial", "skyrocket"];
+const BAN_PHRASES = ["here's why", "let's dive in", "fast-paced world"];
+export const BANNED = new RegExp(`\\b(?:${BAN_WORDS.join("|").replace(/-/g, "-?")})\\w*\\b|${BAN_PHRASES.join("|")}`, "i");
+export const STYLE =
+  `Style: address one beginner directly. Put the answer in the first sentence; do not tease. One idea per sentence, point ` +
+  `first, start steps with a verb. Never use these words or phrases: ${[...BAN_WORDS, ...BAN_PHRASES].join(", ")}. No emoji, ` +
+  `bold or italics. If a sentence states a count ("3 ways"), list exactly that many.`;
+
+/** LLM key points: one line each, ≤160 chars, each must share a non-stopword token with the source and pass BANNED; max 4. */
 export function groundedPoints(points: unknown, source: string): string[] {
   if (!Array.isArray(points)) return [];
   const src = terms(source);
   return points
     .map((p) => clip(String(p), 160))
-    .filter((p) => p && lexicalMatch(src, p))
+    .filter((p) => p && !BANNED.test(p) && lexicalMatch(src, p))
     .slice(0, 4);
 }
 
@@ -313,7 +322,7 @@ export const oneLine = (s: unknown) => (typeof s === "string" && s.trim() ? clip
 export function groundedFlow(steps: unknown, source: string): string[] | null {
   if (!Array.isArray(steps)) return null;
   const src = terms(source);
-  const kept = steps.map((p) => clip(String(p), 90)).filter((p) => p && lexicalMatch(src, p)).slice(0, 6);
+  const kept = steps.map((p) => clip(String(p), 90)).filter((p) => p && !BANNED.test(p) && lexicalMatch(src, p)).slice(0, 6);
   return kept.length >= 3 ? kept : null;
 }
 

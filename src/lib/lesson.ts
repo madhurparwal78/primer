@@ -5,7 +5,7 @@ import { z } from "zod";
 import { q, toVec } from "@/lib/db";
 import { embed } from "@/lib/embed";
 import type { LlmCall } from "@/lib/llm";
-import { MCQ_RULES, clip, groundedFlow, groundedPoints, groundedQuiz, groundedSummary, nameTheSource, type Quiz } from "@/lib/rag";
+import { BANNED, MCQ_RULES, STYLE, clip, groundedFlow, groundedPoints, groundedQuiz, groundedSummary, nameTheSource, type Quiz } from "@/lib/rag";
 import { sentences } from "@/lib/text";
 import type { LessonImage, LessonSource } from "@/lib/connectors/wikipedia";
 import type { Level, StoredTopic } from "@/lib/types";
@@ -38,16 +38,17 @@ export function lessonPrompt(goal: { title: string; level: string }, items: { na
     `chars, or null if it has no process), example (one worked example taken from the text: a short code snippet or a ` +
     `calculation with its numbers, <=500 chars, or null), keyPoints (3-5 short standalone facts, each <=160 chars), and a ` +
     `quiz: one multiple-choice quick check (3-4 choices) a beginner can answer after this lesson. ${MCQ_RULES}\n\n` +
+    `${STYLE}\n\n` +
     items.map((it, i) => `#${i} ${it.name}${it.objectives?.length ? ` (${it.objectives.join("; ")})` : ""}\n${it.text.replace(/\s+/g, " ")}`).join("\n\n")
   );
 }
 
 /**
- * Keep only what the source supports: sentences of `what`, steps, key points, the example and the quiz each pass the
+ * Keep only what the source supports and the house style allows (BANNED): sentences of `what`, steps, key points, the example and the quiz each pass the
  * grounded* checks; a lesson without a grounded explanation, or with neither steps nor 2 key points, is dropped. Pure.
  */
 export function groundLesson(raw: z.infer<typeof LessonSchema>["lessons"][number], source: string, title: string): GroundedLesson | null {
-  const what = clip(sentences((raw.what ?? "").replace(/\s+/g, " ").trim()).filter((s) => groundedSummary(s, source)).join(" "), 500);
+  const what = clip(sentences((raw.what ?? "").replace(/\s+/g, " ").trim()).filter((s) => !BANNED.test(s) && groundedSummary(s, source)).join(" "), 500);
   if (!what) return null;
   const steps = groundedFlow(raw.steps, source);
   const keyPoints = groundedPoints(raw.keyPoints, source);

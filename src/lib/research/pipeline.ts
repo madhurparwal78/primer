@@ -14,7 +14,7 @@ import { fetchSearxng } from "@/lib/connectors/searxng";
 import { fetchWikipedia, wikiLessonSource, type LessonSource } from "@/lib/connectors/wikipedia";
 import { ensureLessons } from "@/lib/lesson";
 import {
-  REL, terms, topicText, lexicalMatch, isRelevant, normalizeQuality, normalizeLevel, extractiveSummary, groundedQuiz, groundedSummary, groundedPoints, groundedFlow, fallbackCard, oneLine, fanOut, mmr, cleanTopicName,
+  REL, terms, topicText, lexicalMatch, isRelevant, normalizeQuality, normalizeLevel, extractiveSummary, groundedQuiz, groundedSummary, groundedPoints, groundedFlow, STYLE, fallbackCard, oneLine, fanOut, mmr, cleanTopicName,
   normalizeRole, cleanObjectives, isResearchyTopic, sourceBoost, cleanSourceText, gateCard, stripEmoji, humanSources, cleanTitle,
   isBlockedUrl, nameTheSource, goalWideStems, toolNamed, topicFits, MCQ_RULES,
   type Quiz,
@@ -112,7 +112,7 @@ export function enrichPrompt(goal: { title: string; level: string }, topics: Pic
       `example = worked example or hands-on how-to; deep = long/advanced/reference; news = recent event or announcement), ` +
       `and a multiple-choice quiz (3-4 choices) whose facts come from the text, or null. ${MCQ_RULES} Ignore site navigation, login/account, ` +
       `cookie, newsletter, ads and marketing text; use only the learning content. If an item has no learning content, ` +
-      `set its quality to 0.\n\n` +
+      `set its quality to 0. ${STYLE}\n\n` +
       items.map((it, i) => `#${i} ${it.title}\n${it.text.replace(/\s+/g, " ")}`).join("\n\n")
   );
 }
