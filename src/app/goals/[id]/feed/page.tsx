@@ -541,7 +541,6 @@ const ItemCard = memo(function ItemCard({ item, idx, post, patch, goalId, deepRe
           </>
         ) : isVisual ? (
           <>
-            <p className="kicker">How it works</p>
             <h2 id={`t-${item.id}`} className="card-title">{title}</h2>
             <FlowChart steps={flow} label={`Steps: ${title}`} />
             <div className="row"><FlowDialogButton steps={flow} title={title} id={item.id} /></div>

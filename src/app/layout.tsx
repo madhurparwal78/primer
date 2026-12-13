@@ -60,7 +60,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <QaThrow at="root" />
         <main className="container">{children}</main>
         <footer className="site-footer">
-          <p>Primer · self-hosted · AGPL-3.0</p>
+          <p>Primer is self-hosted under AGPL-3.0</p>
         </footer>
       </body>
     </html>
