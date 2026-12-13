@@ -1,6 +1,6 @@
 // Shared contracts. Every module codes against these; change them here only.
 
-export type ContentType = "paper" | "video" | "article" | "news" | "resource" | "practice";   // practice: hands-on exercises (freeCodeCamp)
+export type ContentType = "paper" | "video" | "article" | "news" | "resource" | "practice" | "lesson";   // practice: hands-on exercises (freeCodeCamp); lesson: a topic's own card, written by research
 export type Level = "beginner" | "intermediate" | "advanced";
 
 /** What a connector returns before any LLM/embedding work. */
@@ -57,7 +57,9 @@ export interface ResearchTrace {
   animations: number;            // Scenes generated this run (Manim jobs counted in manimQueued)
   manimQueued: number;
   junkDropped: number;
-  deepdivesQueued: number;       // "Go deeper" articles pre-generated for this goal (feed order, DEEPDIVE_PREGEN)           // items not stored because nothing but site chrome was left       // linked curated items given about/learn by the LLM
+  deepdivesQueued: number;       // "Go deeper" articles pre-generated for this goal (feed order, DEEPDIVE_PREGEN)
+  lessons: number;               // lessons written this run
+  upgraded: number;              // link-only library items upgraded to full text
   llmCalls: number;
   budgetExhausted: boolean;
   questions?: number;            // interview-prep goals: private interview questions written this run

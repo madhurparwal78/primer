@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { currentAi } from "@/lib/ai-settings";
 import { config } from "@/lib/config";
-import { fetchPageText } from "@/lib/connectors/crawl";
+import { readPage } from "@/lib/connectors/crawl";
 import { q, pool, toVec } from "@/lib/db";
 import { embed, cosine } from "@/lib/embed";
 import { llmObject, llmText, type LlmCall, type LlmTask } from "@/lib/llm";
@@ -11,7 +11,8 @@ import { fetchArxiv } from "@/lib/connectors/arxiv";
 import { fetchHn } from "@/lib/connectors/hn";
 import { fetchYoutube, fetchYoutubeExplainers } from "@/lib/connectors/youtube";
 import { fetchSearxng } from "@/lib/connectors/searxng";
-import { fetchWikipedia } from "@/lib/connectors/wikipedia";
+import { fetchWikipedia, wikiLessonSource, type LessonSource } from "@/lib/connectors/wikipedia";
+import { ensureLessons } from "@/lib/lesson";
 import {
   REL, terms, topicText, lexicalMatch, isRelevant, normalizeQuality, normalizeLevel, extractiveSummary, groundedQuiz, groundedSummary, groundedPoints, groundedFlow, fallbackCard, oneLine, fanOut, mmr, cleanTopicName,
   normalizeRole, cleanObjectives, isResearchyTopic, sourceBoost, cleanSourceText, gateCard, stripEmoji, humanSources, cleanTitle,
@@ -20,7 +21,7 @@ import {
 } from "@/lib/rag";
 import { createTopicAnimations } from "@/lib/animate";
 import { pregenDeepDives } from "@/lib/deepdive";
-import { roleRelevant } from "@/lib/feed";
+import { roleRelevant, teachesSql } from "@/lib/feed";
 import { createInterviewQuestions } from "@/lib/interview";
 import { withQuestionLock } from "@/lib/research/questions-job";
 import { blueprintPlanText, getBlueprint, goalProfile, prepTopics } from "@/lib/blueprints";
@@ -73,7 +74,10 @@ export const SYSTEM =
   // ponytail: terse-output rule (idea from JuliusBrussee/caveman) — output tokens are the expensive ones.
   "Be terse: no preamble, no filler words, no restating the input. Short plain sentences. Omit optional fields rather than padding them.";
 
-type Candidate = { url: string; it: RawItem; vec: number[]; topic: string; sim: number };
+// existingId: a stored link-only library item whose page was read, enriched in place (UPDATE) instead of inserted.
+type Candidate = { url: string; it: RawItem; vec: number[]; topic: string; sim: number; existingId?: string };
+// ponytail: 3 link-only library items per topic get their page read; raise once fetching is cheaper.
+const UPGRADE_PER_TOPIC = 3;
 type Card = { about: string | null; learn: string | null; keyPoints: string[]; flow: string[] | null; role: CardRole | null };
 type Row = Card & { c: Candidate; summary: string; topic: string; difficulty: Level; quality: number; quiz: Quiz | null };
 
@@ -113,11 +117,15 @@ export function enrichPrompt(goal: { title: string; level: string }, topics: Pic
   );
 }
 
-export async function runResearch(runId: string, opts?: { fetchers?: Partial<Record<ConnectorName, Fetcher>> }): Promise<void> {
+export async function runResearch(runId: string, opts?: {
+  fetchers?: Partial<Record<ConnectorName, Fetcher>>;
+  lessonSource?: (t: StoredTopic, fits: (title: string, text: string) => boolean) => Promise<LessonSource | null>;
+}): Promise<void> {
   const usage: LlmUsage = { calls: 0, inputTokens: 0, outputTokens: 0 };
   const trace: ResearchTrace = {
     animations: 0, manimQueued: 0, rounds: 0, coverageBefore: {}, coverageAfter: {}, fetched: {}, academic: true, skipped: [], reflected: [], enriched: 0, fallback: 0,
     curatedEnriched: 0, llmCalls: 0, budgetExhausted: false, junkDropped: 0, deepdivesQueued: 0,
+    lessons: 0, upgraded: 0,
   };
   const budgetLeft = () => usage.calls < config.MAX_LLM_CALLS;
   const llmTextCounted = async (task: LlmTask, system: string, messages: Parameters<typeof llmText>[2]): Promise<string> => {
@@ -252,7 +260,9 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
     };
     const coverage = async (): Promise<Record<string, number>> => {
       const rows = await q<{ topic: string; n: number }>(
-        `SELECT topic, count(*)::int AS n FROM goal_items WHERE goal_id = $1 AND topic IS NOT NULL GROUP BY topic`,
+        // Only teaching cards cover a topic: link-only curated resources must not stop the web fetch and enrichment.
+        `SELECT gi.topic, count(*)::int AS n FROM goal_items gi JOIN content_items ci ON ci.id = gi.item_id
+          WHERE gi.goal_id = $1 AND gi.topic IS NOT NULL AND ci.type <> 'lesson' AND ${teachesSql("ci")} GROUP BY gi.topic`,
         [goal.id],
       );
       return Object.fromEntries(topics.map((t) => [t.name, rows.find((r) => r.topic === t.name)?.n ?? 0]));
@@ -277,6 +287,23 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
       const best = bestTopic(vec, text);
       const t = best && topics.find((x) => x.name === best.topic)!;
       return best && t && best.sim >= REL.HYBRID_VEC && lexicalMatch(terms(`${topicText(t)} ${(t.objectives ?? []).join(" ")}`), text) ? best : null;
+    };
+
+    // LESSONS: one grounded beginner lesson per topic, first in its block (cached per topic + level across goals).
+    const fits = (t: StoredTopic) => (title: string, text: string) => topicFits(t, text, title, goalWide);
+    const injectedWiki = opts?.fetchers?.wikipedia;
+    const lessonSource = (t: StoredTopic) =>
+      opts?.lessonSource ? opts.lessonSource(t, fits(t))
+      : injectedWiki ? injectedWiki(t.name).then((xs) => xs.find((x) => fits(t)(x.title, x.text))).then((x) => (x ? { title: x.title, url: x.url, text: x.text, image: null } : null))
+      : wikiLessonSource(t.name, fits(t)).then((s) => s ?? (t.phrases[0] && t.phrases[0] !== t.name ? wikiLessonSource(t.phrases[0], fits(t)) : null));
+    const writeLessons = async (extra?: (t: StoredTopic) => { title: string; url: string; text: string } | null) => {
+      await report("summarizing", "Writing a beginner lesson for each topic");
+      try {
+        // One call stays free for enrichment.
+        trace.lessons = (trace.lessons ?? 0) + await ensureLessons({ goal, topics, runId, llm, callsLeft: () => config.MAX_LLM_CALLS - usage.calls - 1, source: lessonSource, extra });
+      } catch (e) {
+        console.warn("[research] lessons failed:", e);
+      }
     };
 
     await report("library", "Searching the library");
@@ -330,6 +357,7 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
     trace.coverageBefore = { ...cov };
 
     if (hadPlan && topics.every((t) => cov[t.name] >= config.TARGET_PER_TOPIC)) {
+      await writeLessons();
       trace.coverageAfter = cov;
       await maybePregen(true);
       // Job goals researched before they got interview questions: write them now (a no-op once the goal has some).
@@ -493,23 +521,75 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
       });
     }
 
-    // FULL TEXT (optional crawl4ai): web items arrive with ~1-line snippets; give the LLM the page's real text.
-    // ponytail: capped at 12 pages, 3 at a time — raise if crawl4ai runs on a bigger box.
+    // FULL TEXT (crawl4ai, else a plain robots-respecting fetch): web items arrive with ~1-line snippets; give the LLM
+    // the page's real text. Plus the best link-only library items per topic: a page that reads becomes a teaching card.
+    // ponytail: capped at 12 + UPGRADE_PER_TOPIC per topic pages, 3 at a time.
     const thinText = [...pending.values()].filter((c) => (c.it.type === "article" || c.it.type === "news") && c.it.text.length < 400).slice(0, 12);
-    for (let i = 0; i < thinText.length; i += 3) {
-      await report("reading", `Reading full text ${i + 1}/${thinText.length}`, i, thinText.length);
-      await Promise.all(thinText.slice(i, i + 3).map(async (c) => {
-        const full = await fetchPageText(c.it.url);
-        if (full) c.it = { ...c.it, text: full.slice(0, 1500) };
+    const bare = await q<{ id: string; url: string; title: string; type: RawItem["type"]; source: string; curated: boolean; emb: string; topic: string; sim: number }>(
+      `SELECT ci.id, ci.canonical_url AS url, ci.title, ci.type, ci.source, ci.curated, ci.embedding::text AS emb, gi.topic, gi.relevance AS sim
+         FROM goal_items gi JOIN content_items ci ON ci.id = gi.item_id
+        WHERE gi.goal_id = $1 AND gi.topic IS NOT NULL AND ci.type NOT IN ('lesson', 'video', 'practice') AND ci.embedding IS NOT NULL
+          AND NOT ${teachesSql("ci")}
+        ORDER BY gi.relevance DESC, ci.canonical_url`,
+      [goal.id],
+    );
+    const upgrades = topics.flatMap((t) => bare.filter((b) => b.topic === t.name && !isBlockedUrl(b.url) && !pending.has(b.url)).slice(0, UPGRADE_PER_TOPIC));
+    const toRead = [...thinText.map((c) => ({ c })), ...upgrades.map((b) => ({ b }))];
+    for (let i = 0; i < toRead.length; i += 3) {
+      await report("reading", `Reading full text ${i + 1}/${toRead.length}`, i, toRead.length);
+      await Promise.all(toRead.slice(i, i + 3).map(async (x) => {
+        if ("c" in x) {
+          const full = await readPage(x.c.it.url);
+          if (full) x.c.it = { ...x.c.it, text: full.slice(0, 1500) };
+          return;
+        }
+        const full = await readPage(x.b.url);
+        if (!full || full.length < 400) return; // stays a link-only "Further reading" card
+        const it: RawItem = { type: x.b.type, url: x.b.url, title: x.b.title, text: full.slice(0, 1500), source: x.b.source, curated: x.b.curated };
+        pending.set(x.b.url, { url: x.b.url, it, vec: JSON.parse(x.b.emb), topic: x.b.topic, sim: x.b.sim, existingId: x.b.id });
+        trace.upgraded = (trace.upgraded ?? 0) + 1;
       }));
     }
+
+    // The topic's best readable non-Wikipedia page (docs, tutorial) grounds its lesson next to Wikipedia.
+    await writeLessons((t) => {
+      const c = [...pending.values()].filter((p) => p.topic === t.name && p.it.source !== "wikipedia" && p.it.text.length >= 400).sort(bySim)[0];
+      return c ? { title: cleanTitle(c.it.title) || c.it.title, url: c.url, text: c.it.text } : null;
+    });
 
     // ENRICH within budget; items the LLM skips (or that budget can't cover) keep an extractive summary.
     const batchSize = config.ENRICH_BATCH ?? ((await currentAi()).provider === "ollama" ? 8 : 20);
     const todo = [...pending.values()].sort(bySim);
     // SAVE per batch: items, goal links and quizzes become visible (and "ready" can flip) while research continues.
     // The card gate drops leftover site chrome; an item with no learning content left is not stored.
-    const save = async (batchRows: Row[]): Promise<number> => {
+    const save = async (allRows: Row[]): Promise<number> => {
+      const ups = allRows.filter((r) => r.c.existingId);
+      if (ups.length) {
+        // Library items read in full: enriched in place (shared rows; their list path in ci.topic stays).
+        const g = ups.flatMap((r) => { const x = gateCard(r, cleanTitle(r.c.it.title)); return x ? [x] : []; });
+        await q(
+          `UPDATE content_items ci SET summary = u.summary, about = coalesce(u.about, ci.about), learn = coalesce(u.learn, ci.learn),
+                  key_points = ARRAY(SELECT jsonb_array_elements_text(u.kp::jsonb)),
+                  flow = CASE WHEN u.fl IS NULL THEN ci.flow ELSE ARRAY(SELECT jsonb_array_elements_text(u.fl::jsonb)) END,
+                  role = coalesce(u.role, ci.role)
+             FROM unnest($1::uuid[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[]) AS u(id, summary, about, learn, kp, fl, role)
+            WHERE ci.id = u.id`,
+          [g.map((r) => r.c.existingId), g.map((r) => r.summary), g.map((r) => r.about), g.map((r) => r.learn),
+           g.map((r) => JSON.stringify(r.keyPoints)), g.map((r) => (r.flow ? JSON.stringify(r.flow) : null)), g.map((r) => r.role)],
+        );
+        const qz = g.filter((r) => r.quiz);
+        if (qz.length) {
+          await q(
+            `INSERT INTO quiz_questions (item_id, question, choices, answer_index, explanation)
+             SELECT u.id, u.question, ARRAY(SELECT jsonb_array_elements_text(u.choices::jsonb)), u.ai, u.expl
+               FROM unnest($1::uuid[], $2::text[], $3::text[], $4::int[], $5::text[]) AS u(id, question, choices, ai, expl)
+              WHERE NOT EXISTS (SELECT 1 FROM quiz_questions x WHERE x.item_id = u.id)`,
+            [qz.map((r) => r.c.existingId), qz.map((r) => r.quiz!.question), qz.map((r) => JSON.stringify(r.quiz!.choices)),
+             qz.map((r) => r.quiz!.answerIndex), qz.map((r) => r.quiz!.explanation ?? "")],
+          );
+        }
+      }
+      const batchRows = allRows.filter((r) => !r.c.existingId);
       const rows = batchRows.flatMap((r) => {
         const title = cleanTitle(r.c.it.title);
         const g = title ? gateCard(r, title) : null; // fragment titles ("· 2.") or nothing but chrome: not stored
@@ -603,6 +683,7 @@ export async function runResearch(runId: string, opts?: { fetchers?: Partial<Rec
         const fallbackSummary = extractiveSummary(c.it.text || c.it.title);
         // Misaligned enrichment (summary about a different item) is discarded wholesale, quiz included.
         if (!e || (e.summary?.trim() && !groundedSummary(e.summary, `${c.it.title} ${c.it.text}`))) {
+          if (c.existingId) return; // a library item without enrichment stays as it was
           trace.fallback++;
           rows.push({
             c, summary: fallbackSummary, topic: c.topic, difficulty: goal.level, quality: c.sim, quiz: null, flow: null, role: null,

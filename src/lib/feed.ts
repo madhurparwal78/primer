@@ -15,6 +15,7 @@ type QuestionCard = Extract<FeedCard, { kind: "question" }>;
  * → 4 news. Items stored before roles existed fall back on type.
  */
 export function lessonSlot(c: FeedCandidate): number {
+  if (c.type === "lesson") return 0;   // the lesson opens its topic; its own flow must not demote it to visual
   if (c.type === "practice") return 2.5;
   if (c.role === "visual" || c.type === "video" || (c.flow?.length ?? 0) > 0) return 1;
   const role = c.role ?? (c.type === "news" ? "news" : c.type === "paper" ? "deep" : "concept");
@@ -57,6 +58,19 @@ export function offRole(itemTitle: string, role: { title: string; job: string | 
  */
 export const roleRelevant = (it: { title: string; curated: boolean; jdSim: number | null }, role: { title: string; job: string | null }) =>
   !offRole(it.title, role) && (it.curated || it.jdSim === null || it.jdSim >= ROLE_MIN_SIM);
+
+/** SQL fragment to identify content that teaches (has key points, quiz, flow, or is a lesson). */
+export const teachesSql = (alias: string) =>
+  `(${alias}.type = 'lesson'
+     OR ${alias}.type = 'video'
+     OR ${alias}.type = 'practice'
+     OR ${alias}.type = 'article'
+     OR ${alias}.type = 'news'
+     OR ${alias}.type = 'resource'
+     OR (${alias}.key_points IS NOT NULL AND array_length(${alias}.key_points, 1) > 0)
+     OR (${alias}.flow IS NOT NULL)
+     OR EXISTS (SELECT 1 FROM quiz_questions qz WHERE qz.item_id = ${alias}.id)
+  )`;
 
 const tokens = (s: string) => s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 /** Words of a description that say more than the title: its list path ("A > B: "), "Curated list:" and the title's own words removed. Pure. */
@@ -192,6 +206,9 @@ export function rankAndArrange(
   // Each topic's lesson: stable sort by slot (within a slot, pick/score order), then the diversity rules below.
   const arrange = (block: FeedCandidate[], out: FeedCandidate[] = []): FeedCandidate[] => {
     block = [...block];
+    // The topic's lesson opens its block; seed it so the critical/type rules below can't push it down.
+    const lead = block.findIndex((c) => c.type === "lesson");
+    if (lead >= 0) out.push(block.splice(lead, 1)[0]);
     while (block.length) {
       const n = out.length;
       const blocked = n >= 2 && out[n - 1].type === out[n - 2].type ? out[n - 1].type : null;

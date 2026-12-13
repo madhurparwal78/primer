@@ -181,6 +181,17 @@ describe("lesson-shaped sessions", () => {
     expect(lessonSlot(T("pr", { type: "practice", role: "concept" }))).toBe(2.5); // practice: after the example
   });
 
+  it("a topic's lesson card opens its block, even when it ranks below the other cards", () => {
+    const pool = [
+      T("res", { type: "resource", curated: true, role: "concept", relevance: 0.95, url: "https://a.example/1" }),
+      cand("news", "news", 0.9, { topic: "T", url: "https://b.example/2" }),
+      T("lesson", { type: "lesson", relevance: 0.6, keyPoints: ["a", "b"], url: "https://c.example/3" }),
+    ];
+    const out = rankAndArrange(pool, {}, { rng: seeded(1), size: 3, exploreRate: 0, topicOrder: ["T"] });
+    expect(out).toHaveLength(3);
+    expect(out[0].id).toBe("lesson");
+  });
+
   it("practice: at most 1 per topic block, only clearly relevant, placed after the example card", () => {
     const pool = [
       T("c1", { role: "concept", relevance: 0.9 }), T("e1", { role: "example", relevance: 0.8 }), T("d1", { role: "deep", relevance: 0.7 }),

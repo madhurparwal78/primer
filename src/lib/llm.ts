@@ -16,7 +16,7 @@ import type { LlmUsage } from "./types";
  * test markers. Fields beyond `task` are what the mock needs to shape its answer.
  */
 export type LlmTask =
-  | { task: "plan" } | { task: "reflect" } | { task: "enrich"; n: number } | { task: "curated"; n: number }
+  | { task: "plan" } | { task: "reflect" } | { task: "enrich"; n: number } | { task: "curated"; n: number } | { task: "lesson"; n: number }
   | { task: "scene" } | { task: "manim" } | { task: "deepdive" } | { task: "interview"; kind: "tech" | "story"; n: number }
   | { task: "questions"; n: number } | { task: "tailor" } | { task: "apply-prep" } | { task: "import" } | { task: "stories" }
   | { task: "mock-score"; followUp: boolean; dims: string[] } | { task: "brief" } | { task: "platform-import" }
@@ -51,6 +51,26 @@ function mockJson(t: LlmTask, prompt: string): unknown {
           flow: block ? [`Read ${block[1]}`, `Note ${block[2].slice(0, 60)}`, `Review ${block[1]}`] : null,
           role: (["concept", "visual", "example", "deep"] as const)[i % 4],
           quiz: { question: `What is item ${i} about?`, choices: [answer, "Option B", "Option C", "Option D"], answerIndex: 0, explanation: `${answer} is correct.` },
+        };
+      }),
+    };
+  }
+  // lesson: blocks "#i topic\nsource" → a lesson echoing the source (grounded), plus a fabricated sentence and key point
+  // (purple elephants) the server must drop.
+  if (t.task === "lesson") {
+    return {
+      lessons: Array.from({ length: t.n }, (_, i) => {
+        const block = prompt.match(new RegExp(`^#${i} (.*)\\n(.*)$`, "m"));
+        const text = block?.[2] ?? "";
+        const words = text.split(/\s+/).filter(Boolean);
+        const answer = text.split(/[^\p{L}\p{N}]+/u).sort((a, b) => b.length - a.length)[0] || "A";
+        return {
+          index: i,
+          what: `${text.split(/(?<=[.!?])\s/)[0]} Purple elephants quietly juggle neon violins.`,
+          steps: [0, 1, 2].map((k) => `Step ${k + 1}: ${words.slice(k * 4, k * 4 + 4).join(" ")}`),
+          example: text.slice(0, 120),
+          keyPoints: [text.slice(0, 150), `${block?.[1] ?? "It"} matters: ${words.slice(0, 8).join(" ")}`, "Purple elephants juggle neon violins"],
+          quiz: { question: `Which word best fits lesson ${i}?`, choices: [answer, "Option B", "Option C"], answerIndex: 0, explanation: `${answer} is correct.` },
         };
       }),
     };
